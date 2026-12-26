@@ -46,6 +46,7 @@ jobs:
         run: |
           npm ci
           node scripts/test-chart-style.mjs
+          node scripts/test-reduce.mjs
           npm run ffmpeg:prepare
           npm run dist:win
 
