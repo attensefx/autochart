@@ -847,10 +847,10 @@ index affc85f..dee6a13 100644
      "shared/finalSlots.js",
 diff --git a/scripts/test-chart-studio.mjs b/scripts/test-chart-studio.mjs
 new file mode 100644
-index 0000000..a3771b7
+index 0000000..b60b560
 --- /dev/null
 +++ b/scripts/test-chart-studio.mjs
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,133 @@
 +// Chart Studio's ALT takes, through to the chart that gets exported.
 +// Run bundled (see the build workflow): npx esbuild scripts/test-chart-studio.mjs --bundle --platform=node
 +import assert from "node:assert/strict";
@@ -967,6 +967,22 @@ index 0000000..a3771b7
 +const bassFull = { ...bassOnly, ...bassReduced.patch };
 +const bassChart = exportedText(bassFull);
 +assert.ok(notesOf(bassChart, "EasyDoubleBass").length > 0 && notesOf(bassChart, "EasyDoubleBass").length < 64);
++// Drums follow their own Expert too, next to bass.
++const kit = [];
++for (let i = 0; i < 64; i++) { kit.push([i * 96, 2], [i * 96, 66]); if (i % 4 === 2) kit.push([i * 96, 1]); if (i % 4 === 0) kit.push([i * 96, 0]); }
++const drumText = expertOnly.replace(/\[ExpertSingle\][\s\S]*$/, track("ExpertDrums", kit));
++const drumTake = { id: "gen_drums", name: "Drums #1", source: "generated", status: "charted", settings: { difficulty: "expert" }, meta: {}, chart: { text: drumText } };
++const both = { ...record, parts: {
++  bass: { takes: [{ ...bassTake, chart: { text: bassRun } }], slots: { easy: "", medium: "", hard: "", expert: "gen_bass" } },
++  drums: { takes: [drumTake], slots: { easy: "", medium: "", hard: "", expert: "gen_drums" } },
++} };
++const rhythm = reduceFromExpert(both, { parts: ["bass", "drums"], newId });
++assert.equal(rhythm.made, 6);
++assert.equal(rhythm.patch.parts.bass.takes.length, 4, "bass isn't lost when drums are added");
++const rhythmFull = { ...both, ...rhythm.patch };
++const rhythmChart = exportedText(rhythmFull);
++for (const name of ["HardDrums", "MediumDrums", "EasyDrums", "EasyDoubleBass"]) assert.ok(rhythmChart.includes(`[${name}]`), name);
++assert.equal(reduceFromExpert({ ...both, meta: { fiveLaneDrums: true } }, { parts: ["drums"], newId }).made, 0);
 +console.log("chart studio: passed");
 diff --git a/scripts/test-chart-style.mjs b/scripts/test-chart-style.mjs
 new file mode 100644
@@ -1170,12 +1186,12 @@ index 0000000..f7670fd
 +})().catch((error) => { console.error(error); process.exit(1); });
 diff --git a/scripts/test-reduce.mjs b/scripts/test-reduce.mjs
 new file mode 100644
-index 0000000..fe4b694
+index 0000000..42cba5c
 --- /dev/null
 +++ b/scripts/test-reduce.mjs
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,96 @@
 +import assert from "node:assert/strict";
-+import { DENSITY, LEVELS, reduceTrack } from "../shared/reduce.js";
++import { DENSITY, LEVELS, reduceDrums, reduceTrack } from "../shared/reduce.js";
 +import { checkTrack, readTrack, techniques } from "../shared/chartStyle.js";
 +
 +let seed = 7;
@@ -1237,6 +1253,39 @@ index 0000000..fe4b694
 +assert.ok(count("easy", "relaxed") <= count("easy", "standard"));
 +assert.ok(readTrack(reduceTrack(eighths, "hard", { density: "relaxed" })).notes.filter((note) => note.tick % 192 === 0).length === 16, "beats stay")
 +console.log("reduce: passed");
++
++// Drums: a rock beat (eighth-note cymbal, snare on 2 and 4, kick on 1 and 3
++// plus off-beats) keeps its backbeat at every level.
++const beatBody = [];
++for (let i = 0; i < 64; i++) {
++  const tick = i * 96;
++  beatBody.push(`  ${tick} = N 2 0`, `  ${tick} = N 66 0`);
++  if (i % 8 === 2 || i % 8 === 6) beatBody.push(`  ${tick} = N 1 0`);
++  if (i % 8 === 0 || i % 8 === 4 || i % 8 === 5) beatBody.push(`  ${tick} = N 0 0`);
++  if (i % 8 === 7) beatBody.push(`  ${tick} = N 32 0`, `  ${tick} = N 40 0`);
++}
++beatBody.push("  0 = S 2 768", "  0 = S 64 768");
++const hits = (lines, lane) => lines.filter((line) => new RegExp(`= N ${lane} `).test(line)).map((line) => Number(line.trim().split(" ")[0]));
++let above = beatBody;
++for (const difficulty of ["hard", "medium", "easy"]) {
++  const lower = reduceDrums(beatBody, difficulty);
++  assert.equal(hits(lower, 1).length, 16, `${difficulty} keeps the backbeat`);
++  assert.equal(hits(lower, 32).length, 0, "no second kick");
++  for (const lane of [0, 1, 2]) {
++    assert.ok(hits(lower, lane).every((tick) => hits(above, lane).includes(tick)), `${difficulty} lane ${lane} comes from the level above`);
++  }
++  assert.ok(hits(lower, 66).every((tick) => hits(lower, 2).includes(tick)), "a cymbal marker keeps its pad");
++  assert.equal(hits(lower, 66).length, hits(lower, 2).length, "cymbals stay cymbals");
++  assert.ok(lower.some((line) => /S 2 /.test(line)) && lower.some((line) => /S 64 /.test(line)), "phrases stay");
++  if (difficulty === "easy") {
++    const tickCounts = new Map();
++    for (const line of lower) if (/= N [1-5] /.test(line)) tickCounts.set(line.split("=")[0], (tickCounts.get(line.split("=")[0]) || 0) + 1);
++    assert.ok([...tickCounts.values()].every((count) => count === 1), "one hand at a time on Easy");
++  }
++  assert.ok(lower.length < above.length);
++  above = lower;
++}
++console.log("reduce drums: passed");
 diff --git a/scripts/vc-runtime.cjs b/scripts/vc-runtime.cjs
 index e6d1ade..6cd98e7 100644
 --- a/scripts/vc-runtime.cjs
@@ -1727,10 +1776,10 @@ index 96b122a..b5dac71 100644
  // A part's final chart uses one take's star power and solos for every
 diff --git a/shared/reduce.js b/shared/reduce.js
 new file mode 100644
-index 0000000..55e242d
+index 0000000..a1dc64a
 --- /dev/null
 +++ b/shared/reduce.js
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,235 @@
 +// Makes Hard, Medium and Easy from a five-fret Expert track, the way a charter
 +// reduces a chart: the same rhythm with the weaker notes taken out, fewer
 +// frets, smaller chords. Pure and deterministic.
@@ -1872,6 +1921,99 @@ index 0000000..55e242d
 +    return !phrase || notes.some((note) => note.tick >= other.tick && note.tick < other.tick + Math.max(1, Number(phrase[1])));
 +  });
 +  return writeTrack(notes, others);
++}
++
++// ---------- drums ----------
++// .chart drum notes: 0 kick, 1 red (snare), 2-5 the other pads and cymbals,
++// 32 the second kick pedal, 34-44 accents and ghosts, 66-68 cymbal markers.
++
++const KICK = 0;
++const SNARE = 1;
++const PAD_OF_MARKER = { 34: 1, 35: 2, 36: 3, 37: 4, 38: 5, 40: 1, 41: 2, 42: 3, 43: 4, 44: 5, 66: 2, 67: 3, 68: 4 };
++
++export const DRUM_LEVELS = Object.freeze({
++  hard: { hands: 0.16, kick: 0.24, pads: 2 },
++  medium: { hands: 0.24, kick: 0.45, pads: 2 },
++  easy: { hands: 0.45, kick: 0.9, pads: 1 },
++});
++
++// Keeps the strongest ticks that are at least `gap` seconds apart.
++function spread(ticks, weightOf, gap, secondsAt) {
++  const order = ticks.map((_, i) => i).sort((a, b) => weightOf(ticks[b]) - weightOf(ticks[a]) || a - b);
++  const kept = new Array(ticks.length).fill(false);
++  const near = (i, j) => Math.abs(secondsAt(ticks[i]) - secondsAt(ticks[j])) < gap * 0.96;
++  for (const i of order) {
++    let free = true;
++    for (let j = i - 1; j >= 0 && free; j--) if (kept[j]) { free = !near(i, j); break; }
++    for (let j = i + 1; j < ticks.length && free; j++) if (kept[j]) { free = !near(i, j); break; }
++    kept[i] = free;
++  }
++  return ticks.filter((_, i) => kept[i]);
++}
++
++/** One Expert drum track body reduced to "hard", "medium" or "easy". */
++export function reduceDrums(body, difficulty, { resolution = 192, secondsAt, density = "standard" } = {}) {
++  if (!DRUM_LEVELS[difficulty]) return body;
++  const amount = DENSITY[density] || DENSITY.standard;
++  const at = secondsAt || ((tick) => (tick / resolution) * 0.5);
++  const notes = [];
++  const others = [];
++  for (const line of body) {
++    const note = line.match(/^\s*(\d+)\s*=\s*N\s+(\d+)\s+(\d+)\s*$/);
++    if (note) notes.push({ tick: Number(note[1]), lane: Number(note[2]), length: Number(note[3]) });
++    else {
++      const event = line.match(/^\s*(\d+)\s*=\s*(.+?)\s*$/);
++      if (event) others.push({ tick: Number(event[1]), text: event[2] });
++    }
++  }
++  const beat = (tick) => {
++    const on = (step) => tick % Math.round(step) === 0;
++    return on(resolution * 4) ? 5 : on(resolution * 2) ? 4 : on(resolution) ? 3 : on(resolution / 2) ? 2 : on(resolution / 4) ? 1 : 0;
++  };
++  const byTick = new Map();
++  for (const note of notes) {
++    if (note.lane > 5) continue; // second kick and markers are not kept as hits
++    if (!byTick.has(note.tick)) byTick.set(note.tick, new Map());
++    byTick.get(note.tick).set(note.lane, note.length);
++  }
++  const ticks = [...byTick.keys()].sort((a, b) => a - b);
++  const pads = (tick) => [...byTick.get(tick).keys()].filter((lane) => lane !== KICK);
++
++  let hands = ticks.filter((tick) => pads(tick).length);
++  let feet = ticks.filter((tick) => byTick.get(tick).has(KICK));
++  // Nested like the guitar's: Easy only has hits that Medium and Hard have.
++  for (const name of ["hard", "medium", "easy"]) {
++    const level = DRUM_LEVELS[name];
++    // The snare's backbeat carries the groove, so it outlasts the cymbal.
++    hands = spread(hands, (tick) => beat(tick) + (byTick.get(tick).has(SNARE) ? 2.5 : 0), level.hands * amount.gap, at);
++    feet = spread(feet, beat, level.kick * amount.gap, at);
++    if (name === difficulty) break;
++  }
++  const level = DRUM_LEVELS[difficulty];
++  const lines = [];
++  const lanesAt = new Map();
++  for (const tick of [...new Set([...hands, ...feet])]) {
++    const chosen = hands.includes(tick)
++      ? pads(tick).sort((a, b) => Number(b === SNARE) - Number(a === SNARE) || a - b).slice(0, level.pads)
++      : [];
++    if (feet.includes(tick)) chosen.push(KICK);
++    lanesAt.set(tick, new Set(chosen));
++    for (const lane of chosen) lines.push({ tick, order: 1, text: `N ${lane} ${byTick.get(tick).get(lane)}` });
++  }
++  // Cymbal markers follow their pads; accents and ghosts are Expert's and Hard's.
++  for (const note of notes) {
++    const pad = PAD_OF_MARKER[note.lane];
++    if (pad === undefined || !lanesAt.get(note.tick)?.has(pad)) continue;
++    if (note.lane < 66 && difficulty !== "hard") continue;
++    lines.push({ tick: note.tick, order: 1, text: `N ${note.lane} ${note.length}` });
++  }
++  for (const other of others) {
++    const phrase = other.text.match(/^S\s+2\s+(\d+)/);
++    if (phrase && ![...lanesAt.keys()].some((tick) => tick >= other.tick && tick < other.tick + Math.max(1, Number(phrase[1])))) continue;
++    lines.push({ tick: other.tick, order: /soloend/i.test(other.text) ? 2 : 0, text: other.text });
++  }
++  lines.sort((a, b) => a.tick - b.tick || a.order - b.order);
++  return lines.map((line) => `  ${line.tick} = ${line.text}`);
 +}
 diff --git a/shared/vocalsRepair.js b/shared/vocalsRepair.js
 new file mode 100644
@@ -4013,7 +4155,7 @@ index 0000000..e23c2a1
 +}
 diff --git a/src/pages/studio/Studio.jsx b/src/pages/studio/Studio.jsx
 new file mode 100644
-index 0000000..194d965
+index 0000000..f950272
 --- /dev/null
 +++ b/src/pages/studio/Studio.jsx
 @@ -0,0 +1,365 @@
@@ -4255,7 +4397,7 @@ index 0000000..194d965
 +                {(lower.missing > 0 || lower.generated > 0) && (
 +                  <section className="studio-lower">
 +                    <h2>Missing difficulties</h2>
-+                    <p className="studio-dim">Charters make Hard, Medium and Easy by reducing Expert: same rhythm, fewer notes and frets. Guitar and bass, instant.</p>
++                    <p className="studio-dim">Charters make Hard, Medium and Easy by reducing Expert: same rhythm, fewer notes and frets. Guitar, bass and drums, instant.</p>
 +                    <DensityChips value={density} onChange={(value) => { setDensity(value); setLowerDensity(value); }} disabled={saving} />
 +                    <div className="studio-chips">
 +                      {lower.missing > 0 && <button type="button" className="btn-primary" disabled={saving} onClick={() => reduce({})}>Make the {lower.missing} missing from Expert</button>}
@@ -4384,7 +4526,7 @@ index 0000000..194d965
 +}
 diff --git a/src/pages/studio/StylePicker.jsx b/src/pages/studio/StylePicker.jsx
 new file mode 100644
-index 0000000..d6b4435
+index 0000000..b16767a
 --- /dev/null
 +++ b/src/pages/studio/StylePicker.jsx
 @@ -0,0 +1,77 @@
@@ -4419,7 +4561,7 @@ index 0000000..d6b4435
 +  return (
 +    <div className="house-style">
 +      <div className="lower-source">
-+        <b>Guitar and bass Hard, Medium, Easy</b>
++        <b>Guitar, bass and drum Hard, Medium, Easy</b>
 +        <div className="studio-chips" role="group" aria-label="How lower difficulties are made">
 +          <button type="button" className="batch-chip" aria-pressed={fromExpert} disabled={disabled} onClick={() => chooseLower(true)}>Follow the Expert chart</button>
 +          <button type="button" className="batch-chip" aria-pressed={!fromExpert} disabled={disabled} onClick={() => chooseLower(false)}>Write from the audio</button>
@@ -4467,13 +4609,13 @@ index 0000000..d6b4435
 +}
 diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
 new file mode 100644
-index 0000000..94fe35b
+index 0000000..f5ae311
 --- /dev/null
 +++ b/src/pages/studio/apply.js
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,307 @@
 +// Making ALT takes of a song in a style. Pure: the caller saves the patch.
 +import { DEFAULT_STYLE, styleTrack, trackStats } from "../../../shared/chartStyle.js";
-+import { reduceTrack } from "../../../shared/reduce.js";
++import { reduceDrums, reduceTrack } from "../../../shared/reduce.js";
 +import { lowerDensity } from "./houseStyle.js";
 +import { barTicksFromSyncLines, placeInstrumentStarPower } from "../../../shared/starPowerRules.js";
 +import { chartTiming, partSectionName, partSlotIds, tickToMs } from "../../../shared/partTracks.js";
@@ -4675,7 +4817,7 @@ index 0000000..94fe35b
 +  const body = sectionBody(expert.chart?.text, partSectionName(part, "expert"));
 +  if (!body?.some((line) => SECTION_NOTE.test(line))) return null;
 +  const settings = { ...context(expert), difficulty, density };
-+  const lower = reduceTrack(body, difficulty, settings);
++  const lower = (part === "drums" ? reduceDrums : reduceTrack)(body, difficulty, settings);
 +  if (!lower.some((line) => SECTION_NOTE.test(line))) return null;
 +  const level = difficulty[0].toUpperCase() + difficulty.slice(1);
 +  let name = `${level} from Expert`;
@@ -4701,13 +4843,13 @@ index 0000000..94fe35b
 +}
 +
 +/**
-+ * Hard, Medium and Easy made from each part's Expert (guitar and bass). Empty
++ * Hard, Medium and Easy made from each part's Expert (guitar, bass, drums). Empty
 + * slots are filled; with `replaceGenerated`, slots holding a take the model
 + * made from the audio are swapped too. The song's own difficulties and hand
 + * edits are never touched. Returns { patch, made } (patch null when nothing).
 + */
 +export function reduceFromExpert(record, {
-+  parts = ["guitar", "bass"], difficulties = LOWER, replaceGenerated = false, fillEmpty = true,
++  parts = ["guitar", "bass", "drums"], difficulties = LOWER, replaceGenerated = false, fillEmpty = true,
 +  now = Date.now(), newId = () => newVersionId("alt"), density = lowerDensity(),
 +} = {}) {
 +  const patch = {};
@@ -4745,17 +4887,21 @@ index 0000000..94fe35b
 +    if (changed) Object.assign(patch, { versions, arrangements: buildFinalArrangementList(record, next, versions) });
 +  }
 +
-+  if (parts.includes("bass")) {
-+    const slots = partSlotIds(record, "bass");
-+    const bass = record.parts?.bass || {};
-+    let takes = bass.takes || [];
-+    // The song's own Expert bass, or one made here.
++  for (const part of ["bass", "drums"]) {
++    if (!parts.includes(part)) continue;
++    const slots = partSlotIds(record, part);
++    const saved = record.parts?.[part] || {};
++    let takes = saved.takes || [];
++    // The song's own Expert, or one made here.
 +    let expert = takes.find((item) => item.id === slots.expert);
-+    if (!expert && slots.expert === "bass_imported_expert") {
++    if (!expert && slots.expert === `${part}_imported_expert`) {
 +      const imported = guitarTakes(record).find((item) => item.importedFrom);
 +      const text = imported?.chart?.text || record.chart?.text;
 +      expert = text ? { ...(imported || {}), id: slots.expert, settings: { ...(imported?.settings || {}), difficulty: "expert" }, meta: { ...(imported?.meta || {}) }, chart: { text } } : null;
 +    }
++    // Five-lane drum charts are left to the model: a reduced copy would turn
++    // the whole part into four-lane on export.
++    if (part === "drums" && record.meta?.fiveLaneDrums === true) continue;
 +    const next = { ...slots };
 +    let changed = false;
 +    for (const difficulty of expert ? wanted : []) {
@@ -4763,14 +4909,14 @@ index 0000000..94fe35b
 +      // An imported track sits in the slot under its own id.
 +      if (slots[difficulty] && !slotted) continue;
 +      if (!open(slotted, takes)) continue;
-+      const take = reducedTake(expert, "bass", difficulty, { now: now + made, id: newId(), taken: new Set(takes.map((item) => item.name)), density });
++      const take = reducedTake(expert, part, difficulty, { now: now + made, id: newId(), taken: new Set(takes.map((item) => item.name)), density });
 +      if (!take) continue;
 +      takes = [...takes, take];
 +      next[difficulty] = take.id;
 +      changed = true;
 +      made += 1;
 +    }
-+    if (changed) patch.parts = { ...(record.parts || {}), bass: { ...bass, takes, slots: next } };
++    if (changed) patch.parts = { ...(record.parts || {}), ...(patch.parts || {}), [part]: { ...saved, takes, slots: next } };
 +  }
 +  return { patch: made ? patch : null, made };
 +}
@@ -5310,7 +5456,7 @@ index 2693f9d..527a0ea 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..79ddee1 100644
+index 2868825..fee6e99 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
 @@ -22,6 +22,8 @@ import { engineFailureMessage } from "../lib/engineErrors.js";
@@ -5425,7 +5571,7 @@ index 2868825..79ddee1 100644
 +    }
 +    // When lower difficulties follow the Expert chart, only a missing Expert
 +    // is written from the audio; the rest are reduced from it afterwards.
-+    const reduceParts = !lowerFromExpert() ? [] : ["guitar", "bass"].filter((part) => {
++    const reduceParts = !lowerFromExpert() ? [] : ["guitar", "bass", "drums"].filter((part) => {
 +      const list = overrides[part]?.difficulties || [];
 +      return list.includes("expert") && list.length > 1;
 +    });
