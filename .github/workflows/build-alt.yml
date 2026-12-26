@@ -24,9 +24,13 @@ jobs:
         shell: bash
         run: |
           cp alt.patch "$RUNNER_TEMP/alt.patch"
+          cp RELEASE_NOTES.md "$RUNNER_TEMP/RELEASE_NOTES.md"
           # The version of Autochart the patch was written for
           git checkout ced7d2aa2e259afe7066792d9693fb4859a5e28e
           git apply "$RUNNER_TEMP/alt.patch"
+          # Every release says what changed: stop now if it isn't written yet.
+          version=$(node -p "require('./package.json').version")
+          head -n 1 "$RUNNER_TEMP/RELEASE_NOTES.md" | tr -d '\r' | grep -qx "## $version" || { echo "RELEASE_NOTES.md must start with: ## $version"; exit 1; }
 
       - uses: actions/setup-node@v4
         with:
@@ -67,4 +71,4 @@ jobs:
           gh release create "alt-v$version-build.$GITHUB_RUN_NUMBER" release/*.exe \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "Autochart Extended ALT $version" \
-            --notes "Installs beside Autochart Extended, with its own library. Download the .exe below and run it."
+            --notes-file "$RUNNER_TEMP/RELEASE_NOTES.md"
