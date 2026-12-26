@@ -784,14 +784,14 @@ index affc85f..dee6a13 100644
      "shared/finalSlots.js",
 diff --git a/scripts/test-chart-studio.mjs b/scripts/test-chart-studio.mjs
 new file mode 100644
-index 0000000..8371885
+index 0000000..d1f7dbf
 --- /dev/null
 +++ b/scripts/test-chart-studio.mjs
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,82 @@
 +// Chart Studio's ALT takes, through to the chart that gets exported.
 +// Run bundled (see the build workflow): npx esbuild scripts/test-chart-studio.mjs --bundle --platform=node
 +import assert from "node:assert/strict";
-+import { applyStyle, styleNewTakes } from "../src/pages/studio/apply.js";
++import { applyStyle, styleFor, styleNewTakes } from "../src/pages/studio/apply.js";
 +import { buildFinalChartVersion, finalSlotsFromRecord } from "../src/services/finalChart.js";
 +import { DEFAULT_STYLE, readTrack } from "../shared/chartStyle.js";
 +
@@ -850,6 +850,25 @@ index 0000000..8371885
 +const back = styleNewTakes(after, DEFAULT_STYLE, { newId });
 +assert.equal(finalSlotsFromRecord({ ...after, ...back }, back.versions).easy, "gen_easy", "back to as generated");
 +assert.equal(styleNewTakes(batch, DEFAULT_STYLE, { newId }), null);
++assert.deepEqual(styleFor("easy", { ...DEFAULT_STYLE, hopo: "8", taps: "runs", gap: "16" }),
++  { ...DEFAULT_STYLE, gap: "16" }, "no extra HOPOs or taps on Easy");
++assert.equal(styleFor("expert", { ...DEFAULT_STYLE, hopo: "8" }).hopo, "8");
++assert.equal(styleNewTakes(batch, { ...DEFAULT_STYLE, hopo: "8" }, { newId }), null, "nothing changes on an Easy-only fill");
++// Generated bass is styled too; a style that changes nothing puts it back.
++const bassText = text.replace(/\[ExpertSingle\][\s\S]*$/, track("ExpertDoubleBass", [[0, 0], [192, 4], [192, 3]]));
++const bassTake = { id: "gen_bass", name: "Bass #1", source: "generated", status: "charted", settings: { difficulty: "expert" }, meta: {}, chart: { text: bassText } };
++const withBass = { ...record, parts: { bass: { takes: [bassTake], slots: { easy: "", medium: "", hard: "", expert: "gen_bass" } } } };
++const bassPatch = styleNewTakes(withBass, singles, { newId });
++const styledBass = { ...withBass, ...bassPatch };
++const bassId = bassPatch.parts.bass.slots.expert;
++assert.notEqual(bassId, "gen_bass");
++assert.ok(notesOf(bassPatch.parts.bass.takes.find((t) => t.id === bassId).chart.text, "ExpertDoubleBass").every((note) => note.frets.size === 1));
++assert.equal(styledBass.versions.length, 1, "guitar is untouched");
++const bassOut = buildFinalChartVersion({ versions: styledBass.versions, slots: finalSlotsFromRecord(styledBass, styledBass.versions), song: styledBass }).finalVersion.chart.text;
++assert.ok(notesOf(bassOut, "ExpertDoubleBass").every((note) => note.frets.size === 1), "the export has the styled bass");
++assert.equal(styleNewTakes(styledBass, singles, { newId }), null);
++assert.equal(styleNewTakes(styledBass, { ...DEFAULT_STYLE, speed: "4" }, { newId }).parts.bass.slots.expert !== bassId, true);
++assert.equal(styleNewTakes(styledBass, { ...DEFAULT_STYLE, opens: "green" }, { newId }).parts.bass.slots.expert, "gen_bass", "nothing to change: as generated");
 +console.log("chart studio: passed");
 diff --git a/scripts/test-chart-style.mjs b/scripts/test-chart-style.mjs
 new file mode 100644
@@ -962,10 +981,10 @@ index e6d1ade..6cd98e7 100644
    }
 diff --git a/shared/chartStyle.js b/shared/chartStyle.js
 new file mode 100644
-index 0000000..7b45050
+index 0000000..800d1f4
 --- /dev/null
 +++ b/shared/chartStyle.js
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,364 @@
 +// Chart Studio: rewrites a five-fret track in a chosen charting style. Pure and
 +// deterministic: the same chart and choices always give the same result, and a
 +// choice left at "keep" leaves that side of the chart alone.
@@ -1232,7 +1251,8 @@ index 0000000..7b45050
 +      if (note.tap) return note;
 +      const was = played.get(note.tick);
 +      const natural = naturalHopo(note, notes[i - 1], resolution);
-+      const want = was === "hopo" ? note.frets.size === 1 : was === "strum" ? false : natural;
++      // A forced HOPO chord stays one.
++      const want = was === "hopo" ? true : was === "strum" ? false : natural;
 +      return { ...note, force: want !== natural };
 +    });
 +  }
@@ -3805,7 +3825,7 @@ index 0000000..d2c5e5f
 +}
 diff --git a/src/pages/studio/StylePicker.jsx b/src/pages/studio/StylePicker.jsx
 new file mode 100644
-index 0000000..dd1fadf
+index 0000000..ab02e7a
 --- /dev/null
 +++ b/src/pages/studio/StylePicker.jsx
 @@ -0,0 +1,52 @@
@@ -3828,7 +3848,7 @@ index 0000000..dd1fadf
 +  return (
 +    <div className="house-style">
 +      <label>
-+        <b>Guitar charting style for new difficulties</b>
++        <b>Charting style for new guitar and bass difficulties</b>
 +        <select value={preset?.id || "own"} disabled={disabled}
 +          onChange={(event) => choose(PRESETS.find((item) => item.id === event.target.value)?.style || style)}>
 +          {PRESETS.map((item) => <option key={item.id} value={item.id}>{item.id === "asis" ? "As generated" : item.name}</option>)}
@@ -3837,7 +3857,7 @@ index 0000000..dd1fadf
 +      </label>
 +      <p className="studio-dim">
 +        {preset?.id === "asis" ? "Exactly what Autochart writes." : preset?.blurb || "Your own settings."}
-+        {" "}Applied when you export. Difficulties your songs already had are never changed.
++        {" "}Applied when you export. Difficulties your songs already had are never changed, and Easy and Medium never get extra HOPOs or taps.
 +      </p>
 +      <details className="studio-fine">
 +        <summary>HOPOs, taps, chords, sustains…</summary>
@@ -3863,17 +3883,17 @@ index 0000000..dd1fadf
 +}
 diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
 new file mode 100644
-index 0000000..1a31e56
+index 0000000..5c8e260
 --- /dev/null
 +++ b/src/pages/studio/apply.js
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,186 @@
 +// Making ALT takes of a song in a style. Pure: the caller saves the patch.
 +import { DEFAULT_STYLE, styleTrack, trackStats } from "../../../shared/chartStyle.js";
 +import { barTicksFromSyncLines, placeInstrumentStarPower } from "../../../shared/starPowerRules.js";
-+import { chartTiming, tickToMs } from "../../../shared/partTracks.js";
++import { chartTiming, partSectionName, partSlotIds, tickToMs } from "../../../shared/partTracks.js";
 +import { buildFinalArrangementList, finalSlotsFromRecord } from "../../services/finalChart.js";
 +import { newVersionId } from "../../services/songSchema.js";
-+import { altName, guitarTakes, replaceTrack, takeTrack } from "./chartData.js";
++import { altName, guitarTakes, replaceTrack, sectionBody, takeTrack } from "./chartData.js";
 +
 +export const DIFFICULTIES = ["expert", "hard", "medium", "easy"];
 +
@@ -3927,7 +3947,7 @@ index 0000000..1a31e56
 +    const settings = context(source);
 +    const body = styleTrack(part.body, style, settings);
 +    // A style that changes nothing here needs no copy.
-+    if (!takeId && body.join("\n") === styleTrack(part.body, {}, settings).join("\n")) continue;
++    if (body.join("\n") === styleTrack(part.body, {}, settings).join("\n") && (!takeId || !assign)) continue;
 +    const name = altName(source, taken);
 +    taken.add(name);
 +    const meta = { ...(source.meta || {}) };
@@ -3964,11 +3984,22 @@ index 0000000..1a31e56
 + * Quick chart. The song's own difficulties and hand edits are left alone.
 + * Returns a patch for the song, or null when there's nothing to change.
 + */
++// Easy and Medium are for learning: a style never adds HOPOs, taps or extra
++// chords to them. Taking them away still applies.
++export function styleFor(difficulty, style) {
++  if (difficulty !== "easy" && difficulty !== "medium") return style;
++  return {
++    ...style,
++    hopo: ["strum", "natural"].includes(style.hopo) ? style.hopo : "keep",
++    taps: style.taps === "none" ? "none" : "keep",
++    chords: style.chords === "accents" ? "keep" : style.chords,
++  };
++}
++
 +export function styleNewTakes(record, style, { now = Date.now(), newId = () => newVersionId("alt") } = {}) {
 +  const all = guitarTakes(record);
 +  const slots = finalSlotsFromRecord(record, record.versions || []);
 +  const plain = Object.keys(DEFAULT_STYLE).every((key) => (style[key] ?? DEFAULT_STYLE[key]) === DEFAULT_STYLE[key]);
-+  const styleKey = JSON.stringify(style);
 +  const next = { ...slots };
 +  let versions = record.versions || [];
 +  let changed = false;
@@ -3982,16 +4013,69 @@ index 0000000..1a31e56
 +      if (slotted.id !== source.id) { next[difficulty] = source.id; changed = true; }
 +      continue;
 +    }
-+    if (slotted.meta?.altStyle === styleKey) continue;
-+    const { patch, made } = applyStyle({ ...record, versions }, style, { takeId: source.id, assign: false, now, newId });
++    const forThis = styleFor(difficulty, style);
++    if (slotted.meta?.altStyle === JSON.stringify(forThis)) continue;
++    const { patch, made } = applyStyle({ ...record, versions }, forThis, { takeId: source.id, assign: false, now, newId });
 +    versions = patch.versions;
 +    for (const item of made) { next[difficulty] = item.id; changed = true; }
++    // The new style leaves this one as it was generated.
++    if (!made.length && slotted.id !== source.id) { next[difficulty] = source.id; changed = true; }
 +  }
-+  return changed ? { versions, arrangements: buildFinalArrangementList(record, next, versions) } : null;
++  const parts = styleNewBass(record, style, { plain, now, newId });
++  if (!changed && !parts) return null;
++  return {
++    ...(changed ? { versions, arrangements: buildFinalArrangementList(record, next, versions) } : {}),
++    ...(parts ? { parts } : {}),
++  };
++}
++
++// The same for generated bass, which keeps its takes and slots apart from the
++// guitar's. Returns the record's new `parts`, or null.
++function styleNewBass(record, style, { plain, now, newId }) {
++  const bass = record.parts?.bass;
++  if (!bass?.takes?.length) return null;
++  const slots = partSlotIds(record, "bass");
++  const next = { ...slots };
++  let takes = bass.takes;
++  let changed = false;
++  const choose = (difficulty, id) => { if (next[difficulty] !== id) { next[difficulty] = id; changed = true; } };
++  for (const difficulty of DIFFICULTIES) {
++    const slotted = takes.find((item) => item.id === slots[difficulty]);
++    if (!slotted) continue;
++    const source = original(slotted, takes);
++    if (!isFresh(source)) continue;
++    const forThis = styleFor(difficulty, style);
++    const styleKey = JSON.stringify(forThis);
++    if (plain) { choose(difficulty, source.id); continue; }
++    if (slotted.meta?.altStyle === styleKey) continue;
++    const found = [source.settings?.difficulty, difficulty, ...DIFFICULTIES].filter(Boolean)
++      .map((name) => ({ section: partSectionName("bass", name), body: sectionBody(source.chart?.text, partSectionName("bass", name)) }))
++      .find((track) => track.body?.some((line) => /=\s*N\s/.test(line)));
++    if (!found) continue;
++    const settings = { ...context(source), difficulty };
++    const body = styleTrack(found.body, forThis, settings);
++    if (body.join("\n") === styleTrack(found.body, {}, settings).join("\n")) { choose(difficulty, source.id); continue; }
++    const name = altName(source, new Set(takes.map((item) => item.name)));
++    const meta = { ...(source.meta || {}) };
++    delete meta.customName;
++    const made = {
++      ...source,
++      id: newId(),
++      name,
++      parentId: source.id,
++      createdAt: now,
++      updatedAt: now,
++      meta: { ...meta, edited: true, editedFromId: source.id, altStyle: styleKey, noteCount: trackStats(body, settings).notes },
++      chart: { ...source.chart, text: replaceTrack(source.chart.text, found.section, body) },
++    };
++    takes = [...takes, made];
++    choose(difficulty, made.id);
++  }
++  return changed ? { ...record.parts, bass: { ...bass, takes, slots: next } } : null;
 +}
 diff --git a/src/pages/studio/chartData.js b/src/pages/studio/chartData.js
 new file mode 100644
-index 0000000..3cbd965
+index 0000000..0708e9c
 --- /dev/null
 +++ b/src/pages/studio/chartData.js
 @@ -0,0 +1,43 @@
@@ -3999,7 +4083,7 @@ index 0000000..3cbd965
 +
 +const DIFFICULTIES = ["expert", "hard", "medium", "easy"];
 +
-+function sectionBody(chartText, name) {
++export function sectionBody(chartText, name) {
 +  const lines = String(chartText || "").split(/\r?\n/);
 +  const section = findSection(lines, name);
 +  return section ? lines.slice(section.bodyStart, section.bodyEnd) : null;
