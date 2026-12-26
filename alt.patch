@@ -1,11 +1,12 @@
 diff --git a/config/public-source-files.json b/config/public-source-files.json
-index 79166ce..ac6c815 100644
+index 79166ce..bbdadca 100644
 --- a/config/public-source-files.json
 +++ b/config/public-source-files.json
-@@ -2,6 +2,31 @@
+@@ -2,6 +2,32 @@
    "schemaVersion": 1,
    "description": "Explicit public Autochart source inventory. Review additions before preparing a new snapshot. Only the listed files are included.",
    "files": [
++    "src/pages/studio/DensityChips.jsx",
 +    "scripts/test-queue-reduce.cjs",
 +    "shared/reduce.js",
 +    "scripts/test-reduce.mjs",
@@ -1143,12 +1144,12 @@ index 0000000..f7670fd
 +})().catch((error) => { console.error(error); process.exit(1); });
 diff --git a/scripts/test-reduce.mjs b/scripts/test-reduce.mjs
 new file mode 100644
-index 0000000..b22dfbb
+index 0000000..fe4b694
 --- /dev/null
 +++ b/scripts/test-reduce.mjs
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,63 @@
 +import assert from "node:assert/strict";
-+import { LEVELS, reduceTrack } from "../shared/reduce.js";
++import { DENSITY, LEVELS, reduceTrack } from "../shared/reduce.js";
 +import { checkTrack, readTrack, techniques } from "../shared/chartStyle.js";
 +
 +let seed = 7;
@@ -1171,9 +1172,10 @@ index 0000000..b22dfbb
 +    if (i % 40 === 0) body.push(`  ${tick} = S 2 ${resolution * 4}`);
 +  }
 +  const source = readTrack(body).notes;
++  const density = ["relaxed", "standard", "busy"][run % 3];
 +  let last = Infinity;
 +  for (const difficulty of ["hard", "medium", "easy"]) {
-+    const lower = reduceTrack(body, difficulty, { resolution, secondsAt });
++    const lower = reduceTrack(body, difficulty, { resolution, secondsAt, density });
 +    const { notes, others } = readTrack(lower);
 +    const level = LEVELS[difficulty];
 +    assert.ok(notes.length > 0 && notes.length <= last, `${difficulty} has no more notes than the level above`);
@@ -1185,7 +1187,7 @@ index 0000000..b22dfbb
 +        assert.ok(fret === 7 ? level.frets === 5 : fret < level.frets, `fret ${fret} on ${difficulty}`);
 +        if (length && notes[i + 1]) assert.ok(note.tick + length <= notes[i + 1].tick - resolution / 4 + 1);
 +      }
-+      if (i) assert.ok(secondsAt(note.tick) - secondsAt(notes[i - 1].tick) >= level.gap * 0.96 - 1e-9);
++      if (i) assert.ok(secondsAt(note.tick) - secondsAt(notes[i - 1].tick) >= level.gap * DENSITY[density].gap * 0.96 - 1e-9);
 +    });
 +    const how = techniques(notes, resolution);
 +    assert.ok(!how.includes("tap"));
@@ -1196,12 +1198,18 @@ index 0000000..b22dfbb
 +    }
 +    const flags = checkTrack(lower, { resolution, difficulty }).map((check) => check.id).filter((id) => !["noStarPower", "offGrid"].includes(id));
 +    assert.deepEqual(flags, [], `${difficulty} passes the chart check`);
-+    assert.deepEqual(reduceTrack(body, difficulty, { resolution, secondsAt }), lower, "same result twice");
++    assert.deepEqual(reduceTrack(body, difficulty, { resolution, secondsAt, density }), lower, "same result twice");
 +  }
 +}
-+// Eighths at 120 BPM: Hard keeps them, Medium takes the beats, Easy every other one.
++// Eighths at 120 BPM: Hard drops some off-beats, Medium takes the beats, Easy
++// every other one.
 +const eighths = Array.from({ length: 32 }, (_, i) => `  ${i * 96} = N ${i % 5} 0`);
-+assert.deepEqual(["hard", "medium", "easy"].map((d) => readTrack(reduceTrack(eighths, d)).notes.length), [32, 16, 9]); // Easy also keeps the last note
++assert.deepEqual(["hard", "medium", "easy"].map((d) => readTrack(reduceTrack(eighths, d)).notes.length), [26, 16, 8]);
++const count = (difficulty, density) => readTrack(reduceTrack(eighths, difficulty, { density })).notes.length;
++assert.ok(count("hard", "relaxed") < count("hard", "standard"));
++assert.equal(count("hard", "busy"), 32);
++assert.ok(count("easy", "relaxed") <= count("easy", "standard"));
++assert.ok(readTrack(reduceTrack(eighths, "hard", { density: "relaxed" })).notes.filter((note) => note.tick % 192 === 0).length === 16, "beats stay")
 +console.log("reduce: passed");
 diff --git a/scripts/vc-runtime.cjs b/scripts/vc-runtime.cjs
 index e6d1ade..6cd98e7 100644
@@ -1693,16 +1701,24 @@ index 96b122a..b5dac71 100644
  // A part's final chart uses one take's star power and solos for every
 diff --git a/shared/reduce.js b/shared/reduce.js
 new file mode 100644
-index 0000000..a6be694
+index 0000000..55e242d
 --- /dev/null
 +++ b/shared/reduce.js
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,142 @@
 +// Makes Hard, Medium and Easy from a five-fret Expert track, the way a charter
 +// reduces a chart: the same rhythm with the weaker notes taken out, fewer
 +// frets, smaller chords. Pure and deterministic.
 +import { naturalHopo, readTrack, writeTrack } from "./chartStyle.js";
 +
 +const OPEN = 7;
++
++// How busy the lower difficulties are: gap scales the room between notes,
++// keep is the most of the level above that Hard holds on to.
++export const DENSITY = Object.freeze({
++  relaxed: { gap: 1.25, keep: 0.65 },
++  standard: { gap: 1, keep: 0.8 },
++  busy: { gap: 0.8, keep: 1 },
++});
 +
 +// gap: seconds between notes. division: never closer than this note value.
 +export const LEVELS = Object.freeze({
@@ -1718,6 +1734,25 @@ index 0000000..a6be694
 +  const beat = on(resolution * 4) ? 5 : on(resolution * 2) ? 4 : on(resolution) ? 3 : on(resolution / 2) ? 2 : on(resolution / 4) ? 1 : 0;
 +  const held = Math.max(...note.frets.values()) >= resolution ? 0.6 : 0;
 +  return beat + held + (note.frets.size > 1 ? 0.3 : 0);
++}
++
++// Takes off-beat notes out until no more than `most` are left, never two
++// neighbours in one pass. Notes on a beat always stay.
++function trim(notes, most, resolution) {
++  let left = notes;
++  while (left.length > most) {
++    const spare = left.map((note, i) => ({ i, weight: weight(note, resolution), late: note.tick % (resolution * 2) >= resolution }))
++      .filter((item) => left[item.i].tick % resolution !== 0)
++      .sort((a, b) => a.weight - b.weight || Number(b.late) - Number(a.late) || a.i - b.i);
++    const out = new Set();
++    for (const { i } of spare) {
++      if (left.length - out.size <= most) break;
++      if (!out.has(i - 1) && !out.has(i + 1)) out.add(i);
++    }
++    if (!out.size) break;
++    left = left.filter((_, i) => !out.has(i));
++  }
++  return left;
 +}
 +
 +function thin(notes, level, resolution, secondsAt) {
@@ -1774,12 +1809,22 @@ index 0000000..a6be694
 +}
 +
 +/** One Expert track body reduced to "hard", "medium" or "easy". */
-+export function reduceTrack(body, difficulty, { resolution = 192, secondsAt } = {}) {
-+  const level = LEVELS[difficulty];
++export function reduceTrack(body, difficulty, { resolution = 192, secondsAt, density = "standard" } = {}) {
++  const amount = DENSITY[density] || DENSITY.standard;
++  const spacing = (name) => ({ ...LEVELS[name], gap: LEVELS[name].gap * amount.gap });
++  const level = LEVELS[difficulty] && spacing(difficulty);
 +  if (!level) return body;
 +  const at = secondsAt || ((tick) => (tick / resolution) * 0.5);
 +  const read = readTrack(body);
-+  let notes = refret(thin(read.notes.map((note) => ({ ...note, tap: false, force: false })), level, resolution, at), level);
++  // Each level picks from the one above, as charters do, so Easy never has a
++  // note that Medium or Hard lack.
++  let spaced = read.notes.map((note) => ({ ...note, tap: false, force: false }));
++  for (const name of ["hard", "medium", "easy"]) {
++    spaced = thin(spaced, spacing(name), resolution, at);
++    if (name === "hard") spaced = trim(spaced, Math.ceil(read.notes.length * amount.keep), resolution);
++    if (name === difficulty) break;
++  }
++  let notes = refret(spaced, level);
 +  // Hard keeps the game's own HOPOs; Medium and Easy are all strummed.
 +  if (difficulty !== "hard") {
 +    notes = notes.map((note, i) => ({ ...note, force: naturalHopo(note, notes[i - 1], resolution) }));
@@ -3672,6 +3717,26 @@ index 57fe7a1..cdad82b 100644
          <div className="queue-action-row">
            <button
              type="button"
+diff --git a/src/pages/studio/DensityChips.jsx b/src/pages/studio/DensityChips.jsx
+new file mode 100644
+index 0000000..8788bec
+--- /dev/null
++++ b/src/pages/studio/DensityChips.jsx
+@@ -0,0 +1,14 @@
++const OPTIONS = [["relaxed", "Relaxed"], ["standard", "Standard"], ["busy", "Busy"]];
++
++export default function DensityChips({ value, onChange, disabled }) {
++  return (
++    <div className="lower-source">
++      <span>How busy they are</span>
++      <div className="studio-chips" role="group" aria-label="How busy lower difficulties are">
++        {OPTIONS.map(([id, label]) => (
++          <button key={id} type="button" className="batch-chip" aria-pressed={value === id} disabled={disabled} onClick={() => onChange(id)}>{label}</button>
++        ))}
++      </div>
++    </div>
++  );
++}
 diff --git a/src/pages/studio/Home.jsx b/src/pages/studio/Home.jsx
 new file mode 100644
 index 0000000..a46243c
@@ -3904,10 +3969,10 @@ index 0000000..e23c2a1
 +}
 diff --git a/src/pages/studio/Studio.jsx b/src/pages/studio/Studio.jsx
 new file mode 100644
-index 0000000..db9deed
+index 0000000..194d965
 --- /dev/null
 +++ b/src/pages/studio/Studio.jsx
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,365 @@
 +// Chart Studio: restyle a chart's HOPOs, strums, taps, chords and sustains,
 +// compare it with the original, and save it as a new "(ALT)" take.
 +
@@ -3917,6 +3982,8 @@ index 0000000..db9deed
 +import { getAllSongRecords, getRecordAudioUrl, getSongRecord, updateSongRecord } from "../../services/songLibrary.js";
 +import { askConfirm } from "../../components/ConfirmDialog.jsx";
 +import { applyStyle, context, reduceFromExpert } from "./apply.js";
++import DensityChips from "./DensityChips.jsx";
++import { lowerDensity, setLowerDensity } from "./houseStyle.js";
 +import { CHECKS, CONTROLS, PRESETS } from "./presets.js";
 +import { guitarTakes, takeTrack } from "./chartData.js";
 +import { Density, Highway, WINDOW_SECONDS, drawable } from "./Preview.jsx";
@@ -4083,6 +4150,7 @@ index 0000000..db9deed
 +      + (failed ? ` ${failed} couldn't be changed.` : ""));
 +  };
 +
++  const [density, setDensity] = useState(lowerDensity);
 +  // Hard, Medium and Easy that could be reduced from Expert: empty slots, and
 +  // ones the model wrote from the audio.
 +  const lower = useMemo(() => (record ? {
@@ -4144,6 +4212,7 @@ index 0000000..db9deed
 +                  <section className="studio-lower">
 +                    <h2>Missing difficulties</h2>
 +                    <p className="studio-dim">Charters make Hard, Medium and Easy by reducing Expert: same rhythm, fewer notes and frets. Guitar and bass, instant.</p>
++                    <DensityChips value={density} onChange={(value) => { setDensity(value); setLowerDensity(value); }} disabled={saving} />
 +                    <div className="studio-chips">
 +                      {lower.missing > 0 && <button type="button" className="btn-primary" disabled={saving} onClick={() => reduce({})}>Make the {lower.missing} missing from Expert</button>}
 +                      {lower.generated > 0 && <button type="button" className="btn-quiet" disabled={saving} onClick={() => reduce({ replaceGenerated: true, fillEmpty: false })}>Redo {lower.generated} audio-written from Expert</button>}
@@ -4271,14 +4340,15 @@ index 0000000..db9deed
 +}
 diff --git a/src/pages/studio/StylePicker.jsx b/src/pages/studio/StylePicker.jsx
 new file mode 100644
-index 0000000..a0c9834
+index 0000000..d6b4435
 --- /dev/null
 +++ b/src/pages/studio/StylePicker.jsx
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,77 @@
 +import { useState } from "react";
 +import { CONTROLS, PRESETS } from "./presets.js";
 +import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
-+import { houseStyle, lowerFromExpert, setHouseStyle, setLowerFromExpert } from "./houseStyle.js";
++import { houseStyle, lowerDensity, lowerFromExpert, setHouseStyle, setLowerDensity, setLowerFromExpert } from "./houseStyle.js";
++import DensityChips from "./DensityChips.jsx";
 +import "./studio.css";
 +
 +const same = (a, b) => Object.keys(DEFAULT_STYLE).every((key) => a[key] === b[key]);
@@ -4286,6 +4356,11 @@ index 0000000..a0c9834
 +export default function StylePicker({ disabled, onChange }) {
 +  const [style, setStyle] = useState(houseStyle);
 +  const [fromExpert, setFromExpert] = useState(lowerFromExpert);
++  const [density, setDensity] = useState(lowerDensity);
++  const chooseDensity = (value) => {
++    setDensity(value);
++    setLowerDensity(value);
++  };
 +  const chooseLower = (on) => {
 +    setFromExpert(on);
 +    setLowerFromExpert(on);
@@ -4311,6 +4386,7 @@ index 0000000..a0c9834
 +          ? "Reduced from the song's Expert the way charters do it: same rhythm, fewer notes and frets. Instant, and always in time with Expert."
 +          : "Autochart listens to the song and writes each difficulty on its own."}
 +      </p>
++      {fromExpert && <DensityChips value={density} onChange={chooseDensity} disabled={disabled} />}
 +      <label>
 +        <b>Charting style</b>
 +        <select value={preset?.id || "own"} disabled={disabled}
@@ -4347,13 +4423,14 @@ index 0000000..a0c9834
 +}
 diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
 new file mode 100644
-index 0000000..98b92de
+index 0000000..94fe35b
 --- /dev/null
 +++ b/src/pages/studio/apply.js
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,303 @@
 +// Making ALT takes of a song in a style. Pure: the caller saves the patch.
 +import { DEFAULT_STYLE, styleTrack, trackStats } from "../../../shared/chartStyle.js";
 +import { reduceTrack } from "../../../shared/reduce.js";
++import { lowerDensity } from "./houseStyle.js";
 +import { barTicksFromSyncLines, placeInstrumentStarPower } from "../../../shared/starPowerRules.js";
 +import { chartTiming, partSectionName, partSlotIds, tickToMs } from "../../../shared/partTracks.js";
 +import { buildFinalArrangementList, finalSlotsFromRecord } from "../../services/finalChart.js";
@@ -4550,10 +4627,10 @@ index 0000000..98b92de
 +
 +// A take of `difficulty` reduced from the Expert take, or null when the
 +// Expert has nothing to reduce.
-+function reducedTake(expert, part, difficulty, { now, id, taken }) {
++function reducedTake(expert, part, difficulty, { now, id, taken, density }) {
 +  const body = sectionBody(expert.chart?.text, partSectionName(part, "expert"));
 +  if (!body?.some((line) => SECTION_NOTE.test(line))) return null;
-+  const settings = { ...context(expert), difficulty };
++  const settings = { ...context(expert), difficulty, density };
 +  const lower = reduceTrack(body, difficulty, settings);
 +  if (!lower.some((line) => SECTION_NOTE.test(line))) return null;
 +  const level = difficulty[0].toUpperCase() + difficulty.slice(1);
@@ -4587,7 +4664,7 @@ index 0000000..98b92de
 + */
 +export function reduceFromExpert(record, {
 +  parts = ["guitar", "bass"], difficulties = LOWER, replaceGenerated = false, fillEmpty = true,
-+  now = Date.now(), newId = () => newVersionId("alt"),
++  now = Date.now(), newId = () => newVersionId("alt"), density = lowerDensity(),
 +} = {}) {
 +  const patch = {};
 +  let made = 0;
@@ -4614,7 +4691,7 @@ index 0000000..98b92de
 +      const own = all.find((item) => item.importedFrom && item.settings?.difficulty === difficulty);
 +      if (own && !slotted) continue;
 +      if (!open(slotted, all)) continue;
-+      const take = reducedTake(expert, "guitar", difficulty, { now: now + made, id: newId(), taken: new Set(versions.map((item) => item.name)) });
++      const take = reducedTake(expert, "guitar", difficulty, { now: now + made, id: newId(), taken: new Set(versions.map((item) => item.name)), density });
 +      if (!take) continue;
 +      versions = [...versions, take];
 +      next[difficulty] = take.id;
@@ -4642,7 +4719,7 @@ index 0000000..98b92de
 +      // An imported track sits in the slot under its own id.
 +      if (slots[difficulty] && !slotted) continue;
 +      if (!open(slotted, takes)) continue;
-+      const take = reducedTake(expert, "bass", difficulty, { now: now + made, id: newId(), taken: new Set(takes.map((item) => item.name)) });
++      const take = reducedTake(expert, "bass", difficulty, { now: now + made, id: newId(), taken: new Set(takes.map((item) => item.name)), density });
 +      if (!take) continue;
 +      takes = [...takes, take];
 +      next[difficulty] = take.id;
@@ -4712,10 +4789,10 @@ index 0000000..7836927
 +export { withImportedGuitarTakes } from "../../../shared/finalSlots.js";
 diff --git a/src/pages/studio/houseStyle.js b/src/pages/studio/houseStyle.js
 new file mode 100644
-index 0000000..f8190dd
+index 0000000..3cdf1b1
 --- /dev/null
 +++ b/src/pages/studio/houseStyle.js
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,66 @@
 +// The style new difficulties get in Batch charting and Quick chart.
 +import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
 +
@@ -4752,6 +4829,26 @@ index 0000000..f8190dd
 +    globalThis.localStorage?.setItem(KEY, JSON.stringify(style));
 +  } catch {
 +    // Not kept between launches; it still applies now.
++  }
++}
++
++const DENSITY_KEY = "autochart.alt.density";
++
++/** How busy reduced difficulties are: relaxed, standard or busy. */
++export function lowerDensity() {
++  try {
++    const saved = globalThis.localStorage?.getItem(DENSITY_KEY);
++    return saved === "relaxed" || saved === "busy" ? saved : "standard";
++  } catch {
++    return "standard";
++  }
++}
++
++export function setLowerDensity(value) {
++  try {
++    globalThis.localStorage?.setItem(DENSITY_KEY, value);
++  } catch {
++    // Not kept between launches.
 +  }
 +}
 +
