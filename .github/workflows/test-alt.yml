@@ -24,6 +24,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
+      - name: FFmpeg for the export check
+        shell: bash
+        run: choco install ffmpeg -y --no-progress
       - name: Install and run the app
         shell: bash
         env:
