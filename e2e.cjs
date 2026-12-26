@@ -40,6 +40,21 @@ function chart(title) {
   return `[Song]\n{\n  Name = "${title}"\n  Resolution = 192\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n${notes.join("\n")}\n}\n`;
 }
 
+// A notes.mid with an Expert guitar track only: 120 eighth notes at 120 BPM.
+function midi() {
+  const vlq = (n) => { const b = [n & 127]; while ((n >>= 7)) b.unshift((n & 127) | 128); return b; };
+  const track = (events) => {
+    const data = Buffer.from([...events.flatMap(([delta, ...bytes]) => [...vlq(delta), ...bytes]), 0, 0xff, 0x2f, 0]);
+    const head = Buffer.alloc(8); head.write("MTrk"); head.writeUInt32BE(data.length, 4);
+    return Buffer.concat([head, data]);
+  };
+  const name = (text) => [0, 0xff, 0x03, text.length, ...Buffer.from(text)];
+  const notes = [];
+  for (let i = 0; i < 120; i++) notes.push([i ? 120 : 1920, 0x90, 96 + (i % 5), 100], [120, 0x80, 96 + (i % 5), 0]);
+  const head = Buffer.from([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, 2, 0x01, 0xe0]);
+  return Buffer.concat([head, track([[0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20]]), track([name("PART GUITAR"), ...notes])]);
+}
+
 (async () => {
   fs.mkdirSync(out, { recursive: true });
   try { await xinput(); } catch (error) { note(`xinput reader FAILED: ${error.message}`); }
@@ -118,6 +133,10 @@ function chart(title) {
   fs.writeFileSync(path.join(songs, "Reduce Me", "notes.chart"), chart("Reduce Me"));
   fs.writeFileSync(path.join(songs, "Reduce Me", "song.ini"), "[song]\nname = Reduce Me\nartist = Tester\n");
   fs.writeFileSync(path.join(songs, "Reduce Me", "song.wav"), wav(70));
+  fs.mkdirSync(path.join(songs, "Mid Song"));
+  fs.writeFileSync(path.join(songs, "Mid Song", "notes.mid"), midi());
+  fs.writeFileSync(path.join(songs, "Mid Song", "song.ini"), "[song]\nname = Mid Song\nartist = Tester\n");
+  fs.writeFileSync(path.join(songs, "Mid Song", "song.wav"), wav(70));
   const answer = (folder) => app.evaluate(({ dialog }, folderPath) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folderPath] });
   }, folder);
@@ -143,13 +162,16 @@ function chart(title) {
     note(`rows: ${(await page.locator(".batch-list li").allInnerTexts()).join(" / ").replace(/\n/g, " ")}`);
   });
   await step("14-batch-exported", async () => {
-    await page.locator("button", { hasText: "Export 1 song" }).click({ timeout: 10000 });
+    await page.locator("button", { hasText: /Export \d+ songs?/ }).click({ timeout: 10000 });
     await page.waitForTimeout(12000);
     const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
     const files = walk(finished);
     note(`finished folder: ${files.map((f) => path.relative(finished, f)).join(", ") || "(empty)"}`);
-    const out = files.find((f) => f.endsWith("notes.chart"));
-    if (out) note(`exported sections: ${fs.readFileSync(out, "utf8").match(/\[\w+Single\]/g)?.join(" ")}`);
+    for (const out of files.filter((f) => /notes\.(chart|mid)$/.test(f))) {
+      const text = fs.readFileSync(out, "utf8");
+      const counts = [...text.matchAll(/\[(\w+Single)\]\s*\{([^}]*)\}/g)].map((m) => `${m[1]}=${(m[2].match(/= N [0-4] /g) || []).length}`);
+      note(`exported ${path.relative(finished, out)}: ${counts.join(" ")}`);
+    }
     note(`status: ${(await page.locator(".batch-status").allInnerTexts()).filter(Boolean).join(" / ")}`);
   });
   errors.slice(0, 15).forEach(note);
