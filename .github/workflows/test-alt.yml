@@ -33,7 +33,7 @@ jobs:
           npm i --no-save playwright-core
           mkdir -p "$SHOTS"
           : > "$SHOTS/tests.txt"
-          for t in test-chart-style.mjs test-i18n.cjs test-imported-final-chart.cjs test-generation-queue.cjs test-package-allowlist.cjs test-v010-backend.cjs test-v010-frontend.cjs test-chart-metadata.cjs test-clone-hero-export.cjs test-drum-edit.mjs test-star-power-rules.mjs test-highway.cjs test-play-session.mjs; do
+          for t in test-chart-style.mjs test-reduce.mjs test-i18n.cjs test-imported-final-chart.cjs test-generation-queue.cjs test-package-allowlist.cjs test-v010-backend.cjs test-v010-frontend.cjs test-chart-metadata.cjs test-clone-hero-export.cjs test-drum-edit.mjs test-star-power-rules.mjs test-highway.cjs test-play-session.mjs; do
             runner=node
             if [ "$t" = test-generation-queue.cjs ]; then runner="npx electron"; fi
             if timeout 300 $runner "scripts/$t" > "$t.log" 2>&1; then echo "PASS $t" >> "$SHOTS/tests.txt"; else echo "FAIL $t" >> "$SHOTS/tests.txt"; tail -25 "$t.log" >> "$SHOTS/tests.txt"; fi
