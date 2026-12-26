@@ -109,7 +109,50 @@ function chart(title) {
   });
   await step("10-project", () => page.locator(".studio-message button").click({ timeout: 10000 }));
   await step("11-settings", () => nav("Settings"));
-  errors.slice(0, 30).forEach(note);
+
+  // Batch charting end to end: a folder song with only Expert, no model.
+  const songs = path.join(temp, "songs");
+  const finished = path.join(temp, "finished");
+  fs.mkdirSync(path.join(songs, "Reduce Me"), { recursive: true });
+  fs.mkdirSync(finished);
+  fs.writeFileSync(path.join(songs, "Reduce Me", "notes.chart"), chart("Reduce Me"));
+  fs.writeFileSync(path.join(songs, "Reduce Me", "song.ini"), "[song]\nname = Reduce Me\nartist = Tester\n");
+  fs.writeFileSync(path.join(songs, "Reduce Me", "song.wav"), wav(70));
+  const answer = (folder) => app.evaluate(({ dialog }, folderPath) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folderPath] });
+  }, folder);
+  await step("12-batch-folders", async () => {
+    await nav("Batch charting");
+    await answer(songs);
+    await page.locator(".batch-card").nth(0).locator("button", { hasText: "Choose folder" }).click({ timeout: 10000 });
+    await page.waitForTimeout(3000);
+    await answer(finished);
+    await page.locator(".batch-card").nth(1).locator("button", { hasText: "Choose folder" }).click({ timeout: 10000 });
+    await page.waitForTimeout(2000);
+    for (const part of ["Drums", "Bass", "Vocals"]) await page.locator(".batch-pick button", { hasText: part }).click();
+    note(`next step: ${await page.locator(".next-step p").innerText()}`);
+  });
+  await step("13-batch-filled", async () => {
+    await page.locator("button", { hasText: "Fill in missing difficulty charts" }).click({ timeout: 10000 });
+    await page.waitForTimeout(3000);
+    const ok = page.locator("button", { hasText: /^OK$/ });
+    if (await ok.count()) await ok.first().click();
+    await page.waitForTimeout(8000);
+    note(`status: ${(await page.locator(".batch-status").allInnerTexts()).filter(Boolean).join(" / ")}`);
+    note(`next step: ${await page.locator(".next-step p").innerText()}`);
+    note(`rows: ${(await page.locator(".batch-list li").allInnerTexts()).join(" / ").replace(/\n/g, " ")}`);
+  });
+  await step("14-batch-exported", async () => {
+    await page.locator("button", { hasText: "Export 1 song" }).click({ timeout: 10000 });
+    await page.waitForTimeout(12000);
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+    const files = walk(finished);
+    note(`finished folder: ${files.map((f) => path.relative(finished, f)).join(", ") || "(empty)"}`);
+    const out = files.find((f) => f.endsWith("notes.chart"));
+    if (out) note(`exported sections: ${fs.readFileSync(out, "utf8").match(/\[\w+Single\]/g)?.join(" ")}`);
+    note(`status: ${(await page.locator(".batch-status").allInnerTexts()).filter(Boolean).join(" / ")}`);
+  });
+  errors.slice(0, 15).forEach(note);
   await app.close();
 })().catch((error) => note(`FAILED: ${error.stack}`)).finally(() => {
   fs.writeFileSync(path.join(out, "results.txt"), log.join("\n") + "\n");

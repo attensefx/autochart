@@ -3739,7 +3739,7 @@ index 0000000..8788bec
 +}
 diff --git a/src/pages/studio/Home.jsx b/src/pages/studio/Home.jsx
 new file mode 100644
-index 0000000..a46243c
+index 0000000..fb2cb2f
 --- /dev/null
 +++ b/src/pages/studio/Home.jsx
 @@ -0,0 +1,46 @@
@@ -3748,7 +3748,7 @@ index 0000000..a46243c
 +import "./studio.css";
 +
 +const TASKS = [
-+  ["batch", "Fill in a whole folder", "You have a folder of Clone Hero songs with only some difficulties. Make the rest for all of them.", "Batch charting"],
++  ["batch", "Fill in a whole folder", "You have a folder of Clone Hero songs with only some difficulties. Make the rest for all of them; Hard, Medium and Easy follow each Expert chart.", "Batch charting"],
 +  ["quick", "Chart from MP3s", "You have music files and no charts. Get charts with the title, artist and cover filled in.", "Quick chart"],
 +  ["library", "Work on one song", "Open or add a song, generate takes, edit notes and play it on the highway.", "Library"],
 +  ["studio", "Change how a chart plays", "HOPOs, strums, taps, chords, sustains and Star Power, compared side by side.", "Chart Studio"],
@@ -3756,7 +3756,7 @@ index 0000000..a46243c
 +
 +const STEPS = [
 +  ["Add a song", "An audio file or a Clone Hero song folder."],
-+  ["Make the chart", "Generate a take for each difficulty you want."],
++  ["Make the chart", "Generate Expert. Hard, Medium and Easy can be made from it in Chart Studio."],
 +  ["Pick the takes to use", "The E M H X buttons choose what gets exported."],
 +  ["Polish it", "Chart Studio for style; the Edit tab for single notes."],
 +  ["Play or export", "Play it on the highway, then save it to your game folder."],
@@ -4997,10 +4997,10 @@ index 0000000..1bc34e6
 +.studio-lower h2 { margin-bottom: 2px; }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
-index 0000000..1a55aac
+index 0000000..35cb1cb
 --- /dev/null
 +++ b/src/pages/studio/words.js
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,19 @@
 +// The words charters use, in plain language. Shown beside the choices and on
 +// the Start here page.
 +export const WORDS = [
@@ -5015,6 +5015,7 @@ index 0000000..1a55aac
 +  ["Sustain gap", "The small space between a tail ending and the next note, so your hand has time to move."],
 +  ["Extended sustain", "A tail that keeps ringing while you play other notes."],
 +  ["Snapping", "Lining notes up to the beat grid: 1/8, 1/12 (triplets), 1/16 and so on."],
++  ["Reduction", "Making Hard, Medium or Easy from Expert: the same rhythm with fewer notes, frets and chords. Also called downcharting."],
 +  ["NPS", "Notes per second. The usual measure of how hard a part is."],
 +  ["Star Power", "Marked phrases that fill the meter when you hit every note in them."],
 +  ["Solo", "A marked section that scores a bonus for accuracy."],
