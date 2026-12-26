@@ -1,0 +1,52 @@
+name: Build my Autochart
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Add Batch charting
+        shell: bash
+        run: |
+          cp batch-charting.patch "$RUNNER_TEMP/batch-charting.patch"
+          # The version of Autochart the patch was written for
+          git checkout ced7d2aa2e259afe7066792d9693fb4859a5e28e
+          git apply "$RUNNER_TEMP/batch-charting.patch"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+
+      - name: Install FFmpeg build tools
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: make tar xz bzip2 perl mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-nasm
+
+      - name: Build the installer
+        shell: bash
+        env:
+          AUTOCHART_MSYS2_BASH: ${{ steps.msys2.outputs.msys2-location }}\usr\bin\bash.exe
+        run: |
+          npm ci
+          npm run ffmpeg:prepare
+          npm run dist:win
+
+      - name: Save the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Autochart-installer
+          path: release/*.exe
+          if-no-files-found: error
