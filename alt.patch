@@ -782,6 +782,75 @@ index affc85f..dee6a13 100644
      "shared/generatedVersion.js",
      "shared/chartProvenance.js",
      "shared/finalSlots.js",
+diff --git a/scripts/test-chart-studio.mjs b/scripts/test-chart-studio.mjs
+new file mode 100644
+index 0000000..8371885
+--- /dev/null
++++ b/scripts/test-chart-studio.mjs
+@@ -0,0 +1,63 @@
++// Chart Studio's ALT takes, through to the chart that gets exported.
++// Run bundled (see the build workflow): npx esbuild scripts/test-chart-studio.mjs --bundle --platform=node
++import assert from "node:assert/strict";
++import { applyStyle, styleNewTakes } from "../src/pages/studio/apply.js";
++import { buildFinalChartVersion, finalSlotsFromRecord } from "../src/services/finalChart.js";
++import { DEFAULT_STYLE, readTrack } from "../shared/chartStyle.js";
++
++const track = (name, notes) => `[${name}]\n{\n${notes.map(([t, f, l = 0]) => `  ${t} = N ${f} ${l}`).join("\n")}\n}\n`;
++const text = `[Song]\n{\n  Resolution = 192\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n}\n`
++  + track("ExpertSingle", [[0, 0], [96, 1], [192, 4], [192, 3], [384, 2, 384], [768, 4]])
++  + track("HardSingle", [[0, 1], [192, 3], [192, 4]]);
++const imported = { id: "imported", name: "Imported Clone Hero", source: "imported-chart", status: "charted", settings: { difficulty: "expert" }, meta: {}, chart: { text } };
++const record = { id: "s", source: "imported-chart", meta: { title: "T" }, settings: {}, chart: { text }, versions: [imported], arrangements: [] };
++let n = 0;
++const newId = () => `alt_${++n}`;
++const notesOf = (chart, section) => {
++  const lines = chart.split(/\r?\n/);
++  const start = lines.indexOf(`[${section}]`) + 2;
++  return readTrack(lines.slice(start, lines.indexOf("}", start))).notes;
++};
++
++const singles = { ...DEFAULT_STYLE, chords: "singles", hopo: "strum" };
++const first = applyStyle(record, singles, { newId });
++assert.deepEqual(first.made.map((v) => v.settings.difficulty), ["expert", "hard"]);
++const saved = { ...record, ...first.patch };
++assert.equal(saved.versions[0].chart.text, text, "the original is untouched");
++const slots = finalSlotsFromRecord(saved, saved.versions);
++assert.equal(slots.expert, "alt_1");
++assert.equal(slots.hard, "alt_2");
++const final = buildFinalChartVersion({ versions: saved.versions, slots, song: saved }).finalVersion.chart.text;
++assert.ok(notesOf(final, "ExpertSingle").every((note) => note.frets.size === 1), "the export uses the ALT take");
++assert.equal(notesOf(final, "HardSingle").length, 2);
++
++// The same style again adds nothing; another style starts from the originals.
++assert.equal(applyStyle(saved, singles, { newId }).made.length, 0);
++const other = applyStyle(saved, { ...DEFAULT_STYLE, hopo: "strum", lanes: "3" }, { newId });
++const expert = other.made.find((v) => v.settings.difficulty === "expert");
++assert.ok(notesOf(expert.chart.text, "ExpertSingle").some((note) => note.frets.size === 2), "chords are back from the original");
++assert.notEqual(expert.name, first.made[0].name);
++
++// One take, without changing what gets exported.
++const one = applyStyle(record, singles, { takeId: "guitar_imported_expert", assign: false, newId });
++assert.equal(one.made.length, 1);
++assert.equal(one.patch.arrangements, undefined);
++
++// Batch charting: only what was generated is restyled.
++const gen = { id: "gen_easy", name: "Easy #1", source: "generated", status: "charted", settings: { difficulty: "easy" }, meta: {},
++  chart: { text: text.replace(/\[ExpertSingle\][\s\S]*$/, track("EasySingle", [[0, 0], [192, 4], [192, 3]])) } };
++const batch = { ...record, versions: [imported, gen] };
++const patch = styleNewTakes(batch, singles, { newId });
++const after = { ...batch, ...patch };
++const picked = finalSlotsFromRecord(after, after.versions);
++assert.equal(picked.expert, "guitar_imported_expert", "the song's own difficulties stay");
++assert.equal(picked.hard, "guitar_imported_hard");
++assert.notEqual(picked.easy, "gen_easy");
++const out = buildFinalChartVersion({ versions: after.versions, slots: picked, song: after }).finalVersion.chart.text;
++assert.equal(notesOf(out, "EasySingle").at(-1).frets.size, 1);
++assert.equal(notesOf(out, "ExpertSingle")[2].frets.size, 2);
++assert.equal(styleNewTakes(after, singles, { newId }), null, "nothing more to do");
++const back = styleNewTakes(after, DEFAULT_STYLE, { newId });
++assert.equal(finalSlotsFromRecord({ ...after, ...back }, back.versions).easy, "gen_easy", "back to as generated");
++assert.equal(styleNewTakes(batch, DEFAULT_STYLE, { newId }), null);
++console.log("chart studio: passed");
 diff --git a/scripts/test-chart-style.mjs b/scripts/test-chart-style.mjs
 new file mode 100644
 index 0000000..9572c2d
@@ -1871,11 +1940,13 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..79f4fd8
+index 0000000..d4f17da
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1155 @@
+@@ -0,0 +1,1160 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
++import StylePicker from "./studio/StylePicker.jsx";
++import { houseStyleKey } from "./studio/houseStyle.js";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
 +import { t, tn } from "../i18n/index.js";
@@ -2292,13 +2363,15 @@ index 0000000..79f4fd8
 +    const ready = new Map(rowsRef.current
 +      .filter((row) => imported.current.has(row.key) && (settled(row) || done.has(imported.current.get(row.key))))
 +      .filter((row) => video || !row.videoBytes)
-+      .map((row) => [imported.current.get(row.key), filledCount(row)]));
++      .map((row) => [imported.current.get(row.key), sentMark(row)]));
 +    const todo = [...ready.keys()].filter((id) => sent.current.get(id) !== ready.get(id));
 +    return { copies, ready, todo };
 +  };
++  // Changing the charting style makes a sent song due again.
++  const sentMark = (row) => (houseStyleKey() ? `${filledCount(row)} ${houseStyleKey()}` : filledCount(row));
 +  const isExported = (row) => {
 +    const id = imported.current.get(row.key);
-+    return id ? sent.current.get(id) === filledCount(row) : sent.current.get(row.key) === row.signature;
++    return id ? sent.current.get(id) === sentMark(row) : sent.current.get(row.key) === row.signature;
 +  };
 +  // Remembered one by one, so closing the app midway doesn't forget them.
 +  const [, setSentCount] = useState(0);
@@ -2770,6 +2843,7 @@ index 0000000..79f4fd8
 +            </div>
 +          </div>
 +        </div>
++        <StylePicker disabled={busy || queue.running || Boolean(queue.saving)} onChange={() => setSentCount((count) => count + 1)} />
 +        <div className="batch-pick">
 +          <span>{t("Instruments")}</span>
 +          <button type="button" className="batch-chip" aria-pressed={QUEUE_PARTS.every((part) => picked.parts.includes(part))}
@@ -3403,23 +3477,21 @@ index 0000000..e23c2a1
 +}
 diff --git a/src/pages/studio/Studio.jsx b/src/pages/studio/Studio.jsx
 new file mode 100644
-index 0000000..6bcaa0a
+index 0000000..d2c5e5f
 --- /dev/null
 +++ b/src/pages/studio/Studio.jsx
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,322 @@
 +// Chart Studio: restyle a chart's HOPOs, strums, taps, chords and sustains,
 +// compare it with the original, and save it as a new "(ALT)" take.
 +
 +import { useEffect, useMemo, useRef, useState } from "react";
 +import { DEFAULT_STYLE, fixAll, styleTrack, checkTrack, trackStats } from "../../../shared/chartStyle.js";
-+import { barTicksFromSyncLines, placeInstrumentStarPower } from "../../../shared/starPowerRules.js";
-+import { chartTiming, tickToMs } from "../../../shared/partTracks.js";
 +import { versionLeadInMs } from "../../../shared/projectFile.js";
 +import { getAllSongRecords, getRecordAudioUrl, getSongRecord, updateSongRecord } from "../../services/songLibrary.js";
-+import { buildFinalArrangementList, finalSlotsFromRecord } from "../../services/finalChart.js";
-+import { newVersionId } from "../../services/songSchema.js";
++import { askConfirm } from "../../components/ConfirmDialog.jsx";
++import { applyStyle, context } from "./apply.js";
 +import { CHECKS, CONTROLS, PRESETS } from "./presets.js";
-+import { altName, guitarTakes, replaceTrack, takeTrack } from "./chartData.js";
++import { guitarTakes, takeTrack } from "./chartData.js";
 +import { Density, Highway, WINDOW_SECONDS, drawable } from "./Preview.jsx";
 +import { WORDS } from "./words.js";
 +import "./studio.css";
@@ -3427,18 +3499,6 @@ index 0000000..6bcaa0a
 +const NAMES = { expert: "Expert", hard: "Hard", medium: "Medium", easy: "Easy" };
 +const same = (a, b) => Object.keys(DEFAULT_STYLE).every((key) => a[key] === b[key]);
 +const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
-+
-+// What styling needs to know about a take's chart.
-+function context(take) {
-+  const text = take.chart.text;
-+  const timing = chartTiming(text);
-+  const resolution = timing.resolution;
-+  const secondsAt = (tick) => Math.max(0, (tickToMs(timing, tick) + timing.offsetMs) / 1000);
-+  const syncLines = text.split(/\r?\n/).filter((line) => /^\s*\d+\s*=\s*TS\s/.test(line));
-+  const starPower = (notes) => placeInstrumentStarPower(notes,
-+    barTicksFromSyncLines(syncLines, resolution, notes.length ? notes[notes.length - 1][0] : 0), resolution);
-+  return { resolution, secondsAt, starPower, difficulty: take.settings?.difficulty || "expert" };
-+}
 +
 +export default function Studio({ active, onOpenProject }) {
 +  const [songs, setSongs] = useState(null);
@@ -3454,6 +3514,8 @@ index 0000000..6bcaa0a
 +  const [saving, setSaving] = useState(false);
 +  const [playing, setPlaying] = useState(false);
 +  const opened = useRef("");
++  const [bulk, setBulk] = useState(null);
++  const stop = useRef(false);
 +  const audio = useRef(null);
 +  const [audioUrl, setAudioUrl] = useState("");
 +
@@ -3535,52 +3597,18 @@ index 0000000..6bcaa0a
 +    setFrom(Math.max(0, start - 1));
 +  };
 +
-+  // Saves the style as new takes: of the open take, or of the newest take of
-+  // every difficulty.
++  // Saves the style as new takes: of the open take, or of the take each
++  // difficulty exports.
 +  const save = async (every) => {
 +    setSaving(true);
 +    setMessage("");
 +    try {
 +      const fresh = await getSongRecord(record.id);
-+      const all = guitarTakes(fresh);
-+      const chosen = every
-+        ? Object.keys(NAMES).map((difficulty) => {
-+          const slotted = finalSlotsFromRecord(fresh, fresh.versions)[difficulty];
-+          return all.find((item) => item.id === slotted) || all.find((item) => item.settings?.difficulty === difficulty);
-+        }).filter(Boolean)
-+        : [all.find((item) => item.id === take.id)].filter(Boolean);
-+      if (!chosen.length) throw new Error("That take isn't there any more. Pick it again.");
-+      const taken = new Set((fresh.versions || []).map((item) => item.name));
-+      const now = Date.now();
-+      const made = chosen.map((source, index) => {
-+        const part = takeTrack(source);
-+        const settings = context(source);
-+        const body = styleTrack(part.body, style, settings);
-+        const name = altName(source, taken);
-+        taken.add(name);
-+        const { customName, ...meta } = source.meta || {};
-+        return {
-+          id: newVersionId("alt"),
-+          name,
-+          source: "generated",
-+          status: "charted",
-+          parentId: source.id,
-+          createdAt: now + index,
-+          updatedAt: now + index,
-+          settings: { ...(source.settings || {}), difficulty: source.settings?.difficulty || "expert" },
-+          meta: { ...meta, edited: true, editedFromId: source.id, noteCount: trackStats(body, settings).notes },
-+          chart: { text: replaceTrack(source.chart.text, part.section, body) },
-+        };
-+      });
-+      const versions = [...(fresh.versions || []), ...made];
-+      const patch = { versions };
-+      if (assign) {
-+        const slots = { ...finalSlotsFromRecord(fresh, fresh.versions) };
-+        for (const item of made) slots[item.settings.difficulty] = item.id;
-+        patch.arrangements = buildFinalArrangementList(fresh, slots, versions);
-+      }
++      const { patch, made } = applyStyle(fresh, style, { takeId: every ? "" : take.id, assign });
++      if (!made.length) throw new Error("This style doesn't change anything here.");
 +      await updateSongRecord(fresh.id, patch);
 +      setRecord(await getSongRecord(fresh.id));
++      // The original stays open, so the next style starts from it.
 +      setTakeId(take.id);
 +      setStyle(DEFAULT_STYLE);
 +      setMessage(`Saved ${made.map((item) => `${item.name} (${NAMES[item.settings.difficulty]})`).join(", ")}.`
@@ -3590,6 +3618,37 @@ index 0000000..6bcaa0a
 +    } finally {
 +      setSaving(false);
 +    }
++  };
++
++  // The same style over the whole library, one song at a time.
++  const saveAll = async () => {
++    const sure = await askConfirm({
++      title: `Apply this style to all ${songs.length} songs?`,
++      body: "Each song with a guitar chart gets new ALT copies, and those are what gets exported. Your original takes stay in each project.",
++      confirmLabel: "Apply to all",
++    });
++    if (!sure) return;
++    stop.current = false;
++    let changedSongs = 0;
++    let failed = 0;
++    for (let i = 0; i < songs.length && !stop.current; i++) {
++      setBulk({ done: i, total: songs.length, title: songs[i].title });
++      try {
++        const item = await getSongRecord(songs[i].id);
++        const { patch, made } = item ? applyStyle(item, style) : { made: [] };
++        if (made.length) {
++          await updateSongRecord(item.id, patch);
++          changedSongs += 1;
++        }
++      } catch (error) {
++        console.warn("[studio] Couldn't restyle", songs[i].title, error);
++        failed += 1;
++      }
++    }
++    setBulk(null);
++    if (record) setRecord(await getSongRecord(record.id));
++    setMessage(`${stop.current ? "Stopped. " : ""}Updated ${changedSongs} song${changedSongs === 1 ? "" : "s"}.`
++      + (failed ? ` ${failed} couldn't be changed.` : ""));
 +  };
 +
 +  if (!active) return null;
@@ -3720,6 +3779,18 @@ index 0000000..6bcaa0a
 +                    <button type="button" className="btn-quiet" disabled={!changed || saving} onClick={() => save(true)}>Apply to every difficulty</button>
 +                  </div>
 +                  {!changed && <p className="studio-dim">Choose a style or a setting first.</p>}
++                  <div className="studio-all">
++                    <b>Whole library</b>
++                    <span className="studio-dim">Made a folder with Batch charting? Give every song this style in one go, then export.</span>
++                    {bulk ? (
++                      <div className="studio-chips" role="status">
++                        <progress max={bulk.total} value={bulk.done} /> <span>{bulk.done + 1} of {bulk.total}: {bulk.title}</span>
++                        <button type="button" className="btn-quiet" onClick={() => { stop.current = true; }}>Stop</button>
++                      </div>
++                    ) : (
++                      <button type="button" className="btn-quiet" disabled={!changed || saving} onClick={saveAll}>Apply to all songs…</button>
++                    )}
++                  </div>
 +                </section>
 +
 +                <details className="studio-words">
@@ -3731,6 +3802,192 @@ index 0000000..6bcaa0a
 +      </main>
 +    </div>
 +  );
++}
+diff --git a/src/pages/studio/StylePicker.jsx b/src/pages/studio/StylePicker.jsx
+new file mode 100644
+index 0000000..dd1fadf
+--- /dev/null
++++ b/src/pages/studio/StylePicker.jsx
+@@ -0,0 +1,52 @@
++import { useState } from "react";
++import { CONTROLS, PRESETS } from "./presets.js";
++import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
++import { houseStyle, setHouseStyle } from "./houseStyle.js";
++import "./studio.css";
++
++const same = (a, b) => Object.keys(DEFAULT_STYLE).every((key) => a[key] === b[key]);
++
++export default function StylePicker({ disabled, onChange }) {
++  const [style, setStyle] = useState(houseStyle);
++  const preset = PRESETS.find((item) => same(item.style, style));
++  const choose = (next) => {
++    setStyle(next);
++    setHouseStyle(next);
++    onChange?.();
++  };
++  return (
++    <div className="house-style">
++      <label>
++        <b>Guitar charting style for new difficulties</b>
++        <select value={preset?.id || "own"} disabled={disabled}
++          onChange={(event) => choose(PRESETS.find((item) => item.id === event.target.value)?.style || style)}>
++          {PRESETS.map((item) => <option key={item.id} value={item.id}>{item.id === "asis" ? "As generated" : item.name}</option>)}
++          {!preset && <option value="own">My own mix</option>}
++        </select>
++      </label>
++      <p className="studio-dim">
++        {preset?.id === "asis" ? "Exactly what Autochart writes." : preset?.blurb || "Your own settings."}
++        {" "}Applied when you export. Difficulties your songs already had are never changed.
++      </p>
++      <details className="studio-fine">
++        <summary>HOPOs, taps, chords, sustains…</summary>
++        {CONTROLS.map((group) => (
++          <fieldset key={group.group} disabled={disabled}>
++            <legend>{group.group}</legend>
++            {group.items.map((control) => (
++              <div key={control.id} className="studio-control">
++                <div><b>{control.name}</b><span>{control.help}</span></div>
++                <div className="studio-chips" role="group" aria-label={control.name}>
++                  {control.options.map(([value, label]) => (
++                    <button key={value} type="button" className="batch-chip" aria-pressed={style[control.id] === value}
++                      onClick={() => choose({ ...style, [control.id]: value })}>{label}</button>
++                  ))}
++                </div>
++              </div>
++            ))}
++          </fieldset>
++        ))}
++      </details>
++    </div>
++  );
++}
+diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
+new file mode 100644
+index 0000000..1a31e56
+--- /dev/null
++++ b/src/pages/studio/apply.js
+@@ -0,0 +1,122 @@
++// Making ALT takes of a song in a style. Pure: the caller saves the patch.
++import { DEFAULT_STYLE, styleTrack, trackStats } from "../../../shared/chartStyle.js";
++import { barTicksFromSyncLines, placeInstrumentStarPower } from "../../../shared/starPowerRules.js";
++import { chartTiming, tickToMs } from "../../../shared/partTracks.js";
++import { buildFinalArrangementList, finalSlotsFromRecord } from "../../services/finalChart.js";
++import { newVersionId } from "../../services/songSchema.js";
++import { altName, guitarTakes, replaceTrack, takeTrack } from "./chartData.js";
++
++export const DIFFICULTIES = ["expert", "hard", "medium", "easy"];
++
++/** What styling needs to know about a take's chart. */
++export function context(take) {
++  const text = take.chart.text;
++  const timing = chartTiming(text);
++  const resolution = timing.resolution;
++  const secondsAt = (tick) => Math.max(0, (tickToMs(timing, tick) + timing.offsetMs) / 1000);
++  const syncLines = text.split(/\r?\n/).filter((line) => /^\s*\d+\s*=\s*TS\s/.test(line));
++  const starPower = (notes) => placeInstrumentStarPower(notes,
++    barTicksFromSyncLines(syncLines, resolution, notes.length ? notes[notes.length - 1][0] : 0), resolution);
++  return { resolution, secondsAt, starPower, difficulty: take.settings?.difficulty || "expert" };
++}
++
++// A take made here is restyled from the take it came from, so styles don't
++// stack up on each other.
++function original(take, all) {
++  let source = take;
++  const seen = new Set();
++  while (source.meta?.altStyle && !seen.has(source.id)) {
++    seen.add(source.id);
++    const parent = all.find((item) => item.id === source.meta.editedFromId);
++    if (!parent) break;
++    source = parent;
++  }
++  return source;
++}
++
++/**
++ * ALT takes of `record` in `style`: of the take `takeId`, or, without one, of
++ * the take each difficulty exports. Returns { patch, made }; `made` is empty
++ * when there's nothing new to make.
++ */
++export function applyStyle(record, style, { takeId = "", assign = true, now = Date.now(), newId = () => newVersionId("alt") } = {}) {
++  const all = guitarTakes(record);
++  const slots = finalSlotsFromRecord(record, record.versions || []);
++  const chosen = takeId
++    ? all.filter((item) => item.id === takeId)
++    : DIFFICULTIES.map((difficulty) => all.find((item) => item.id === slots[difficulty])
++      || all.find((item) => (item.settings?.difficulty || "expert") === difficulty)).filter(Boolean);
++  const styleKey = JSON.stringify(style);
++  const taken = new Set((record.versions || []).map((item) => item.name));
++  const made = [];
++  for (const slotted of chosen) {
++    // Already in this style: nothing to add.
++    if (!takeId && slotted.meta?.altStyle === styleKey) continue;
++    const source = takeId ? slotted : original(slotted, all);
++    const difficulty = slotted.settings?.difficulty || "expert";
++    const part = takeTrack(source);
++    const settings = context(source);
++    const body = styleTrack(part.body, style, settings);
++    // A style that changes nothing here needs no copy.
++    if (!takeId && body.join("\n") === styleTrack(part.body, {}, settings).join("\n")) continue;
++    const name = altName(source, taken);
++    taken.add(name);
++    const meta = { ...(source.meta || {}) };
++    delete meta.customName;
++    made.push({
++      id: newId(),
++      name,
++      source: "generated",
++      status: "charted",
++      parentId: source.id,
++      createdAt: now + made.length,
++      updatedAt: now + made.length,
++      settings: { ...(source.settings || {}), difficulty },
++      meta: { ...meta, edited: true, editedFromId: source.id, altStyle: styleKey, noteCount: trackStats(body, settings).notes },
++      chart: { text: replaceTrack(source.chart.text, part.section, body) },
++    });
++  }
++  const versions = [...(record.versions || []), ...made];
++  const patch = { versions };
++  if (assign && made.length) {
++    const next = { ...slots };
++    for (const item of made) next[item.settings.difficulty] = item.id;
++    patch.arrangements = buildFinalArrangementList(record, next, versions);
++  }
++  return { patch, made };
++}
++
++// A take straight from the generator: not from the song's own chart, and not
++// edited by hand or in Chart Studio.
++const isFresh = (take) => take.source === "generated" && !take.meta?.edited && !take.importedFrom;
++
++/**
++ * The chosen style on the difficulties Autochart made, for Batch charting and
++ * Quick chart. The song's own difficulties and hand edits are left alone.
++ * Returns a patch for the song, or null when there's nothing to change.
++ */
++export function styleNewTakes(record, style, { now = Date.now(), newId = () => newVersionId("alt") } = {}) {
++  const all = guitarTakes(record);
++  const slots = finalSlotsFromRecord(record, record.versions || []);
++  const plain = Object.keys(DEFAULT_STYLE).every((key) => (style[key] ?? DEFAULT_STYLE[key]) === DEFAULT_STYLE[key]);
++  const styleKey = JSON.stringify(style);
++  const next = { ...slots };
++  let versions = record.versions || [];
++  let changed = false;
++  for (const difficulty of DIFFICULTIES) {
++    const slotted = all.find((item) => item.id === slots[difficulty]);
++    if (!slotted) continue;
++    const source = original(slotted, all);
++    if (!isFresh(source)) continue;
++    if (plain) {
++      // Back to how it was generated.
++      if (slotted.id !== source.id) { next[difficulty] = source.id; changed = true; }
++      continue;
++    }
++    if (slotted.meta?.altStyle === styleKey) continue;
++    const { patch, made } = applyStyle({ ...record, versions }, style, { takeId: source.id, assign: false, now, newId });
++    versions = patch.versions;
++    for (const item of made) { next[difficulty] = item.id; changed = true; }
++  }
++  return changed ? { versions, arrangements: buildFinalArrangementList(record, next, versions) } : null;
 +}
 diff --git a/src/pages/studio/chartData.js b/src/pages/studio/chartData.js
 new file mode 100644
@@ -3789,6 +4046,38 @@ index 0000000..7836927
 @@ -0,0 +1,2 @@
 +export { findSection, sectionNameForDifficulty } from "../../../shared/partTracks.js";
 +export { withImportedGuitarTakes } from "../../../shared/finalSlots.js";
+diff --git a/src/pages/studio/houseStyle.js b/src/pages/studio/houseStyle.js
+new file mode 100644
+index 0000000..6b52a64
+--- /dev/null
++++ b/src/pages/studio/houseStyle.js
+@@ -0,0 +1,26 @@
++// The style new difficulties get in Batch charting and Quick chart.
++import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
++
++const KEY = "autochart.alt.style";
++
++export function houseStyle() {
++  try {
++    return { ...DEFAULT_STYLE, ...JSON.parse(globalThis.localStorage?.getItem(KEY) || "{}") };
++  } catch {
++    return { ...DEFAULT_STYLE };
++  }
++}
++
++export function setHouseStyle(style) {
++  try {
++    globalThis.localStorage?.setItem(KEY, JSON.stringify(style));
++  } catch {
++    // Not kept between launches; it still applies now.
++  }
++}
++
++/** "" while nothing is chosen. */
++export function houseStyleKey() {
++  const style = houseStyle();
++  return Object.keys(DEFAULT_STYLE).every((key) => style[key] === DEFAULT_STYLE[key]) ? "" : JSON.stringify(style);
++}
 diff --git a/src/pages/studio/presets.js b/src/pages/studio/presets.js
 new file mode 100644
 index 0000000..27ce07f
@@ -3840,10 +4129,10 @@ index 0000000..27ce07f
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..6810e3c
+index 0000000..7e37cf7
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,68 @@
 +.studio { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 0; height: 100%; color: var(--text); }
 +.studio h2 { font-size: var(--fs-lg); margin: 0 0 var(--sp-3); }
 +.studio-dim { color: var(--text-dim); font-size: var(--fs-sm); margin: var(--sp-2) 0 0; }
@@ -3903,6 +4192,15 @@ index 0000000..6810e3c
 +.home-steps li { counter-increment: step; flex: 1 1 180px; background: var(--surface-2); border-radius: var(--r-card); padding: var(--sp-3); }
 +.home-steps li::before { content: counter(step); display: block; font-family: var(--font-display); font-size: var(--fs-2xl); color: var(--orange); }
 +.home-steps span { display: block; font-size: var(--fs-sm); color: var(--text-dim); }
++.studio-all { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--border-soft); }
++.house-style { flex: none; background: var(--surface-2); border-radius: var(--r-card); padding: var(--sp-3) var(--sp-4); margin: var(--sp-3) 0; color: var(--text); }
++.house-style label { display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: center; }
++.house-style select { padding: 6px 10px; border-radius: var(--r-box); background: var(--surface); color: var(--text); border: var(--bw) solid var(--border-soft); }
++.house-style details { margin-top: var(--sp-2); }
++.house-style details[open] { max-height: 320px; overflow: auto; }
++.house-style fieldset .studio-control { grid-template-columns: 200px 1fr; }
++.house-style .studio-dim { margin: var(--sp-1) 0 0; }
++.house-style summary { font-size: var(--fs-sm); }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
 index 0000000..1a55aac
@@ -4173,10 +4471,19 @@ index 2693f9d..527a0ea 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..c5328d5 100644
+index 2868825..53a3c65 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
-@@ -38,6 +38,7 @@ import {
+@@ -22,6 +22,8 @@ import { engineFailureMessage } from "../lib/engineErrors.js";
+ import { lyricSetPatch } from "../pages/generate/vocals/LyricSets.jsx";
+ import { FINAL_SLOT_ORDER } from "./finalChart.js";
+ import { ensureFinalVersionSaved } from "./finalChartSave.js";
++import { styleNewTakes } from "../pages/studio/apply.js";
++import { houseStyle } from "../pages/studio/houseStyle.js";
+ import {
+   cancelGeneration,
+   chooseExportFolder,
+@@ -38,6 +40,7 @@ import {
    whenProjectsIdle,
  } from "./generation.js";
  import { rbMissingForRecord } from "./rbExportCheck.js";
@@ -4184,7 +4491,7 @@ index 2868825..c5328d5 100644
  import { toRomajiLyrics } from "./jaReadings.js";
  import { findSongLyrics, lookupSong, searchLyrics } from "./lyricsLookup.js";
  import { generatorDifficultyIds, generatorStemSetId, readsStems } from "./projectRun.js";
-@@ -123,7 +124,9 @@ let state = {
+@@ -123,7 +126,9 @@ let state = {
  };
  
  let loaded = false;
@@ -4195,7 +4502,7 @@ index 2868825..c5328d5 100644
  let stopRequested = false;
  // Songs Clear all stopped: they leave once their run has wound down.
  let clearWhenStopped = new Set();
-@@ -345,6 +348,7 @@ function ensureLoaded() {
+@@ -345,6 +350,7 @@ function ensureLoaded() {
        settings: {
          parts,
          saveWhenDone: Boolean(saved.settings?.saveWhenDone),
@@ -4203,7 +4510,7 @@ index 2868825..c5328d5 100644
        },
        open: items.some((item) => item.runs.some((run) => run.status === "waiting")),
      };
-@@ -1132,6 +1136,131 @@ export async function queueMissingDifficulties(songId, missing = {}) {
+@@ -1132,6 +1138,141 @@ export async function queueMissingDifficulties(songId, missing = {}) {
    return queueMissingDifficultiesBatch([{ songId, missing }]);
  }
  
@@ -4278,12 +4585,22 @@ index 2868825..c5328d5 100644
 +
 +// Writes songs into Batch charting's finished folder. Returns the ids written
 +// and the first failure.
++// The song with the chosen charting style on the difficulties made for it.
++async function inHouseStyle(songId) {
++  const record = await getSongRecord(songId);
++  if (!record) return record;
++  const patch = styleNewTakes(record, houseStyle());
++  if (!patch) return record;
++  await updateSongRecord(songId, patch);
++  return getSongRecord(songId);
++}
++
 +export async function exportSongsTo(grant, songIds, onExported, onFailed) {
 +  const exported = [];
 +  let error = "";
 +  const cancelled = await runExport(songIds, async (songId) => {
 +    try {
-+      const record = await getSongRecord(songId);
++      const record = await inHouseStyle(songId);
 +      if (!record) return;
 +      const version = await ensureFinalVersionSaved(record);
 +      await exportChartToChosenFolder(songId, version?.id || null, grant);
@@ -4300,7 +4617,7 @@ index 2868825..c5328d5 100644
 +
 +// Puts a charted project back where its original file is.
 +export async function replaceSong(bridge, relative, songId, options) {
-+  const record = await getSongRecord(songId);
++  const record = await inHouseStyle(songId);
 +  if (!record) return;
 +  const version = await ensureFinalVersionSaved(record);
 +  await bridge.replaceOriginal(relative, songId, version?.id || null, options);
@@ -4335,7 +4652,7 @@ index 2868825..c5328d5 100644
  // Turns a part off or on for one waiting song only.
  export function toggleQueueItemPart(songId, part) {
    const item = getQueue().items.find((candidate) => candidate.songId === songId);
-@@ -1186,12 +1315,12 @@ export function togglePauseAfterSong() {
+@@ -1186,12 +1327,12 @@ export function togglePauseAfterSong() {
  const WATCHED_EVENTS = new Set(["stage", "log", "partial_chart", "analysis_audio", "runtime_fallback", "song_map"]);
  
  export function queueJobIdFor(songId) {
@@ -4350,7 +4667,7 @@ index 2868825..c5328d5 100644
    const part = run.part || "guitar";
    const gen = state.generators[part];
    const cfg = state.settings.parts[part];
-@@ -1218,8 +1347,9 @@ export function queueRunByJob(jobId) {
+@@ -1218,8 +1359,9 @@ export function queueRunByJob(jobId) {
  // ---------- execution ----------
  
  function handleEvent(event) {
@@ -4362,7 +4679,7 @@ index 2868825..c5328d5 100644
    if (WATCHED_EVENTS.has(event.type)) {
      const key = event.type === "song_map"
        ? `song_map:${event.kind}:${event.final ? "final" : event.from || 0}`
-@@ -1426,7 +1556,7 @@ async function runPartJob(item, run) {
+@@ -1426,7 +1568,7 @@ async function runPartJob(item, run) {
    item.onCpu = false;
    item.saved = false;
    item.saveError = "";
@@ -4371,7 +4688,7 @@ index 2868825..c5328d5 100644
    emit();
    try {
      if (run.part === "vocals" && state.settings.parts.vocals.mode === "sing") {
-@@ -1465,7 +1595,7 @@ async function runPartJob(item, run) {
+@@ -1465,7 +1607,7 @@ async function runPartJob(item, run) {
        error: run.error,
      });
    } finally {
@@ -4380,7 +4697,7 @@ index 2868825..c5328d5 100644
      item.stage = "";
      plan(item);
      changed();
-@@ -1519,21 +1649,27 @@ export async function startQueue() {
+@@ -1519,21 +1661,27 @@ export async function startQueue() {
    keepAwake(true);
    const unsubscribe = subscribeGenerationEvents(handleEvent);
    try {
@@ -4421,7 +4738,7 @@ index 2868825..c5328d5 100644
    } finally {
      unsubscribe();
      keepAwake(false);
-@@ -1558,7 +1694,7 @@ export function stopQueue() {
+@@ -1558,7 +1706,7 @@ export function stopQueue() {
    state.pauseAfterSong = false;
    emit();
    wakeStop?.();
@@ -4430,7 +4747,7 @@ index 2868825..c5328d5 100644
  }
  
  export function retryQueueItem(songId, { cpu = false } = {}) {
-@@ -1612,6 +1748,85 @@ function rb3PackQueueFormat(formatId) {
+@@ -1612,6 +1760,85 @@ function rb3PackQueueFormat(formatId) {
  
  let exportQueueLock = false;
  
@@ -4516,7 +4833,7 @@ index 2868825..c5328d5 100644
  // Export all queued songs that aren't generating now and have a chart. RB3
  // formats pre-flight missing difficulties first; filling copies them in the
  // exported file only. One batch at a time, including the early returns.
-@@ -1632,6 +1847,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1632,6 +1859,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
    const targets = [];
    for (const item of getQueue().items) {
      if (item.runs.some((run) => run.status === "running")) continue;
@@ -4525,7 +4842,7 @@ index 2868825..c5328d5 100644
      let record = null;
      try {
        record = await getSongRecord(item.songId);
-@@ -1696,6 +1913,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1696,6 +1925,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
    let failed = 0;
    let filledTotal = 0;
    const total = targets.length;
@@ -4533,7 +4850,7 @@ index 2868825..c5328d5 100644
    state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
    emit();
    let unsubscribeProgress = () => {};
-@@ -1743,6 +1961,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1743,6 +1973,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
        done = total;
      } else {
        for (const target of targets) {
