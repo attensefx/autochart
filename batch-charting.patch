@@ -124,20 +124,21 @@ index 0000000..ada43fc
 +module.exports.overlapping = overlapping;
 +module.exports.removeVideos = removeVideos;
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..ee5e247 100644
+index b628015..13f2bcc 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
-@@ -42,6 +42,9 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
+@@ -42,6 +42,10 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
  const appUpdatesModule = require("./appUpdates.cjs");
  const usageCountsModule = require("./usageCounts.cjs");
  const feedbackModule = require("./feedback.cjs");
 +const { createBatchFolder, overlapping, removeVideos } = require("./batchFolder.cjs");
 +const { replaceOriginal } = require("./replaceOriginal.cjs");
++const { watchXInput } = require("./xinputReader.cjs");
 +const { createMediaLookup } = require("./mediaLookup.cjs");
  const { createLyricsLookup } = require("./lyricsLookup.cjs");
  const { registerVideoExportIpc } = require("./videoExport.cjs");
  const fileCapabilities = new FileCapabilityRegistry();
-@@ -840,6 +843,58 @@ function registerIpcHandlers() {
+@@ -840,6 +844,75 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -148,6 +149,23 @@ index b628015..ee5e247 100644
 +  const replacing = async () => sameFolder(await batchFolders.finished.folder(), await batchFolders.songs.folder());
 +  // Asked twice by the page: finished songs overwrite the originals.
 +  ipcMain.handle("batch:replaceOriginals", async () => batchFolders.finished.setFolder(await batchFolders.songs.folder()));
++  let stopXInput = null;
++  const endXInput = () => {
++    stopXInput?.();
++    stopXInput = null;
++  };
++  ipcMain.on("xinput:watch", (event, on) => {
++    endXInput();
++    if (!on) return;
++    const page = event.sender;
++    stopXInput = watchXInput(app.getPath("userData"), (pads) => {
++      if (!page.isDestroyed()) page.send("xinput:state", pads);
++    });
++    page.once("destroyed", endXInput);
++    page.once("did-start-navigation", endXInput);
++  });
++  app.on("will-quit", endXInput);
++
 +  ipcMain.handle("batch:choose", async (_event, labels, kind) => {
 +    const text = dialogLabels(labels, "Choose songs folder", "Use this folder");
 +    const result = await dialog.showOpenDialog(BrowserWindow.getFocusedWindow() ?? undefined, {
@@ -196,7 +214,7 @@ index b628015..ee5e247 100644
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1333,6 +1388,37 @@ function registerIpcHandlers() {
+@@ -1333,6 +1406,37 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
@@ -234,7 +252,7 @@ index b628015..ee5e247 100644
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1379,6 +1465,7 @@ function registerIpcHandlers() {
+@@ -1379,6 +1483,7 @@ function registerIpcHandlers() {
      } catch (err) {
        throw await annotateWriteFailure(err, exportGrant.folder);
      }
@@ -242,7 +260,7 @@ index b628015..ee5e247 100644
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1703,7 +1790,7 @@ function createWindow() {
+@@ -1703,7 +1808,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -325,13 +343,25 @@ index 0000000..1be803d
 +
 +module.exports = { createMediaLookup };
 diff --git a/electron/preload.cjs b/electron/preload.cjs
-index a116268..d923152 100644
+index a116268..962921d 100644
 --- a/electron/preload.cjs
 +++ b/electron/preload.cjs
-@@ -188,6 +188,20 @@ contextBridge.exposeInMainWorld("autochart", {
+@@ -188,6 +188,32 @@ contextBridge.exposeInMainWorld("autochart", {
        return () => ipcRenderer.removeListener("modelSetup:installEvent", listener);
      },
    },
++  xinput: {
++    // Guitar controllers the browser can't see. Returns the stop.
++    watch: (callback) => {
++      const listener = (_event, pads) => callback(pads);
++      ipcRenderer.on("xinput:state", listener);
++      ipcRenderer.send("xinput:watch", true);
++      return () => {
++        ipcRenderer.removeListener("xinput:state", listener);
++        ipcRenderer.send("xinput:watch", false);
++      };
++    },
++  },
 +  batch: {
 +    choose: (labels, kind) => invoke("batch:choose", labels, kind),
 +    folder: (kind) => invoke("batch:folder", kind),
@@ -523,6 +553,114 @@ index 0000000..84c541a
 +}
 +
 +module.exports = { replaceOriginal, tracksOf };
+diff --git a/electron/xinputReader.cjs b/electron/xinputReader.cjs
+new file mode 100644
+index 0000000..6bfa366
+--- /dev/null
++++ b/electron/xinputReader.cjs
+@@ -0,0 +1,102 @@
++// Guitar controllers Chromium can't see on Windows. Its gamepad API takes only
++// what Windows classes as a gamepad from Windows.Gaming.Input, and skips every
++// other XInput device, so an XInput guitar (the Stage Tour Kramer) never shows.
++// A small PowerShell helper reads XInput directly and prints a line per change.
++
++const fs = require("node:fs");
++const path = require("node:path");
++const { spawn } = require("node:child_process");
++
++const SCRIPT = `$ErrorActionPreference = 'Stop'
++Add-Type -TypeDefinition @'
++using System;
++using System.Runtime.InteropServices;
++using System.Text;
++using System.Threading;
++public static class XInputReader {
++  [StructLayout(LayoutKind.Sequential)] public struct Pad { public ushort buttons; public byte lt, rt; public short lx, ly, rx, ry; }
++  [StructLayout(LayoutKind.Sequential)] public struct State { public uint packet; public Pad pad; }
++  [StructLayout(LayoutKind.Sequential)] public struct Caps { public byte type, subType; public ushort flags; public Pad pad; public ushort left, right; }
++  [DllImport("xinput1_4.dll")] static extern int XInputGetState(int index, out State state);
++  [DllImport("xinput1_4.dll")] static extern int XInputGetCapabilities(int index, int flags, out Caps caps);
++  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
++  public static void Run() {
++    timeBeginPeriod(1);
++    int[] type = { -1, -1, -1, -1 };
++    string last = null;
++    long checkedAt = -10000, printedAt = -10000;
++    var clock = System.Diagnostics.Stopwatch.StartNew();
++    while (true) {
++      long now = clock.ElapsedMilliseconds;
++      if (now - checkedAt >= 1000) {
++        checkedAt = now;
++        for (int i = 0; i < 4; i++) { Caps c; type[i] = XInputGetCapabilities(i, 0, out c) == 0 ? c.subType : -1; }
++      }
++      var line = new StringBuilder("X");
++      for (int i = 0; i < 4; i++) {
++        State s;
++        if (type[i] < 0 || XInputGetState(i, out s) != 0) continue;
++        line.Append(' ').Append(i).Append(',').Append(type[i]).Append(',').Append(s.pad.buttons)
++          .Append(',').Append(s.pad.lt).Append(',').Append(s.pad.rt).Append(',').Append(s.pad.lx)
++          .Append(',').Append(s.pad.ly).Append(',').Append(s.pad.rx).Append(',').Append(s.pad.ry);
++      }
++      string text = line.ToString();
++      // Printed on change, and once a second so a closed app ends this process.
++      if (text != last || now - printedAt >= 1000) {
++        Console.Out.WriteLine(text);
++        Console.Out.Flush();
++        last = text;
++        printedAt = now;
++      }
++      Thread.Sleep(2);
++    }
++  }
++}
++'@
++[XInputReader]::Run()
++`;
++
++// XInput button bits in the order of the browser's standard gamepad buttons
++// (0 for the two triggers, which are analog).
++const BITS = [0x1000, 0x2000, 0x4000, 0x8000, 0x100, 0x200, 0, 0, 0x20, 0x10, 0x40, 0x80, 0x1, 0x2, 0x4, 0x8];
++
++/** One helper line as [{ slot, subType, buttons: number[], axes: number[] }], or null. */
++function parseLine(line) {
++  const [tag, ...pads] = String(line).trim().split(" ");
++  if (tag !== "X") return null;
++  return pads.map((pad) => {
++    const [slot, subType, bits, lt, rt, lx, ly, rx, ry] = pad.split(",").map(Number);
++    const buttons = BITS.map((bit) => (bits & bit ? 1 : 0));
++    buttons[6] = lt / 255;
++    buttons[7] = rt / 255;
++    const axis = (value) => Math.max(-1, value / 32767);
++    return { slot, subType, buttons, axes: [axis(lx), -axis(ly), axis(rx), -axis(ry)] };
++  });
++}
++
++/** Watches XInput while anyone asks; `send(pads)` gets each change. Returns stop(). */
++function watchXInput(folder, send) {
++  if (process.platform !== "win32") return () => {};
++  let child = null;
++  try {
++    const file = path.join(folder, "xinput-reader.ps1");
++    fs.writeFileSync(file, SCRIPT);
++    child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file],
++      { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
++  } catch {
++    return () => {};
++  }
++  let buffer = "";
++  child.on("error", () => {});
++  child.stdout.on("data", (chunk) => {
++    const lines = (buffer + chunk).split("\n");
++    buffer = lines.pop();
++    for (const line of lines) {
++      const pads = parseLine(line);
++      if (pads) send(pads);
++    }
++  });
++  return () => child.kill();
++}
++
++module.exports = { watchXInput, parseLine };
 diff --git a/index.html b/index.html
 index e2af771..76fe05b 100644
 --- a/index.html
@@ -537,7 +675,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..4ea7b7a 100644
+index d91adb4..df56892 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -545,7 +683,7 @@ index d91adb4..4ea7b7a 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.0.12",
++  "version": "0.0.14",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -553,12 +691,12 @@ index d91adb4..4ea7b7a 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.0.12",
++      "version": "0.0.14",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..4ec7826 100644
+index 81301b9..d6a178c 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -567,7 +705,7 @@ index 81301b9..4ec7826 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.0.12",
++  "version": "0.0.14",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -609,6 +747,46 @@ index affc85f..dee6a13 100644
      "shared/generatedVersion.js",
      "shared/chartProvenance.js",
      "shared/finalSlots.js",
+diff --git a/scripts/test-imported-final-chart.cjs b/scripts/test-imported-final-chart.cjs
+index 198d42f..99d7143 100644
+--- a/scripts/test-imported-final-chart.cjs
++++ b/scripts/test-imported-final-chart.cjs
+@@ -69,9 +69,11 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
+       assert.equal(parsed.tracks.easy.notes[0].tick, resolution * 3);
+       assert.match(final.chart.text, /section Intro/);
+       assert.match(final.chart.text, /\[ExpertDoubleBass\]/);
+-      assert.throws(() => buildFinalChartVersion({ versions: [imported, {
++      // A take on another beat map is moved onto the kept one by time.
++      const movedFinal = buildFinalChartVersion({ versions: [imported, {
+         ...generated, chart: { text: generatedText.replace("Offset = -0.25", "Offset = 0") },
+-      }], slots }), /one shared beatmap/);
++      }], slots }).finalVersion;
++      assert.equal(parseChart(movedFinal.chart.text).tracks.expert.notes[0].tick, resolution);
+       const smoothed = (method) => ({ generation: { resolved: { timingSmoothing: { enabled: true, ...(method ? { method } : {}) } } } });
+       assert.equal(finalTimingMismatchMessage({
+         expert: { ...generated, source: "generated", settings: smoothed("") },
+@@ -202,8 +204,8 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
+       assert.deepEqual(ticks(finalVersion.chart.text), [...ticks(unordered)].sort((a, b) => a - b), "the final chart's track is in tick order");
+       assert.equal(sortTrackLines(expert), expert, "a chart in order is left as it is");
+     }
+-    // The Library's project list carries no chart text, but still sees that an
+-    // older-timing take can't share a final chart with a new one.
++    // The Library's project list carries no chart text, but lets an
++    // older-timing take share a final chart with a new one.
+     {
+       const { migrateRecord } = await import("../src/services/songSchema.js");
+       const { finalSlotsFromRecord, buildFinalSlotVersions, finalValidationMessage } = await import("../src/services/finalChart.js");
+@@ -219,8 +221,8 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
+       const listed = migrateRecord((await library.listSongSummaries(context)).find((record) => record.id === "mixed"));
+       assert(listed.versions.every((version) => !version.chart.text && version.chart.timingKey), "the list keeps timing keys, not charts");
+       const slotVersions = buildFinalSlotVersions(finalSlotsFromRecord(listed, listed.versions), listed.versions);
+-      assert.equal(finalValidationMessage(slotVersions),
+-        "Expert was made with older timing, so it can't share a final chart with Hard. Generate Expert again to use them together.");
++      // Different beat maps don't block it: the final chart moves takes onto one.
++      assert.equal(finalValidationMessage(slotVersions), "");
+       const same = migrateRecord({ ...listed, versions: listed.versions.map((version) => ({ ...version, chart: { ...version.chart, timingKey: "k" } })) });
+       assert.equal(finalValidationMessage(buildFinalSlotVersions(finalSlotsFromRecord(same, same.versions), same.versions)), "");
+     }
 diff --git a/scripts/vc-runtime.cjs b/scripts/vc-runtime.cjs
 index e6d1ade..6cd98e7 100644
 --- a/scripts/vc-runtime.cjs
@@ -685,6 +863,48 @@ index 9668f74..9b5291d 100644
    for (const slot of !fills ? [] : PART_INFO[partName].allSlots ? Object.keys(slots) : [difficulty]) {
      slots[slot] = (input.replaceFinal ? "" : slots[slot]) || savedVersion.id;
    }
+diff --git a/shared/partTracks.js b/shared/partTracks.js
+index 96b122a..b5dac71 100644
+--- a/shared/partTracks.js
++++ b/shared/partTracks.js
+@@ -190,6 +190,37 @@ function retimeBody(body, from, to, shiftMs) {
+   return out;
+ }
+ 
++// How far apart, in ms, a moved note and a note of the kept take can be and
++// still be the same hit.
++const SAME_HIT_MS = 45;
++
++/**
++ * A take's track moved from its own beat map onto another chart's, so each note
++ * plays at the same moment. Notes landing next to one in `anchors` (the kept
++ * take's track) take its tick, so the difficulties line up.
++ */
++export function onBeatMap(body, fromChartText, toChartText, anchors = []) {
++  const to = chartTiming(toChartText);
++  const moved = retimeBody(body, chartTiming(fromChartText), to, 0);
++  const ticks = anchors.map((line) => Number(line.match(/^\s*(\d+)\s*=\s*N\s/)?.[1] ?? NaN)).filter(Number.isFinite);
++  if (!ticks.length) return moved;
++  const seen = new Set();
++  return moved.flatMap((line) => {
++    const note = line.match(/^(\s*)(\d+)(\s*=\s*N\s+\d+\s+)(\d+)(.*)$/);
++    if (!note) return [line];
++    const [, indent, tickText, middle, lengthText, rest] = note;
++    const tick = Number(tickText);
++    const near = ticks.reduce((best, other) => (Math.abs(other - tick) < Math.abs(best - tick) ? other : best), ticks[0]);
++    const next = Math.abs(tickToMs(to, near) - tickToMs(to, tick)) <= SAME_HIT_MS ? near : tick;
++    const length = Number(lengthText) > 0 ? Math.max(0, tick + Number(lengthText) - next) : 0;
++    const out = `${indent}${next}${middle}${length}${rest}`;
++    const hit = `${next}${middle.trim()}`;
++    if (seen.has(hit)) return [];
++    seen.add(hit);
++    return [out];
++  });
++}
++
+ // ---------- star power and solos ----------
+ 
+ // A part's final chart uses one take's star power and solos for every
 diff --git a/shared/vocalsRepair.js b/shared/vocalsRepair.js
 new file mode 100644
 index 0000000..7725f47
@@ -764,15 +984,42 @@ index cd3ad47..2011e8b 100644
      </aside>
    );
  }
+diff --git a/src/highway/PlayControlsSheet.jsx b/src/highway/PlayControlsSheet.jsx
+index 35e0831..402888e 100644
+--- a/src/highway/PlayControlsSheet.jsx
++++ b/src/highway/PlayControlsSheet.jsx
+@@ -1,5 +1,6 @@
+ // The Controls sheet: every action of the part being played with the key, controller button and MIDI note
+ // bound to it. Click a row, then press the new input on any device (Esc cancels).
++import { allGamepads, watchXInput } from "../lib/play/input/xinput.js";
+ import { useEffect, useRef, useState } from "react";
+ import { t } from "../i18n/index.js";
+ import { I } from "../icons.jsx";
+@@ -66,12 +67,14 @@ function useControllerCount() {
+   const [count, setCount] = useState(0);
+   useEffect(() => {
+     const scan = () => {
+-      try { setCount([...(navigator.getGamepads?.() || [])].filter(Boolean).length); } catch { setCount(0); }
++      try { setCount(allGamepads().length); } catch { setCount(0); }
+     };
++    const release = watchXInput();
+     scan();
+     window.addEventListener("gamepadconnected", scan);
+     window.addEventListener("gamepaddisconnected", scan);
+     return () => {
++      release();
+       window.removeEventListener("gamepadconnected", scan);
+       window.removeEventListener("gamepaddisconnected", scan);
+     };
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..7bd361f 100644
+index 449b858..543addb 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
-@@ -686,6 +686,112 @@ export default {
+@@ -686,6 +686,125 @@ export default {
  
    // Library and queue
    "Add all": "Agregar todas",
-+  "Four songs at once. Uses much more memory.": "Cuatro canciones a la vez. Usa mucha más memoria.",
++  "Eight songs at once. Uses much more memory.": "Ocho canciones a la vez. Usa mucha más memoria.",
 +  "One song at a time.": "Una canción a la vez.",
 +  "Background videos: left out": "Videos de fondo: se omiten",
 +  "Background videos: kept": "Videos de fondo: se conservan",
@@ -790,7 +1037,6 @@ index 449b858..7bd361f 100644
 +  "Paste my own lyrics": "Pegar mi propia letra",
 +  "Back to the found lyrics": "Volver a la letra encontrada",
 +  "Ignore, no lyrics": "Ignorar, sin letra",
-+  "Stop ignoring ({count})": "Dejar de ignorar ({count})",
 +  "Replacing {title}…": "Reemplazando {title}…",
 +  "Couldn't replace the original: {reason}": "No se pudo reemplazar el original: {reason}",
 +  "Replacing originals: charted songs overwrite the files in your songs folder.": "Reemplazando originales: las canciones charteadas sobrescriben los archivos de tu carpeta de canciones.",
@@ -807,8 +1053,24 @@ index 449b858..7bd361f 100644
 +  "Resume export": "Reanudar exportación",
 +  "Pause export": "Pausar exportación",
 +  "Cancel export": "Cancelar exportación",
-+  "Saving to the finished folder was cancelled.": "Se canceló el guardado en la carpeta de terminadas.",
-+  "Save the rest": "Guardar el resto",
++  "Searching…": "Buscando…",
++  "Pick the right one to fill in its details and cover.": "Elige la correcta para rellenar sus datos y portada.",
++  "Nothing found. Check the title and artist, or type the details in.": "No se encontró nada. Revisa el título y el artista, o escribe los datos.",
++  "The search failed: {reason}": "La búsqueda falló: {reason}",
++  "Couldn't get the cover: {reason}": "No se pudo obtener la portada: {reason}",
++  "Song details": "Datos de la canción",
++  "No cover": "Sin portada",
++  "Choose cover": "Elegir portada",
++  "Search online": "Buscar en línea",
++  "Opening {title}…": "Abriendo {title}…",
++  "Edit details": "Editar datos",
++  "Replace originals ({count})": "Reemplazar originales ({count})",
++  "{done} of {total} exported": "{done} de {total} exportadas",
++  "Exported": "Exportada",
++  "Not exported": "Sin exportar",
++  "Completed songs are saved here when you press Export. Your original files aren't changed.": "Las canciones terminadas se guardan aquí al pulsar Exportar. Tus archivos originales no cambian.",
++  "Export {count} song|Export {count} songs": ["Exportar {count} canción", "Exportar {count} canciones"],
++  "Searching for details of {title}…": "Buscando datos de {title}…",
 +  "Keep videos": "Conservar videos",
 +  "Leave them out": "Omitirlos",
 +  "Fills in the missing instruments and difficulties for songs you already have charted files for.": "Completa los instrumentos y dificultades que faltan en canciones que ya tienen partituras.",
@@ -818,7 +1080,6 @@ index 449b858..7bd361f 100644
 +  "Difficulties": "Dificultades",
 +  "Not chosen yet": "Sin elegir",
 +  "Looks for new or changed files in this folder. This also happens when you open this page.": "Busca archivos nuevos o modificados en esta carpeta. También ocurre al abrir esta página.",
-+  "Completed songs are saved here. Your original files aren't changed.": "Las canciones completas se guardan aquí. Tus archivos originales no cambian.",
 +  "Problems ({count})": "Problemas ({count})",
 +  "Quick chart": "Creación rápida",
 +  "Where are your MP3 files?": "¿Dónde están tus archivos MP3?",
@@ -831,13 +1092,12 @@ index 449b858..7bd361f 100644
 +  "Skipped: this song is already in your songs folder": "Omitida: esta canción ya está en tu carpeta de canciones",
 +  "Resume": "Reanudar",
 +  "Pausing after this song…": "Se pausará tras esta canción…",
-+  "Export finished songs…": "Exportar canciones listas…",
 +  "Charting now": "Creando ahora",
 +  "Auto-save is on: each finished song is also saved to your Clone Hero / YARG folder.": "El guardado automático está activado: cada canción terminada se guarda también en tu carpeta de Clone Hero / YARG.",
 +  "Moved {count} duplicate to the Recycle Bin|Moved {count} duplicates to the Recycle Bin": ["Se movió {count} duplicado a la papelera", "Se movieron {count} duplicados a la papelera"],
 +  "Remove duplicates ({count})": "Quitar duplicados ({count})",
 +  "Remove duplicates": "Quitar duplicados",
-+  "Charts two songs at once. Uses more memory.": "Crea dos canciones a la vez. Usa más memoria.",
++  "Charts four songs at once. Uses more memory.": "Crea cuatro canciones a la vez. Usa más memoria.",
 +  "Ticked files go to the Recycle Bin. Untick any that are different versions.": "Los archivos marcados van a la papelera. Desmarca los que sean versiones distintas.",
 +  "Keep": "Conservar",
 +  "Vocals skipped: you didn't apply the lyrics": "Sin voz: no aplicaste la letra",
@@ -881,15 +1141,23 @@ index 449b858..7bd361f 100644
    "Add {title} to favorites": "Agregar {title} a favoritos",
    "Add to favorites": "Agregar a favoritos",
    "Add to the queue": "Agregar a la fila",
+@@ -1033,7 +1152,6 @@ export default {
+   "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "Se descargó {file}. Descomprímelo en tu carpeta de canciones de Clone Hero o YARG.",
+   "Downloading {model}.": "Descargando {model}.",
+   "Downloads the first time you use it.": "Se descarga la primera vez que lo uses.",
+-  "Final chart needs one shared beatmap. Assign takes with the same timing grid before exporting.": "El chart final necesita un solo mapa de tiempos. Antes de exportar, asigna tomas con la misma cuadrícula de tiempos.",
+   "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "El chart final necesita un solo mapa de tiempos. {first} usa {firstTiming}; {other} usa {otherTiming}.",
+   "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "El chart final necesita un solo audio de origen. Antes de exportar, asigna tomas generadas con el mismo silencio inicial.",
+   "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "El chart final necesita un solo audio de origen. {first} usa {firstAudio}; {other} usa {otherAudio}.",
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..3a026eb 100644
+index 612180e..1707cb1 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
-@@ -686,6 +686,112 @@ export default {
+@@ -686,6 +686,125 @@ export default {
  
    // Library and queue
    "Add all": "Adicionar todas",
-+  "Four songs at once. Uses much more memory.": "Quatro músicas de uma vez. Usa muito mais memória.",
++  "Eight songs at once. Uses much more memory.": "Oito músicas de uma vez. Usa muito mais memória.",
 +  "One song at a time.": "Uma música por vez.",
 +  "Background videos: left out": "Vídeos de fundo: removidos",
 +  "Background videos: kept": "Vídeos de fundo: mantidos",
@@ -907,7 +1175,6 @@ index 612180e..3a026eb 100644
 +  "Paste my own lyrics": "Colar minha própria letra",
 +  "Back to the found lyrics": "Voltar à letra encontrada",
 +  "Ignore, no lyrics": "Ignorar, sem letra",
-+  "Stop ignoring ({count})": "Parar de ignorar ({count})",
 +  "Replacing {title}…": "Substituindo {title}…",
 +  "Couldn't replace the original: {reason}": "Não foi possível substituir o original: {reason}",
 +  "Replacing originals: charted songs overwrite the files in your songs folder.": "Substituindo originais: as músicas chartadas sobrescrevem os arquivos da sua pasta de músicas.",
@@ -924,8 +1191,24 @@ index 612180e..3a026eb 100644
 +  "Resume export": "Retomar exportação",
 +  "Pause export": "Pausar exportação",
 +  "Cancel export": "Cancelar exportação",
-+  "Saving to the finished folder was cancelled.": "O salvamento na pasta de prontas foi cancelado.",
-+  "Save the rest": "Salvar o restante",
++  "Searching…": "Buscando…",
++  "Pick the right one to fill in its details and cover.": "Escolha a certa para preencher os dados e a capa.",
++  "Nothing found. Check the title and artist, or type the details in.": "Nada encontrado. Confira o título e o artista, ou digite os dados.",
++  "The search failed: {reason}": "A busca falhou: {reason}",
++  "Couldn't get the cover: {reason}": "Não foi possível obter a capa: {reason}",
++  "Song details": "Dados da música",
++  "No cover": "Sem capa",
++  "Choose cover": "Escolher capa",
++  "Search online": "Buscar online",
++  "Opening {title}…": "Abrindo {title}…",
++  "Edit details": "Editar dados",
++  "Replace originals ({count})": "Substituir originais ({count})",
++  "{done} of {total} exported": "{done} de {total} exportadas",
++  "Exported": "Exportada",
++  "Not exported": "Não exportada",
++  "Completed songs are saved here when you press Export. Your original files aren't changed.": "As músicas prontas são salvas aqui ao clicar em Exportar. Os arquivos originais não mudam.",
++  "Export {count} song|Export {count} songs": ["Exportar {count} música", "Exportar {count} músicas"],
++  "Searching for details of {title}…": "Buscando dados de {title}…",
 +  "Keep videos": "Manter vídeos",
 +  "Leave them out": "Deixar de fora",
 +  "Fills in the missing instruments and difficulties for songs you already have charted files for.": "Completa os instrumentos e dificuldades que faltam em músicas que já têm charts.",
@@ -935,7 +1218,6 @@ index 612180e..3a026eb 100644
 +  "Difficulties": "Dificuldades",
 +  "Not chosen yet": "Ainda não escolhida",
 +  "Looks for new or changed files in this folder. This also happens when you open this page.": "Procura arquivos novos ou alterados nesta pasta. Isso também acontece ao abrir esta página.",
-+  "Completed songs are saved here. Your original files aren't changed.": "As músicas completas são salvas aqui. Seus arquivos originais não são alterados.",
 +  "Problems ({count})": "Problemas ({count})",
 +  "Quick chart": "Chart rápido",
 +  "Where are your MP3 files?": "Onde estão seus arquivos MP3?",
@@ -948,13 +1230,12 @@ index 612180e..3a026eb 100644
 +  "Skipped: this song is already in your songs folder": "Ignorada: esta música já está na sua pasta de músicas",
 +  "Resume": "Retomar",
 +  "Pausing after this song…": "Pausando após esta música…",
-+  "Export finished songs…": "Exportar músicas prontas…",
 +  "Charting now": "Criando agora",
 +  "Auto-save is on: each finished song is also saved to your Clone Hero / YARG folder.": "O salvamento automático está ligado: cada música pronta também é salva na sua pasta do Clone Hero / YARG.",
 +  "Moved {count} duplicate to the Recycle Bin|Moved {count} duplicates to the Recycle Bin": ["{count} duplicata movida para a Lixeira", "{count} duplicatas movidas para a Lixeira"],
 +  "Remove duplicates ({count})": "Remover duplicatas ({count})",
 +  "Remove duplicates": "Remover duplicatas",
-+  "Charts two songs at once. Uses more memory.": "Cria duas músicas de uma vez. Usa mais memória.",
++  "Charts four songs at once. Uses more memory.": "Cria quatro músicas de uma vez. Usa mais memória.",
 +  "Ticked files go to the Recycle Bin. Untick any that are different versions.": "Os arquivos marcados vão para a Lixeira. Desmarque os que forem versões diferentes.",
 +  "Keep": "Manter",
 +  "Vocals skipped: you didn't apply the lyrics": "Sem vocais: você não aplicou a letra",
@@ -998,12 +1279,113 @@ index 612180e..3a026eb 100644
    "Add {title} to favorites": "Adicionar {title} aos favoritos",
    "Add to favorites": "Adicionar aos favoritos",
    "Add to the queue": "Colocar na fila",
+@@ -1033,7 +1152,6 @@ export default {
+   "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "{file} baixado. Descompacte na sua pasta de músicas do Clone Hero ou YARG.",
+   "Downloading {model}.": "Baixando o {model}.",
+   "Downloads the first time you use it.": "É baixado na primeira vez que você usar.",
+-  "Final chart needs one shared beatmap. Assign takes with the same timing grid before exporting.": "O chart final precisa de um único mapa de batidas. Antes de exportar, atribua takes com a mesma grade de tempo.",
+   "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "O chart final precisa de um único mapa de batidas. {first} usa {firstTiming}; {other} usa {otherTiming}.",
+   "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "O chart final precisa de um único áudio de origem. Antes de exportar, atribua takes gerados com o mesmo silêncio inicial.",
+   "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "O chart final precisa de um único áudio de origem. {first} usa {firstAudio}; {other} usa {otherAudio}.",
+diff --git a/src/lib/play/input/gamepad.js b/src/lib/play/input/gamepad.js
+index fe219c0..248f2c4 100644
+--- a/src/lib/play/input/gamepad.js
++++ b/src/lib/play/input/gamepad.js
+@@ -1,6 +1,7 @@
+ // Gamepad -> play actions. Polled (there are no gamepad events for button changes). Pure `mapGamepadPoll`
+ // compares a snapshot with the previous one. Bindings are { action: [ {type:"button", index} |
+ // {type:"axis", index, dir:1|-1} | {type:"axisValue", index, rest?} ] }.
++import { allGamepads, watchXInput } from "./xinput.js";
+ import { eventTime } from "./timestamp.js";
+ 
+ // Xbox-style layout (standard mapping): A green, B red, Y yellow, X blue, LB orange, dpad up/down strum,
+@@ -102,10 +103,11 @@ export function createGamepadSource({ nav = typeof navigator !== "undefined" ? n
+   const states = new Map(); // pad index -> mapping state
+   const prevSnaps = new Map();
+   let timer = null;
++  let release = null;
+   let rafId = null;
+   let running = false;
+   const poll = () => {
+-    const pads = nav?.getGamepads ? nav.getGamepads() : [];
++    const pads = allGamepads(nav);
+     const t = now();
+     for (const pad of pads || []) {
+       if (!pad || !pad.connected) continue;
+@@ -127,11 +129,14 @@ export function createGamepadSource({ nav = typeof navigator !== "undefined" ? n
+     start() {
+       if (running) return;
+       running = true;
++      release = watchXInput();
+       timer = setInterval(poll, 4);
+       if (raf) rafId = raf(loop);
+     },
+     stop() {
+       running = false;
++      release?.();
++      release = null;
+       if (timer) clearInterval(timer);
+       timer = null;
+       if (rafId !== null && caf) caf(rafId);
+diff --git a/src/lib/play/input/xinput.js b/src/lib/play/input/xinput.js
+new file mode 100644
+index 0000000..f4790a7
+--- /dev/null
++++ b/src/lib/play/input/xinput.js
+@@ -0,0 +1,47 @@
++// The browser's gamepads plus the guitars only the desktop app's XInput reader
++// sees (see electron/xinputReader.cjs).
++
++let pads = [];
++let users = 0;
++let stop = null;
++
++function padsFrom(list) {
++  const time = performance.now();
++  return list.map((pad) => ({
++    index: 100 + pad.slot,
++    subType: pad.subType,
++    connected: true,
++    timestamp: time,
++    buttons: pad.buttons.map((value) => ({ pressed: value > 0.5, value })),
++    axes: pad.axes,
++  }));
++}
++
++/** Starts the reader while someone needs it. Returns the release. */
++export function watchXInput() {
++  const bridge = typeof window !== "undefined" ? window.autochart?.xinput : null;
++  if (!bridge) return () => {};
++  users += 1;
++  stop ||= bridge.watch((list) => {
++    const before = pads.length;
++    pads = padsFrom(list);
++    if (pads.length !== before) window.dispatchEvent(new Event(pads.length > before ? "gamepadconnected" : "gamepaddisconnected"));
++  });
++  let released = false;
++  return () => {
++    if (released) return;
++    released = true;
++    users -= 1;
++    if (users) return;
++    stop?.();
++    stop = null;
++    pads = [];
++  };
++}
++
++/** Every controller, each listed once. */
++export function allGamepads(nav = typeof navigator !== "undefined" ? navigator : null) {
++  const own = [...(nav?.getGamepads?.() || [])].filter(Boolean);
++  // A plain gamepad (type 1) the browser already lists would be heard twice.
++  return own.concat(pads.filter((pad) => pad.subType !== 1 || !own.length));
++}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..b43d4d8
+index 0000000..79f4fd8
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1079 @@
+@@ -0,0 +1,1155 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
@@ -1011,7 +1393,8 @@ index 0000000..b43d4d8
 +import { PartIcon, PartSlotDots } from "./generate/parts.jsx";
 +import SongCover from "../components/SongCover.jsx";
 +import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
-+import { importMp3 } from "../services/mp3Import.js";
++import { completeDetails, importMp3 } from "../services/mp3Import.js";
++import BatchDetails from "./BatchDetails.jsx";
 +import { getAutochartBridge } from "../services/runtimeBridge.js";
 +import { sngWithoutVideo } from "../services/sngStrip.js";
 +import { importSongFolders } from "../services/songImport.js";
@@ -1020,7 +1403,7 @@ index 0000000..b43d4d8
 +import { rbMissingForRecord } from "../services/rbExportCheck.js";
 +import { findSongLyrics, lookupSong } from "../services/lyricsLookup.js";
 +import {
-+  QUEUE_PARTS, exportQueue, exportSongsTo, getQueue, itemPercent, setQueueSettings, stopQueue, togglePauseAfterSong, queueApprovedVocals, queueMissingSongs, queuePartAvailable, queueSummary, replaceSong, runExport, toggleExportPause, cancelExport,
++  QUEUE_PARTS, exportSongsTo, getQueue, itemPercent, setQueueSettings, stopQueue, togglePauseAfterSong, queueApprovedVocals, queueMissingSongs, queuePartAvailable, queueSummary, replaceSong, runExport, toggleExportPause, cancelExport,
 +  saveBatchLyrics, setQueueManifest, setQueuePartSettings, startQueue, subscribeQueue,
 +} from "../services/generationQueue.js";
 +import { repairedVocals } from "../../shared/vocalsRepair.js";
@@ -1139,13 +1522,8 @@ index 0000000..b43d4d8
 +    if (replaceStep && !replaceDialog.current?.open) replaceDialog.current?.showModal();
 +    if (!replaceStep) replaceDialog.current?.close();
 +  }, [replaceStep]);
-+  // After a cancel nothing more is saved until it's asked for.
-+  const [halted, setHalted] = useState(false);
-+  const haltedRef = useRef(false);
-+  const halt = (value) => {
-+    haltedRef.current = value;
-+    setHalted(value);
-+  };
++  // The quick-chart song whose details are open: its row key.
++  const [editing, setEditing] = useState("");
 +  // Which folder a rejected choice ran into.
 +  const [clash, setClash] = useState("");
 +  const clashDialog = useRef(null);
@@ -1162,7 +1540,6 @@ index 0000000..b43d4d8
 +  const doneCounts = useRef(new Map());
 +  // What has gone to the finished folder: song id or source key -> what it held.
 +  const sent = useRef(new Map(loadSaved().sent));
-+  const sending = useRef(Promise.resolve());
 +  const [finishedFolder, setFinishedFolder] = useState("");
 +  const [sourceFolders, setSourceFolders] = useState({ songs: "", mp3: "" });
 +  const [picked, setPicked] = useState(loadChoice);
@@ -1385,10 +1762,7 @@ index 0000000..b43d4d8
 +      const value = (await getAutochartBridge().batch.folder(kind)) || "";
 +      if (kind === "finished") setFinishedFolder(value);
 +      else setSourceFolders((folders) => ({ ...folders, [kind]: value }));
-+      if (kind === "finished") {
-+        sent.current.clear();
-+        halt(false);
-+      }
++      if (kind === "finished") sent.current.clear();
 +      rowsRef.current = [];
 +      setRows([]);
 +      await scan();
@@ -1414,38 +1788,15 @@ index 0000000..b43d4d8
 +    && !reviewRef.current.some((entry) => entry.key === row.key)
 +    && ["guitar", "bass", "drums"].every((part) => DIFFICULTIES.every((d) => row.filled[part][d]))));
 +
-+  // Complete songs are copied, and charted ones written, to the finished
-+  // folder, each again only when it has more in it.
-+  const send = async () => {
-+    const bridge = getAutochartBridge()?.batch;
-+    if (!finishedFolder || !bridge?.grantFinished) return;
-+    // Another export holds the folder permission; this runs again after it.
-+    if (haltedRef.current || getQueue().saving) return;
++  // What the finished folder doesn't have yet: complete originals to copy, and
++  // charted projects to write, each again only when it has more in it.
++  const waitingToSend = () => {
 +    const duplicated = new Set(duplicateGroups(rowsRef.current).flatMap((group) => group.slice(1)).map((row) => row.key));
-+    const copies = [];
-+    for (const row of rowsRef.current) {
-+      if (replacing || row.mp3 || !row.path || !settled(row) || duplicated.has(row.key)) continue;
-+      if (imported.current.has(row.key) || sent.current.get(row.key) === row.signature) continue;
++    const copies = rowsRef.current.filter((row) => !replacing && !row.mp3 && row.path && settled(row) && !duplicated.has(row.key)
++      && !imported.current.has(row.key) && sent.current.get(row.key) !== row.signature
 +      // Songs with a video wait until it's been decided.
-+      if (row.videoBytes && !video) continue;
-+      copies.push(row);
-+    }
-+    if (await runExport(copies, async (row) => {
-+      const dropVideo = video === "drop" && Boolean(row.videoBytes);
-+      if (dropVideo && /\.sng$/i.test(row.path)) {
-+        await bridge.writeFinished(row.name, sngWithoutVideo(await bridge.read(row.path)));
-+      } else {
-+        await bridge.copyFinished(row.path, { dropVideo });
-+      }
-+      sent.current.set(row.key, row.signature);
-+    })) {
-+      halt(true);
-+      persist();
-+      return;
-+    }
++      && !(row.videoBytes && !video));
 +    const waiting = new Set(reviewRef.current.map((entry) => entry.songId));
-+    // Each song with the number of charts it holds, so one that gains some
-+    // later is saved again.
 +    const done = new Set(getQueue().items
 +      .filter((item) => item.runs.length && item.runs.every((run) => run.status === "done") && !waiting.has(item.songId))
 +      .map((item) => item.songId));
@@ -1453,44 +1804,82 @@ index 0000000..b43d4d8
 +      .filter((row) => imported.current.has(row.key) && (settled(row) || done.has(imported.current.get(row.key))))
 +      .filter((row) => video || !row.videoBytes)
 +      .map((row) => [imported.current.get(row.key), filledCount(row)]));
-+    let todo = [...ready.keys()].filter((id) => sent.current.get(id) !== ready.get(id));
++    const todo = [...ready.keys()].filter((id) => sent.current.get(id) !== ready.get(id));
++    return { copies, ready, todo };
++  };
++  const isExported = (row) => {
++    const id = imported.current.get(row.key);
++    return id ? sent.current.get(id) === filledCount(row) : sent.current.get(row.key) === row.signature;
++  };
++  // Remembered one by one, so closing the app midway doesn't forget them.
++  const [, setSentCount] = useState(0);
++  const markSent = (key, value) => {
++    sent.current.set(key, value);
++    setSentCount((count) => count + 1);
++    persist();
++  };
++  const [sendingNow, setSendingNow] = useState(false);
++
++  const send = async () => {
++    const bridge = getAutochartBridge()?.batch;
++    if (!finishedFolder || !bridge?.grantFinished || getQueue().saving) return;
++    const { copies, ready, todo: all } = waitingToSend();
++    if (await runExport(copies, async (row) => {
++      const dropVideo = video === "drop" && Boolean(row.videoBytes);
++      if (dropVideo && /\.sng$/i.test(row.path)) {
++        await bridge.writeFinished(row.name, sngWithoutVideo(await bridge.read(row.path)));
++      } else {
++        await bridge.copyFinished(row.path, { dropVideo });
++      }
++      markSent(row.key, row.signature);
++    })) return;
++    let todo = all;
 +    if (replacing) {
 +      const originals = rowsRef.current.filter((row) => !row.mp3 && row.path && todo.includes(imported.current.get(row.key)));
++      // One at a time: these overwrite your files.
 +      if (await runExport(originals, async (row) => {
 +        const id = imported.current.get(row.key);
 +        setStatus(t("Replacing {title}…", { title: row.title }));
 +        try {
 +          await replaceSong(bridge, row.path, id, { dropVideo: video === "drop" });
++          markSent(id, ready.get(id));
 +          setStatus("");
 +        } catch (error) {
 +          const reason = String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 +          note(row.key, t("Couldn't replace the original: {reason}", { reason }));
 +          setStatus(t("Couldn't replace the original: {reason}", { reason }));
 +        }
-+        // Tried once: a failure waits until the song changes, not on every redraw.
-+        sent.current.set(id, ready.get(id));
-+        todo = todo.filter((other) => other !== id);
-+      })) {
-+        halt(true);
-+        persist();
-+        return;
-+      }
++      }, 1)) return;
 +      // Charted MP3s have no original chart: they're added as new songs.
 +      todo = todo.filter((id) => rowsRef.current.some((row) => row.mp3 && imported.current.get(row.key) === id));
 +    }
 +    if (todo.length) {
-+      const { exported, error, cancelled } = await exportSongsTo(await bridge.grantFinished({ dropVideo: video === "drop" }), todo);
-+      for (const id of exported) sent.current.set(id, ready.get(id));
-+      if (cancelled) halt(true);
++      const { error } = await exportSongsTo(await bridge.grantFinished({ dropVideo: video === "drop" }), todo,
++        (id) => {
++          markSent(id, ready.get(id));
++          const key = rowKeyFor(id);
++          if (key && problemsRef.current[key]) note(key, "");
++        },
++        // Named in Problems and shown red, so you know which song it was.
++        (id, reason) => {
++          const key = rowKeyFor(id);
++          if (key) note(key, t("Couldn't save to the finished folder: {reason}", { reason }));
++        });
 +      if (error) setStatus(t("Couldn't save to the finished folder: {reason}", { reason: error }));
 +    }
-+    persist();
 +  };
-+  const readyKey = queue.items.map((item) => (item.runs.every((run) => run.status === "done") ? item.runs.length : 0)).join();
-+  useEffect(() => {
-+    sending.current = sending.current.then(send)
-+      .catch((error) => setStatus(t("Couldn't save to the finished folder: {reason}", { reason: error?.message || String(error) })));
-+  }, [finishedFolder, readyKey, rows.length, rows.reduce((sum, row) => sum + filledCount(row), 0), review.length, problems, video, halted, Boolean(queue.saving)]);
++  const rowKeyFor = (songId) => rowsRef.current.find((row) => imported.current.get(row.key) === songId)?.key;
++  const exportNow = async () => {
++    setSendingNow(true);
++    setStatus("");
++    try {
++      await send();
++    } catch (error) {
++      setStatus(t("Couldn't save to the finished folder: {reason}", { reason: error?.message || String(error) }));
++    } finally {
++      setSendingNow(false);
++    }
++  };
 +
 +  // For a song the search found nothing for, or whose vocals were skipped.
 +  const pasteFor = (row) => {
@@ -1510,6 +1899,51 @@ index 0000000..b43d4d8
 +    setIgnored(next);
 +    persist();
 +  };
++  const missingNote = (result) => {
++    const fields = result.missing.map((field) => ({ album: t("album"), year: t("year"), cover: t("cover") })[field]).join(", ");
++    return result.lookupError
++      ? t("Online lookup failed ({reason}). Missing: {fields}", { reason: result.lookupError, fields })
++      : t("Not found online. Missing: {fields}", { fields });
++  };
++  // Songs already made into projects are searched again for what they lack.
++  const lookUpAgain = async () => {
++    const vocals = [t("Vocals waiting: the lyrics need checking"), t("Vocals skipped: you didn't apply the lyrics"),
++      t("No vocals: no lyrics found for this title and artist")];
++    for (const row of rowsRef.current) {
++      const songId = imported.current.get(row.key);
++      if (!row.mp3 || !songId) continue;
++      setStatus(t("Searching for details of {title}…", { title: row.title }));
++      const result = await completeDetails(row, songId, getAutochartBridge().batch);
++      if (result?.missing.length) note(row.key, missingNote(result));
++      else if (!vocals.includes(problemsRef.current[row.key])) note(row.key, "");
++      if (result) {
++        sent.current.delete(songId);
++        await refresh(row.key, songId);
++      }
++    }
++    setStatus("");
++  };
++  // Scan folder brings ignored problems back.
++  const rescanFolder = async () => {
++    const back = [...ignoredRef.current];
++    if (back.length) {
++      const next = { ...problemsRef.current };
++      for (const key of back) next[key] ||= t("No vocals: no lyrics found for this title and artist");
++      problemsRef.current = next;
++      setProblems(next);
++      changeIgnored(new Set());
++    }
++    await scan();
++    if (!quick) return;
++    setBusy(true);
++    try {
++      await lookUpAgain();
++    } catch (error) {
++      setStatus(error?.message || String(error));
++    } finally {
++      setBusy(false);
++    }
++  };
 +  const ignore = (row) => {
 +    changeIgnored(new Set([...ignoredRef.current, row.key]));
 +    updateReview(reviewRef.current.filter((entry) => entry.key !== row.key));
@@ -1522,6 +1956,37 @@ index 0000000..b43d4d8
 +    await bridge.replaceOriginals();
 +    sent.current.clear();
 +    setFinishedFolder((await bridge.folder("finished")) || "");
++  };
++  // A song not charted yet is made into a project first, so it has details.
++  const editDetails = async (row) => {
++    detailsDialog.current?.close();
++    setDetails(false);
++    setBusy(true);
++    try {
++      if (!imported.current.has(row.key) || !(await getSongRecord(imported.current.get(row.key)))) {
++        setStatus(t("Opening {title}…", { title: row.title }));
++        const result = await importMp3(row, getAutochartBridge().batch);
++        imported.current.set(row.key, result.id);
++        persist();
++        await refresh(row.key, result.id);
++        setStatus("");
++      }
++      setEditing(row.key);
++    } catch (error) {
++      setStatus(t("Couldn't be imported: {reason}", { reason: error?.message || String(error) }));
++    } finally {
++      setBusy(false);
++    }
++  };
++  // New details go to the finished folder too, and clear the warning about them.
++  const detailsSaved = async (key) => {
++    const songId = imported.current.get(key);
++    sent.current.delete(songId);
++    const reason = problemsRef.current[key] || "";
++    const aboutVocals = [t("Vocals waiting: the lyrics need checking"), t("Vocals skipped: you didn't apply the lyrics"),
++      t("No vocals: no lyrics found for this title and artist")];
++    if (!aboutVocals.includes(reason)) note(key, "");
++    await refresh(key, songId);
 +  };
 +  const closeReview = () => {
 +    setPasted(null);
@@ -1599,12 +2064,7 @@ index 0000000..b43d4d8
 +              record = await getSongRecord(result.id);
 +              row.artist = result.artist;
 +              row.title = result.title;
-+              if (result.missing.length) {
-+                const fields = result.missing.map((field) => ({ album: t("album"), year: t("year"), cover: t("cover") })[field]).join(", ");
-+                note(row.key, result.lookupError
-+                  ? t("Online lookup failed ({reason}). Missing: {fields}", { reason: result.lookupError, fields })
-+                  : t("Not found online. Missing: {fields}", { fields }));
-+              }
++              if (result.missing.length) note(row.key, missingNote(result));
 +              row.matched = result.matched;
 +            } else {
 +              const folder = await row.load();
@@ -1676,15 +2136,6 @@ index 0000000..b43d4d8
 +    }
 +  };
 +
-+  const exportFinished = async () => {
-+    try {
-+      await exportQueue("folder", { finishedOnly: true });
-+      setStatus("");
-+    } catch (error) {
-+      setStatus(error?.message || String(error));
-+    }
-+  };
-+
 +  if (!active) return null;
 +
 +  const shown = rows.filter((row) => Boolean(row.mp3) === quick);
@@ -1696,16 +2147,19 @@ index 0000000..b43d4d8
 +        : problems[row.key];
 +    const canPaste = !row.error && !failed && imported.current.has(row.key) && row.filled && !row.filled.vocals.expert;
 +    if (!reason || (ignored.has(row.key) && !row.error && !failed)) return [];
-+    return [{ key: row.key, title: row.title, reason, row: canPaste ? row : null }];
++    return [{ key: row.key, title: row.title, reason, row: canPaste ? row : null, song: row.mp3 ? row : null }];
 +  });
 +  const readable = shown.filter((row) => row.filled);
++  // Red outranks green: an exported song that still has a problem shows it.
++  const troubled = new Set(listed.map((entry) => entry.key));
++  const unsent = finishedFolder ? waitingToSend() : null;
++  const pending = unsent ? unsent.copies.length + unsent.todo.length : 0;
 +  const duplicates = duplicateGroups(shown);
 +  const extras = duplicates.flatMap((group) => group.slice(1)).filter((row) => row.path);
 +  const summary = queueSummary(queue);
 +  const itemFor = (row) => queue.items.find((candidate) => candidate.songId === imported.current.get(row.key));
 +  const runningNow = (row) => itemFor(row)?.runs.find((run) => run.status === "running");
 +  const waitingRuns = queue.items.some((item) => item.runs.some((run) => run.status === "waiting"));
-+  const finishedRuns = queue.items.some((item) => item.runs.length && item.runs.every((run) => run.status === "done"));
 +  if (!queue.running) chartStart.current = null;
 +  else if (!chartStart.current) chartStart.current = { at: Date.now(), done: summary.done };
 +  const charting = queue.running && chartStart.current ? [
@@ -1723,9 +2177,7 @@ index 0000000..b43d4d8
 +  };
 +
 +  const source = sourceFolders[quick ? "mp3" : "songs"];
-+  const complete = readable.length - shown.filter((row) => needs(row) && !(ignored.has(row.key)
-+    && ["guitar", "bass", "drums"].every((part) => DIFFICULTIES.every((d) => row.filled[part][d])))).length;
-+  const ignoredShown = shown.filter((row) => ignored.has(row.key));
++  const complete = readable.length - shown.filter((row) => needs(row) && !ignored.has(row.key)).length;
 +
 +  return (
 +    <div className="batch-page">
@@ -1742,7 +2194,7 @@ index 0000000..b43d4d8
 +          <button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseFolder(quick ? "mp3" : "songs")}>
 +            {t("Choose folder")}
 +          </button>
-+          <button type="button" className="btn-quiet" disabled={busy || !source} onClick={scan}>
++          <button type="button" className="btn-quiet" disabled={busy || !source} onClick={rescanFolder}>
 +            {t("Scan folder")}
 +          </button>
 +          <p className="batch-hint">{t("Looks for new or changed files in this folder. This also happens when you open this page.")}</p>
@@ -1755,7 +2207,7 @@ index 0000000..b43d4d8
 +          </button>
 +          <p className="batch-hint">{replacing
 +            ? t("Replacing originals: charted songs overwrite the files in your songs folder.")
-+            : t("Completed songs are saved here. Your original files aren't changed.")}</p>
++            : t("Completed songs are saved here when you press Export. Your original files aren't changed.")}</p>
 +          {!quick && withVideo.length > 0 && (
 +            <button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseVideo(video === "drop" ? "keep" : "drop")}>
 +              {video === "drop" ? t("Background videos: left out") : t("Background videos: kept")}
@@ -1764,10 +2216,8 @@ index 0000000..b43d4d8
 +          {queue.settings.saveWhenDone && (
 +            <p className="batch-hint">{t("Auto-save is on: each finished song is also saved to your Clone Hero / YARG folder.")}</p>
 +          )}
-+          {finishedRuns && !finishedFolder && (
-+            <button type="button" className="btn-quiet" disabled={Boolean(queue.saving)} onClick={exportFinished}>
-+              {t("Export finished songs…")}
-+            </button>
++          {finishedFolder && shown.length > 0 && (
++            <p className="batch-hint">{t("{done} of {total} exported", { done: shown.filter(isExported).length, total: shown.length })}</p>
 +          )}
 +        </section>
 +        {shown.length > 0 && (
@@ -1776,12 +2226,6 @@ index 0000000..b43d4d8
 +            <p>{t("{done} of {total} songs complete", { done: complete, total: shown.length })}</p>
 +            <progress className="batch-bar" max={shown.length} value={complete} />
 +            {shown.some((row) => !row.filled) && <p>{t("{count} unreadable", { count: shown.filter((row) => !row.filled).length })}</p>}
-+            {ignoredShown.length > 0 && (
-+              <button type="button" className="btn-quiet" disabled={busy}
-+                onClick={() => changeIgnored(new Set([...ignored].filter((key) => !ignoredShown.some((row) => row.key === key))))}>
-+                {t("Stop ignoring ({count})", { count: ignoredShown.length })}
-+              </button>
-+            )}
 +            {review.length > 0 && (
 +              <button type="button" className="btn-quiet" onClick={() => { setChoice(0); setPasted(null); setChecking(true); }}>
 +                {t("Check lyrics ({count})", { count: review.length })}
@@ -1829,7 +2273,7 @@ index 0000000..b43d4d8
 +              {SPEEDS.map(([value, label]) => (
 +                <button key={label} type="button" className="batch-chip" aria-pressed={(queue.settings.turbo || false) === value}
 +                  disabled={queue.running}
-+                  title={value === "plus" ? t("Four songs at once. Uses much more memory.") : value ? t("Charts two songs at once. Uses more memory.") : t("One song at a time.")}
++                  title={value === "plus" ? t("Eight songs at once. Uses much more memory.") : value ? t("Charts four songs at once. Uses more memory.") : t("One song at a time.")}
 +                  onClick={() => setQueueSettings({ turbo: value })}>
 +                  {value === false ? t("Normal") : label}
 +                </button>
@@ -1889,16 +2333,18 @@ index 0000000..b43d4d8
 +            )}
 +          </div>
 +        )}
-+        {halted && !queue.saving && finishedFolder && (
++        {finishedFolder && !queue.saving && !sendingNow && pending > 0 && (
 +          <div className="batch-actions">
-+            <span className="batch-status">{t("Saving to the finished folder was cancelled.")}</span>
-+            <button type="button" className="btn-quiet" onClick={() => halt(false)}>{t("Save the rest")}</button>
++            <button type="button" className="btn-primary" disabled={busy} onClick={exportNow}>
++              {replacing ? t("Replace originals ({count})", { count: pending }) : tn(pending, "Export {count} song", "Export {count} songs")}
++            </button>
 +          </div>
 +        )}
 +        {queue.note && <div className="batch-status">{queue.note}</div>}
 +      <ul className="batch-list">
 +        {shown.map((row) => (
-+          <li key={row.key} className={"batch-row" + (runningNow(row) ? " is-running" : "")}>
++          <li key={row.key} className={"batch-row" + (runningNow(row) ? " is-running"
++            : troubled.has(row.key) ? " is-problem" : finishedFolder && isExported(row) ? " is-done" : "")}>
 +            {quick && (
 +              <div className="batch-cover">
 +                <SongCover song={row.card || { artist: row.artist, artSeed: `${row.title} ${row.artist}` }} />
@@ -1919,6 +2365,12 @@ index 0000000..b43d4d8
 +              </span>
 +            ))}
 +            <span className="batch-progress">{progress(row)}</span>
++            {finishedFolder && (
++              <span className={"batch-sent" + (isExported(row) ? " is-sent" : "")}>{isExported(row) ? t("Exported") : t("Not exported")}</span>
++            )}
++            {quick && !row.error && (
++              <button type="button" className="btn-quiet" disabled={busy || Boolean(runningNow(row))} onClick={() => editDetails(row)}>{t("Edit details")}</button>
++            )}
 +          </li>
 +        ))}
 +      </ul>
@@ -1950,6 +2402,9 @@ index 0000000..b43d4d8
 +            </div>
 +          </div>
 +        </dialog>
++        {editing && imported.current.has(editing) && (
++          <BatchDetails songId={imported.current.get(editing)} onClose={() => setEditing("")} onSaved={() => detailsSaved(editing)} />
++        )}
 +        <dialog ref={clashDialog} className="lib-prompt confirm-dialog" aria-labelledby="batch-clash-title" onClose={() => setClash("")}>
 +          <div className="lib-prompt-panel">
 +            <h2 id="batch-clash-title" className="lib-prompt-title">{t("That folder can't be used")}</h2>
@@ -2027,6 +2482,9 @@ index 0000000..b43d4d8
 +              {listed.map((entry) => (
 +                <li key={entry.key}>
 +                  <b>{entry.title}</b><br />{entry.reason}
++                  {entry.song && (
++                    <><br /><button type="button" className="btn-quiet" disabled={busy} onClick={() => editDetails(entry.song)}>{t("Edit details")}</button></>
++                  )}
 +                  {entry.row && (
 +                    <><br /><button type="button" className="btn-quiet" disabled={busy} onClick={() => pasteFor(entry.row)}>{t("Paste lyrics")}</button>{" "}
 +                      <button type="button" className="btn-quiet" disabled={busy} onClick={() => ignore(entry.row)}>{t("Ignore, no lyrics")}</button></>
@@ -2081,6 +2539,163 @@ index 0000000..b43d4d8
 +        </dialog>
 +      )}
 +    </div>
++  );
++}
+diff --git a/src/pages/BatchDetails.jsx b/src/pages/BatchDetails.jsx
+new file mode 100644
+index 0000000..fb8d8d2
+--- /dev/null
++++ b/src/pages/BatchDetails.jsx
+@@ -0,0 +1,151 @@
++import { useEffect, useRef, useState } from "react";
++import { t } from "../i18n/index.js";
++import { getAutochartBridge } from "../services/runtimeBridge.js";
++import { getSongRecord, loadCoverBlob, updateSongRecord } from "../services/songLibrary.js";
++
++const FIELDS = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["year", "Year"], ["genre", "Genre"]];
++const clean = (text) => String(text || "").replace(/\([^)]*\)|\[[^\]]*\]|_/g, " ").replace(/\s+/g, " ").trim();
++
++/** A song's details and cover, typed in or filled from an online match. */
++export default function BatchDetails({ songId, onClose, onSaved }) {
++  const dialog = useRef(null);
++  const [details, setDetails] = useState(null);
++  const [cover, setCover] = useState(null);
++  const [newCover, setNewCover] = useState(false);
++  const [coverUrl, setCoverUrl] = useState("");
++  const [matches, setMatches] = useState([]);
++  const [message, setMessage] = useState("");
++  const [busy, setBusy] = useState(false);
++
++  useEffect(() => {
++    if (!cover) {
++      setCoverUrl("");
++      return undefined;
++    }
++    const url = URL.createObjectURL(cover);
++    setCoverUrl(url);
++    return () => URL.revokeObjectURL(url);
++  }, [cover]);
++
++  const lookUp = async (from) => {
++    setBusy(true);
++    setMessage(t("Searching…"));
++    try {
++      const bridge = getAutochartBridge().batch;
++      let found = [];
++      // The title alone finds songs the store files under another artist.
++      for (const term of new Set([clean(`${from.artist} ${from.title}`), clean(from.title)])) {
++        if (term) found = await bridge.searchSong(term);
++        if (found.length) break;
++      }
++      setMatches(found.slice(0, 6));
++      setMessage(found.length ? t("Pick the right one to fill in its details and cover.") : t("Nothing found. Check the title and artist, or type the details in."));
++    } catch (error) {
++      setMessage(t("The search failed: {reason}", { reason: error?.message || String(error) }));
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  useEffect(() => {
++    let gone = false;
++    (async () => {
++      const record = await getSongRecord(songId);
++      if (!record || gone) return onClose();
++      const art = await loadCoverBlob(record).catch(() => null);
++      const loaded = Object.fromEntries(FIELDS.map(([key]) => [key, String(record.meta?.[key] || "")]));
++      setDetails(loaded);
++      setCover(art);
++      dialog.current?.showModal();
++      if (!loaded.album || !loaded.year || !art) lookUp(loaded);
++    })().catch(() => onClose());
++    return () => { gone = true; };
++  }, [songId]);
++
++  const take = async (match) => {
++    setBusy(true);
++    setDetails((now) => ({
++      title: match.title || now.title, artist: match.artist || now.artist, album: match.album || now.album,
++      year: match.year || now.year, genre: match.genre || now.genre,
++    }));
++    setMatches([]);
++    setMessage("");
++    try {
++      if (match.artUrl) {
++        setCover(new Blob([await getAutochartBridge().batch.coverArt(match.artUrl)], { type: "image/jpeg" }));
++        setNewCover(true);
++      }
++    } catch (error) {
++      setMessage(t("Couldn't get the cover: {reason}", { reason: error?.message || String(error) }));
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  const save = async (event) => {
++    event.preventDefault();
++    setBusy(true);
++    try {
++      await updateSongRecord(songId, {
++        meta: details,
++        ...(newCover ? { _blobs: { albumArt: cover }, assets: { albumArt: cover.name || "album.jpg" } } : {}),
++      });
++      await onSaved();
++      onClose();
++    } catch (error) {
++      setMessage(error?.message || String(error));
++      setBusy(false);
++    }
++  };
++
++  return (
++    <dialog ref={dialog} className="lib-prompt confirm-dialog batch-edit" aria-labelledby="batch-edit-title"
++      onCancel={(event) => { event.preventDefault(); onClose(); }}>
++      {details && (
++        <form className="lib-prompt-panel" onSubmit={save}>
++          <h2 id="batch-edit-title" className="lib-prompt-title">{t("Song details")}</h2>
++          <div className="batch-edit-top">
++            <div className="batch-edit-art">
++              {coverUrl ? <img src={coverUrl} alt="" /> : <span>{t("No cover")}</span>}
++              <label className="btn-quiet">
++                {t("Choose cover")}
++                <input type="file" accept="image/png,image/jpeg" hidden onChange={(event) => {
++                  const file = event.target.files?.[0];
++                  if (file) {
++                    setCover(file);
++                    setNewCover(true);
++                  }
++                }} />
++              </label>
++            </div>
++            <div className="batch-edit-fields">
++              {FIELDS.map(([key, label]) => (
++                <label key={key}>
++                  <span>{t(label)}</span>
++                  <input value={details[key]} onChange={(event) => setDetails({ ...details, [key]: event.target.value })} />
++                </label>
++              ))}
++            </div>
++          </div>
++          <button type="button" className="btn-quiet" disabled={busy || !details.title.trim()} onClick={() => lookUp(details)}>{t("Search online")}</button>
++          {message && <p className="batch-status" role="status">{message}</p>}
++          {matches.length > 0 && (
++            <ul className="batch-matches">
++              {matches.map((match, index) => (
++                <li key={index}>
++                  <button type="button" disabled={busy} onClick={() => take(match)}>
++                    <b>{match.title}</b> · {[match.artist, match.album, match.year].filter(Boolean).join(" · ")}
++                  </button>
++                </li>
++              ))}
++            </ul>
++          )}
++          <div className="lib-prompt-actions">
++            <button type="button" className="btn-quiet" onClick={onClose}>{t("Cancel")}</button>
++            <button type="submit" className="btn-primary" disabled={busy || !details.title.trim()}>{t("Save")}</button>
++          </div>
++        </form>
++      )}
++    </dialog>
 +  );
 +}
 diff --git a/src/pages/QueuePanel.jsx b/src/pages/QueuePanel.jsx
@@ -2263,8 +2878,70 @@ index 0000000..87cb441
 +    return { ...entry, title: entry.name, artist: "", filled: null, error: error?.message || String(error) };
 +  }
 +}
+diff --git a/src/services/chartVersions.js b/src/services/chartVersions.js
+index 8c97938..15da748 100644
+--- a/src/services/chartVersions.js
++++ b/src/services/chartVersions.js
+@@ -5,7 +5,7 @@ import { newVersionId } from "./songSchema.js";
+ import { t } from "../i18n/index.js";
+ import { buildGeneratedVersion } from "../../shared/generatedVersion.js";
+ import { chartTimingKey } from "../../shared/timingSignature.js";
+-import { TRACK_BY_DIFFICULTY, findSection, partBaseTake, phraseSourceDifficulty, sectionNameForDifficulty, withImportedChart, withPhrasesOf, withSongSections } from "../../shared/partTracks.js";
++import { TRACK_BY_DIFFICULTY, findSection, onBeatMap, partBaseTake, phraseSourceDifficulty, sectionNameForDifficulty, withImportedChart, withPhrasesOf, withSongSections } from "../../shared/partTracks.js";
+ import { isImportedGuitarTake } from "../../shared/finalSlots.js";
+ import { versionLeadInMs } from "../../shared/projectFile.js";
+ import { sortTrackLines } from "../../shared/chartWriter.js";
+@@ -129,12 +129,8 @@ export function createFinalChartVersion({
+   if (sourceMismatch) {
+     throw new Error(t("Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting."));
+   }
++  // Takes on another beat map than the hardest one's are moved onto it by time.
+   const firstTimingSignature = chartTimingKey(firstVersion.chart.text);
+-  const mismatch = assigned.find(([, version]) => chartTimingKey(version.chart.text) !== firstTimingSignature);
+-  if (mismatch) {
+-    throw new Error(t("Final chart needs one shared beatmap. Assign takes with the same timing grid before exporting."));
+-  }
+-
+   let chartText = Object.values(TRACK_BY_DIFFICULTY).reduce((text, sectionName) => removeSection(text, sectionName), firstVersion.chart.text);
+   // A base that isn't the song's imported chart still ships what that chart
+   // holds and no take replaces (its other tracks, events and details; its
+@@ -156,13 +152,18 @@ export function createFinalChartVersion({
+     const own = isImportedGuitarTake(version) || version.meta?.edited;
+     const body = firstPlayableSectionBody(version.chart.text, own ? version.settings?.difficulty || difficulty : difficulty);
+     if (!body) continue;
+-    bodies.push({ difficulty, body });
++    const moved = chartTimingKey(version.chart.text) !== firstTimingSignature;
++    bodies.push({ difficulty, body, moved, from: version.chart.text });
+     assignedDifficulties.push(difficulty);
+     slotVersionIds[difficulty] = version.id;
+   }
+   // One take's star power and solos serve every difficulty (all takes share
+-  // one beat map here, so they go on as they are).
++  // one beat map by now, so they go on as they are).
+   const phrasesFrom = bodies.find((item) => item.difficulty === phraseSourceDifficulty(slotVersionIds));
++  const anchors = bodies.find((item) => !item.moved);
++  for (const item of bodies) {
++    if (item.moved) item.body = onBeatMap(item.body, item.from, firstVersion.chart.text, anchors?.body);
++  }
+   for (const { difficulty, body } of bodies) {
+     const written = phrasesFrom && phrasesFrom.difficulty !== difficulty ? withPhrasesOf(body, phrasesFrom.body, "guitar") : body;
+     chartText = replaceOrAppendSection(chartText, sectionNameForDifficulty(difficulty), written);
+diff --git a/src/services/finalChart.js b/src/services/finalChart.js
+index a2b6ad3..399ec43 100644
+--- a/src/services/finalChart.js
++++ b/src/services/finalChart.js
+@@ -105,7 +105,8 @@ export function finalSourceVariantMismatchMessage(slotVersions = {}, order = FIN
+ }
+ 
+ export function finalValidationMessage(slotVersions = {}, order = FINAL_SLOT_ORDER) {
+-  return finalSourceVariantMismatchMessage(slotVersions, order) || finalTimingMismatchMessage(slotVersions, order);
++  // Different beat maps are fine: the final chart moves takes onto one.
++  return finalSourceVariantMismatchMessage(slotVersions, order);
+ }
+ 
+ export function inferFinalSlots(versions = [], order = FINAL_SLOT_ORDER) {
 diff --git a/src/services/generation.js b/src/services/generation.js
-index 2693f9d..1350ccb 100644
+index 2693f9d..527a0ea 100644
 --- a/src/services/generation.js
 +++ b/src/services/generation.js
 @@ -92,6 +92,8 @@ export async function listGenerators() {
@@ -2281,7 +2958,7 @@ index 2693f9d..1350ccb 100644
  export function generateQueueChart(input) {
    const run = startChart(input);
 -  const held = run.catch(() => {}).then(() => {
-+  // `queueSong` settles once no queue run is left (Turbo has two).
++  // `queueSong` settles once no queue run is left (Turbo has several).
 +  if (!queueRuns) queueSong = new Promise((resolve) => { queueDrained = resolve; });
 +  queueRuns += 1;
 +  run.catch(() => {}).then(() => {
@@ -2295,7 +2972,7 @@ index 2693f9d..1350ccb 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..ea17f20 100644
+index 2868825..c5328d5 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
 @@ -38,6 +38,7 @@ import {
@@ -2311,7 +2988,7 @@ index 2868825..ea17f20 100644
  
  let loaded = false;
 -let current = null;
-+// The runs in progress by job id: one, or two in Turbo.
++// The runs in progress by job id: one, or several in Turbo.
 +const active = new Map();
 +const activeFor = (songId) => [...active.values()].find((entry) => entry.item.songId === songId) || null;
  let stopRequested = false;
@@ -2325,7 +3002,7 @@ index 2868825..ea17f20 100644
        },
        open: items.some((item) => item.runs.some((run) => run.status === "waiting")),
      };
-@@ -1132,6 +1136,128 @@ export async function queueMissingDifficulties(songId, missing = {}) {
+@@ -1132,6 +1136,131 @@ export async function queueMissingDifficulties(songId, missing = {}) {
    return queueMissingDifficultiesBatch([{ songId, missing }]);
  }
  
@@ -2400,7 +3077,7 @@ index 2868825..ea17f20 100644
 +
 +// Writes songs into Batch charting's finished folder. Returns the ids written
 +// and the first failure.
-+export async function exportSongsTo(grant, songIds) {
++export async function exportSongsTo(grant, songIds, onExported, onFailed) {
 +  const exported = [];
 +  let error = "";
 +  const cancelled = await runExport(songIds, async (songId) => {
@@ -2410,8 +3087,11 @@ index 2868825..ea17f20 100644
 +      const version = await ensureFinalVersionSaved(record);
 +      await exportChartToChosenFolder(songId, version?.id || null, grant);
 +      exported.push(songId);
++      onExported?.(songId);
 +    } catch (failure) {
-+      error ||= `${failure?.message || failure}`;
++      const reason = `${failure?.message || failure}`;
++      error ||= reason;
++      onFailed?.(songId, reason);
 +    }
 +  });
 +  return { exported, error, cancelled };
@@ -2454,7 +3134,7 @@ index 2868825..ea17f20 100644
  // Turns a part off or on for one waiting song only.
  export function toggleQueueItemPart(songId, part) {
    const item = getQueue().items.find((candidate) => candidate.songId === songId);
-@@ -1186,12 +1312,12 @@ export function togglePauseAfterSong() {
+@@ -1186,12 +1315,12 @@ export function togglePauseAfterSong() {
  const WATCHED_EVENTS = new Set(["stage", "log", "partial_chart", "analysis_audio", "runtime_fallback", "song_map"]);
  
  export function queueJobIdFor(songId) {
@@ -2469,7 +3149,7 @@ index 2868825..ea17f20 100644
    const part = run.part || "guitar";
    const gen = state.generators[part];
    const cfg = state.settings.parts[part];
-@@ -1218,8 +1344,9 @@ export function queueRunByJob(jobId) {
+@@ -1218,8 +1347,9 @@ export function queueRunByJob(jobId) {
  // ---------- execution ----------
  
  function handleEvent(event) {
@@ -2481,7 +3161,7 @@ index 2868825..ea17f20 100644
    if (WATCHED_EVENTS.has(event.type)) {
      const key = event.type === "song_map"
        ? `song_map:${event.kind}:${event.final ? "final" : event.from || 0}`
-@@ -1426,7 +1553,7 @@ async function runPartJob(item, run) {
+@@ -1426,7 +1556,7 @@ async function runPartJob(item, run) {
    item.onCpu = false;
    item.saved = false;
    item.saveError = "";
@@ -2490,7 +3170,7 @@ index 2868825..ea17f20 100644
    emit();
    try {
      if (run.part === "vocals" && state.settings.parts.vocals.mode === "sing") {
-@@ -1465,7 +1592,7 @@ async function runPartJob(item, run) {
+@@ -1465,7 +1595,7 @@ async function runPartJob(item, run) {
        error: run.error,
      });
    } finally {
@@ -2499,7 +3179,7 @@ index 2868825..ea17f20 100644
      item.stage = "";
      plan(item);
      changed();
-@@ -1519,21 +1646,27 @@ export async function startQueue() {
+@@ -1519,21 +1649,27 @@ export async function startQueue() {
    keepAwake(true);
    const unsubscribe = subscribeGenerationEvents(handleEvent);
    try {
@@ -2507,7 +3187,7 @@ index 2868825..ea17f20 100644
 -      const item = state.items.find((candidate) => candidate.runs.some((run) => run.status === "waiting"));
 -      if (!item) break;
 -      // Finish every enabled part of this song before moving to the next song.
-+    // Turbo charts two songs at once; a song's own parts still run in turn.
++    // Turbo charts four songs at once and Turbo+ eight; a song's own parts still run in turn.
 +    const claimed = new Set();
 +    const lane = async () => {
        while (!stopRequested) {
@@ -2535,12 +3215,12 @@ index 2868825..ea17f20 100644
        }
 -    }
 +    };
-+    await Promise.all(Array.from({ length: state.settings.turbo === "plus" ? 4 : state.settings.turbo ? 2 : 1 }, lane));
++    await Promise.all(Array.from({ length: state.settings.turbo === "plus" ? 8 : state.settings.turbo ? 4 : 1 }, lane));
 +    state.pauseAfterSong = false;
    } finally {
      unsubscribe();
      keepAwake(false);
-@@ -1558,7 +1691,7 @@ export function stopQueue() {
+@@ -1558,7 +1694,7 @@ export function stopQueue() {
    state.pauseAfterSong = false;
    emit();
    wakeStop?.();
@@ -2549,7 +3229,7 @@ index 2868825..ea17f20 100644
  }
  
  export function retryQueueItem(songId, { cpu = false } = {}) {
-@@ -1612,6 +1745,58 @@ function rb3PackQueueFormat(formatId) {
+@@ -1612,6 +1748,85 @@ function rb3PackQueueFormat(formatId) {
  
  let exportQueueLock = false;
  
@@ -2560,11 +3240,17 @@ index 2868825..ea17f20 100644
 +  Object.assign(exportControl, { paused: false, cancelled: false, wake: null });
 +}
 +
++function wakeExport() {
++  const wake = exportControl.wake;
++  exportControl.wake = null;
++  wake?.();
++}
++
 +export function toggleExportPause() {
 +  if (!state.saving || exportControl.cancelled) return;
 +  exportControl.paused = !exportControl.paused;
 +  state.saving = { ...state.saving, paused: exportControl.paused };
-+  if (!exportControl.paused) exportControl.wake?.();
++  if (!exportControl.paused) wakeExport();
 +  emit();
 +}
 +
@@ -2572,33 +3258,54 @@ index 2868825..ea17f20 100644
 +  if (!state.saving) return;
 +  exportControl.cancelled = true;
 +  state.saving = { ...state.saving, paused: false, cancelling: true };
-+  exportControl.wake?.();
++  wakeExport();
 +  emit();
 +}
 +
 +// Waits while paused; false once cancelled.
 +async function exportMayGoOn() {
 +  while (exportControl.paused && !exportControl.cancelled) {
-+    await new Promise((resolve) => { exportControl.wake = resolve; });
++    await new Promise((resolve) => {
++      const before = exportControl.wake;
++      exportControl.wake = () => { before?.(); resolve(); };
++    });
 +  }
 +  return !exportControl.cancelled;
 +}
 +
++// Songs written at once: each one mostly waits on its own FFmpeg and disk.
++const exportLanes = () => Math.max(2, Math.min(6, Math.floor((globalThis.navigator?.hardwareConcurrency || 8) / 2)));
++
 +// Batch charting's own saving, shown and controlled like any other export.
 +// `write` handles one of `todo`; resolves true when cancelled.
-+export async function runExport(todo, write) {
++export async function runExport(todo, write, lanes = exportLanes()) {
 +  if (!todo.length) return false;
 +  resetExportControl();
 +  state.saving = { kind: "export", mode: "folder", done: 0, total: todo.length };
 +  emit();
-+  try {
-+    for (const [index, entry] of todo.entries()) {
-+      if (!(await exportMayGoOn())) return true;
-+      await write(entry);
-+      state.saving = { ...state.saving, done: index + 1 };
++  let next = 0;
++  let stopped = null;
++  const lane = async () => {
++    while (next < todo.length && !stopped) {
++      if (!(await exportMayGoOn())) return;
++      // Another lane may have taken the last one while this one waited.
++      if (next >= todo.length || stopped) return;
++      const entry = todo[next];
++      next += 1;
++      try {
++        await write(entry);
++      } catch (error) {
++        stopped ||= error;
++        return;
++      }
++      state.saving = { ...state.saving, done: state.saving.done + 1 };
 +      emit();
 +    }
-+    return false;
++  };
++  try {
++    await Promise.all(Array.from({ length: Math.min(lanes, todo.length) }, lane));
++    if (stopped) throw stopped;
++    return exportControl.cancelled;
 +  } finally {
 +    state.saving = null;
 +    changed();
@@ -2608,7 +3315,7 @@ index 2868825..ea17f20 100644
  // Export all queued songs that aren't generating now and have a chart. RB3
  // formats pre-flight missing difficulties first; filling copies them in the
  // exported file only. One batch at a time, including the early returns.
-@@ -1632,6 +1817,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1632,6 +1847,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
    const targets = [];
    for (const item of getQueue().items) {
      if (item.runs.some((run) => run.status === "running")) continue;
@@ -2617,7 +3324,7 @@ index 2868825..ea17f20 100644
      let record = null;
      try {
        record = await getSongRecord(item.songId);
-@@ -1696,6 +1883,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1696,6 +1913,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
    let failed = 0;
    let filledTotal = 0;
    const total = targets.length;
@@ -2625,7 +3332,7 @@ index 2868825..ea17f20 100644
    state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
    emit();
    let unsubscribeProgress = () => {};
-@@ -1743,6 +1931,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1743,6 +1961,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
        done = total;
      } else {
        for (const target of targets) {
@@ -2648,15 +3355,16 @@ index f4097cc..c620d66 100644
  // "Unknown" and the like are placeholders, not an artist to search for.
 diff --git a/src/services/mp3Import.js b/src/services/mp3Import.js
 new file mode 100644
-index 0000000..21e8291
+index 0000000..e7c2d07
 --- /dev/null
 +++ b/src/services/mp3Import.js
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,85 @@
 +// Saves an MP3 as a project, filling its details and cover from an online
 +// match. Only a match on title and artist is trusted; otherwise the file's own
 +// tags and name stand.
 +import { readMediaFileMetadata } from "./mediaMetadata.js";
 +import { saveMediaSong } from "./songImport.js";
++import { getSongRecord, loadCoverBlob, updateSongRecord } from "./songLibrary.js";
 +
 +const plain = (text) => String(text || "").toLowerCase()
 +  .replace(/\([^)]*\)|\[[^\]]*\]/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
@@ -2680,10 +3388,7 @@ index 0000000..21e8291
 +  return [...same].sort((a, b) => (Number(a.year) || 9999) - (Number(b.year) || 9999))[0] || null;
 +}
 +
-+/** Returns { id, matched, missing, lookupError, title, artist }. */
-+export async function importMp3(row, bridge) {
-+  const file = await row.load();
-+  const { meta, albumBlob, raw } = await readMediaFileMetadata(file, { skipVideoThumbnail: true });
++async function findOnline(row, fileName, bridge, wantCover) {
 +  let match = null;
 +  let cover = null;
 +  let lookupError = "";
@@ -2691,14 +3396,41 @@ index 0000000..21e8291
 +    const clean = (text) => text.replace(/\([^)]*\)|\[[^\]]*\]|_/g, " ").replace(/\s+/g, " ").trim();
 +    // The title alone finds songs the store files under one of several artists.
 +    for (const term of new Set([clean(`${row.artist} ${row.title}`), clean(row.title)])) {
-+      match = matchSong(await bridge.searchSong(term), row.title, row.artist, file.name);
++      match = matchSong(await bridge.searchSong(term), row.title, row.artist, fileName);
 +      if (match) break;
 +    }
-+    if (match?.artUrl && !albumBlob) cover = new Blob([await bridge.coverArt(match.artUrl)], { type: "image/jpeg" });
++    if (match?.artUrl && wantCover) cover = new Blob([await bridge.coverArt(match.artUrl)], { type: "image/jpeg" });
 +  } catch (error) {
 +    lookupError = error?.message || String(error);
 +    console.warn("[batch] Couldn't look the song up:", error);
 +  }
++  return { match, cover, lookupError };
++}
++
++/** Looks again for what a project still lacks. Null when it lacks nothing. */
++export async function completeDetails(row, songId, bridge) {
++  const record = await getSongRecord(songId);
++  if (!record) return null;
++  const meta = record.meta || {};
++  const art = await loadCoverBlob(record).catch(() => null);
++  if (meta.album && meta.year && art) return null;
++  const { match, cover, lookupError } = await findOnline({ title: meta.title || row.title, artist: meta.artist || row.artist },
++    row.name || "", bridge, !art);
++  const found = { album: meta.album || match?.album || "", year: meta.year || match?.year || "", genre: meta.genre || match?.genre || "" };
++  if (match) {
++    await updateSongRecord(songId, {
++      meta: found,
++      ...(cover ? { _blobs: { albumArt: cover }, assets: { albumArt: "album.jpg" } } : {}),
++    });
++  }
++  return { missing: [!found.album && "album", !found.year && "year", !art && !cover && "cover"].filter(Boolean), lookupError };
++}
++
++/** Returns { id, matched, missing, lookupError, title, artist }. */
++export async function importMp3(row, bridge) {
++  const file = await row.load();
++  const { meta, albumBlob, raw } = await readMediaFileMetadata(file, { skipVideoThumbnail: true });
++  const { match, cover, lookupError } = await findOnline(row, file.name, bridge, !albumBlob);
 +  // The file's own tags win; the match fills what they leave out.
 +  const details = {
 +    // Without tags, the match's spelling beats the file name's.
@@ -2770,10 +3502,10 @@ index 3659790..03c099d 100644
  
  async function blobToPayload(blob, fallbackName, fallbackMime, role) {
 diff --git a/src/styles.css b/src/styles.css
-index 44f07b5..41829df 100644
+index 44f07b5..72a0e32 100644
 --- a/src/styles.css
 +++ b/src/styles.css
-@@ -10611,3 +10611,64 @@ html.is-dragging-take * { cursor: grabbing !important; }
+@@ -10611,3 +10611,80 @@ html.is-dragging-take * { cursor: grabbing !important; }
  .rb-missing-foot > button { justify-content: center; }
  .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
  .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
@@ -2810,6 +3542,22 @@ index 44f07b5..41829df 100644
 +.batch-paste { width: 100%; box-sizing: border-box; resize: vertical; margin: 0 0 8px; padding: 8px 10px; font: inherit; color: inherit; background: transparent; border: 1px solid var(--text-faint); border-radius: 8px; }
 +.batch-export { margin: 0 0 var(--sp-3); }
 +.batch-export .batch-bar { margin: 6px 0; }
++.batch-edit { width: min(620px, 92vw); max-width: 92vw; }
++.batch-edit-top { display: flex; gap: var(--sp-4); }
++.batch-edit-art { display: flex; flex-direction: column; gap: var(--sp-2); width: 160px; }
++.batch-edit-art img, .batch-edit-art > span { width: 160px; height: 160px; object-fit: cover; border-radius: 8px; background: var(--rail-sel); display: grid; place-items: center; }
++.batch-edit-art .btn-quiet { cursor: pointer; text-align: center; }
++.batch-edit-fields { flex: 1; display: flex; flex-direction: column; gap: 6px; }
++.batch-edit-fields label { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: var(--sp-2); }
++.batch-edit-fields input { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; color: inherit; background: transparent; border: 1px solid var(--text-faint); border-radius: 8px; }
++.batch-matches { max-height: 150px; overflow: auto; margin: 0; padding: 0; list-style: none; }
++.batch-matches button { width: 100%; text-align: left; padding: 6px 8px; font: inherit; color: inherit; background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
++.batch-matches button:hover { background: var(--rail-sel); }
++.batch-sent { min-width: 84px; font-size: 12px; text-align: right; color: var(--text-faint); }
++.batch-sent.is-sent { color: var(--purple); font-weight: 600; }
++.batch-row.is-done { background: rgba(64, 192, 112, 0.2); box-shadow: inset 4px 0 0 #40c070; }
++.batch-row.is-problem { background: rgba(232, 80, 96, 0.22); box-shadow: inset 4px 0 0 #e85060; }
++.batch-row.is-done .batch-sent.is-sent { color: #40c070; }
 +.batch-new { margin-left: 8px; font-style: normal; color: var(--purple); }
 +.batch-details { max-height: 50vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
 +.batch-details li { padding: 6px 0; overflow-wrap: anywhere; }
