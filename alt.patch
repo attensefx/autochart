@@ -187,7 +187,7 @@ index 965f53b..aaba5a6 100644
          cacheParentFolder,
          cacheFolder: path.join(cacheParentFolder, settingsStore.CACHE_DIR_NAME),
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..3781281 100644
+index b628015..ce0a26a 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
 @@ -42,6 +42,10 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
@@ -210,7 +210,33 @@ index b628015..3781281 100644
  const userDataOverride = releaseSmokePaths?.userData || process.env.AUTOCHART_USER_DATA;
  if (userDataOverride) {
    const override = path.resolve(userDataOverride);
-@@ -840,6 +844,75 @@ function registerIpcHandlers() {
+@@ -535,8 +539,10 @@ const updatePreview = !app.isPackaged && process.env.AUTOCHART_UPDATE_PREVIEW ==
+     arch: process.arch,
+   })
+   : null;
++// ALT never looks for the original app's updates: installing one would not be
++// an update of this app. New ALT builds come from the fork's Releases page.
+ const automaticUpdateChecks = !releaseSmokePaths && process.env.AUTOCHART_UPDATE_CHECK !== "0" &&
+-  (app.isPackaged || Boolean(updateFeedOverride) || Boolean(updatePreview));
++  (Boolean(updateFeedOverride) || Boolean(updatePreview));
+ 
+ function sendUpdateState(state) {
+   for (const win of BrowserWindow.getAllWindows()) {
+@@ -551,7 +557,12 @@ function startAppUpdates() {
+     target: `${process.platform}-${process.arch}`,
+     installMode: appUpdatesModule.detectInstallMode({ packaged: app.isPackaged, platform: process.platform }),
+     ...(updateFeedOverride ? { feedUrl: updateFeedOverride } : {}),
+-    fetchText: (url, maxBytes) => assetInstaller.downloadText(url, { maxBytes }),
++    fetchText: (url, maxBytes) => {
++      if (!updateFeedOverride) {
++        throw new Error("New ALT builds are on github.com/attensefx/autochart/releases");
++      }
++      return assetInstaller.downloadText(url, { maxBytes });
++    },
+     downloadFile: assetInstaller.downloadFile,
+     readSettings: readAppSettings,
+     onChange: sendUpdateState,
+@@ -840,6 +851,75 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -286,7 +312,7 @@ index b628015..3781281 100644
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1333,6 +1406,37 @@ function registerIpcHandlers() {
+@@ -1333,6 +1413,37 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
@@ -324,7 +350,7 @@ index b628015..3781281 100644
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1379,6 +1483,7 @@ function registerIpcHandlers() {
+@@ -1379,6 +1490,7 @@ function registerIpcHandlers() {
      } catch (err) {
        throw await annotateWriteFailure(err, exportGrant.folder);
      }
@@ -332,7 +358,7 @@ index b628015..3781281 100644
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1703,7 +1808,7 @@ function createWindow() {
+@@ -1703,7 +1815,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -1868,7 +1894,7 @@ index 0000000..7725f47
 +  return { ...vocals, slots };
 +}
 diff --git a/src/App.jsx b/src/App.jsx
-index c7b4ae7..1035d04 100644
+index c7b4ae7..5328648 100644
 --- a/src/App.jsx
 +++ b/src/App.jsx
 @@ -11,7 +11,10 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
@@ -1891,7 +1917,23 @@ index c7b4ae7..1035d04 100644
    // Stable workspace keys keep in-flight jobs attached to their project even
    // when a new project's saved song id arrives, or another song is opened.
    const [workspace, setWorkspace] = useState({
-@@ -440,7 +443,7 @@ export default function App() {
+@@ -78,13 +81,10 @@ export default function App() {
+   useEffect(() => {
+     if (!updateState || page === "setup" || sheet) return;
+     if (updateState.whatsNewSince) {
++      // The release notes are the original app's, not ALT's.
+       if (autoOpened.current) return;
+       autoOpened.current = true;
+-      if (whatsNewBetween(updateState.whatsNewSince, updateState.currentVersion).length) {
+-        setSheet({ kind: "whatsNew", since: updateState.whatsNewSince });
+-      } else {
+-        markWhatsNewSeen().catch(() => {});
+-      }
++      markWhatsNewSeen().catch(() => {});
+       return;
+     }
+     if (updateState.announce) {
+@@ -440,7 +440,7 @@ export default function App() {
    };
  
    const handleSetupDone = () => {
@@ -1900,7 +1942,7 @@ index c7b4ae7..1035d04 100644
    };
  
    return (
-@@ -506,6 +509,12 @@ export default function App() {
+@@ -506,6 +506,12 @@ export default function App() {
                onVideoRequestHandled={() => setVideoRequest(null)}
              />
            ))}
@@ -3739,7 +3781,7 @@ index 0000000..8788bec
 +}
 diff --git a/src/pages/studio/Home.jsx b/src/pages/studio/Home.jsx
 new file mode 100644
-index 0000000..a46243c
+index 0000000..fb2cb2f
 --- /dev/null
 +++ b/src/pages/studio/Home.jsx
 @@ -0,0 +1,46 @@
@@ -3748,7 +3790,7 @@ index 0000000..a46243c
 +import "./studio.css";
 +
 +const TASKS = [
-+  ["batch", "Fill in a whole folder", "You have a folder of Clone Hero songs with only some difficulties. Make the rest for all of them.", "Batch charting"],
++  ["batch", "Fill in a whole folder", "You have a folder of Clone Hero songs with only some difficulties. Make the rest for all of them; Hard, Medium and Easy follow each Expert chart.", "Batch charting"],
 +  ["quick", "Chart from MP3s", "You have music files and no charts. Get charts with the title, artist and cover filled in.", "Quick chart"],
 +  ["library", "Work on one song", "Open or add a song, generate takes, edit notes and play it on the highway.", "Library"],
 +  ["studio", "Change how a chart plays", "HOPOs, strums, taps, chords, sustains and Star Power, compared side by side.", "Chart Studio"],
@@ -3756,7 +3798,7 @@ index 0000000..a46243c
 +
 +const STEPS = [
 +  ["Add a song", "An audio file or a Clone Hero song folder."],
-+  ["Make the chart", "Generate a take for each difficulty you want."],
++  ["Make the chart", "Generate Expert. Hard, Medium and Easy can be made from it in Chart Studio."],
 +  ["Pick the takes to use", "The E M H X buttons choose what gets exported."],
 +  ["Polish it", "Chart Studio for style; the Edit tab for single notes."],
 +  ["Play or export", "Play it on the highway, then save it to your game folder."],
@@ -4997,10 +5039,10 @@ index 0000000..1bc34e6
 +.studio-lower h2 { margin-bottom: 2px; }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
-index 0000000..1a55aac
+index 0000000..35cb1cb
 --- /dev/null
 +++ b/src/pages/studio/words.js
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,19 @@
 +// The words charters use, in plain language. Shown beside the choices and on
 +// the Start here page.
 +export const WORDS = [
@@ -5015,6 +5057,7 @@ index 0000000..1a55aac
 +  ["Sustain gap", "The small space between a tail ending and the next note, so your hand has time to move."],
 +  ["Extended sustain", "A tail that keeps ringing while you play other notes."],
 +  ["Snapping", "Lining notes up to the beat grid: 1/8, 1/12 (triplets), 1/16 and so on."],
++  ["Reduction", "Making Hard, Medium or Easy from Expert: the same rhythm with fewer notes, frets and chords. Also called downcharting."],
 +  ["NPS", "Notes per second. The usual measure of how hard a part is."],
 +  ["Star Power", "Marked phrases that fill the meter when you hit every note in them."],
 +  ["Solo", "A marked section that scores a bonus for accuracy."],
