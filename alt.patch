@@ -1,11 +1,12 @@
 diff --git a/config/public-source-files.json b/config/public-source-files.json
-index 79166ce..704d2c1 100644
+index 79166ce..9752ab5 100644
 --- a/config/public-source-files.json
 +++ b/config/public-source-files.json
-@@ -2,6 +2,27 @@
+@@ -2,6 +2,28 @@
    "schemaVersion": 1,
    "description": "Explicit public Autochart source inventory. Review additions before preparing a new snapshot. Only the listed files are included.",
    "files": [
++    "src/pages/studio/NextStep.jsx",
 +    "src/services/batchScan.js",
 +    "src/services/mp3Import.js",
 +    "src/services/sngStrip.js",
@@ -2006,12 +2007,13 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..d4f17da
+index 0000000..daf8ab0
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1160 @@
+@@ -0,0 +1,1163 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
++import NextStep from "./studio/NextStep.jsx";
 +import { houseStyleKey } from "./studio/houseStyle.js";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
@@ -2874,6 +2876,8 @@ index 0000000..d4f17da
 +        )}
 +      </aside>
 +      <div className="batch-main">
++        <NextStep quick={quick} source={source} finished={finishedFolder} songs={shown.length} incomplete={shown.length - complete}
++          pending={sendingNow ? 0 : pending} running={queue.running} preparing={preparing} saving={Boolean(queue.saving) || Boolean(sendingNow)} />
 +        <div className="batch-actions">
 +          <button type="button" className="btn-primary" disabled={busy || queue.running || !shown.some(wanted)} onClick={() => fill(quick)}>
 +            <I.boltFill aria-hidden="true" />
@@ -3404,6 +3408,50 @@ index 0000000..a46243c
 +          <dl>{WORDS.map(([word, meaning]) => <div key={word}><dt>{word}</dt><dd>{meaning}</dd></div>)}</dl>
 +        </details>
 +      </main>
++    </div>
++  );
++}
+diff --git a/src/pages/studio/NextStep.jsx b/src/pages/studio/NextStep.jsx
+new file mode 100644
+index 0000000..862bc46
+--- /dev/null
++++ b/src/pages/studio/NextStep.jsx
+@@ -0,0 +1,38 @@
++import "./studio.css";
++
++// The one thing to do now on Batch charting and Quick chart, with where that
++// sits in the four steps.
++export function nextStep({ quick, source, finished, songs, incomplete, pending, running, preparing, saving }) {
++  const what = quick ? "MP3 folder" : "songs folder";
++  if (!source) return { at: 0, text: `Choose your ${what} on the left.` };
++  if (!finished) return { at: 1, text: "Choose a finished folder on the left. Completed songs are saved there." };
++  if (preparing) return { at: 2, text: quick ? "Reading your files and looking up song details." : "Getting the songs ready." };
++  if (running) return { at: 2, text: "Charting. You can leave it running; Pause and Stop are next to the chart button." };
++  if (saving) return { at: 3, text: "Saving finished songs." };
++  if (pending) {
++    const left = incomplete ? ` ${incomplete} ${incomplete === 1 ? "other still needs" : "others still need"} charts.` : "";
++    return { at: 3, text: `${pending} ${pending === 1 ? "song is" : "songs are"} ready. Press the Export button below.${left}` };
++  }
++  if (!songs) return { at: 0, text: quick ? "No MP3s in that folder yet. Add some, then press Scan folder." : "No songs in that folder yet. Add some, then press Scan folder." };
++  if (incomplete) {
++    return { at: 2, text: `${incomplete} ${incomplete === 1 ? "song needs" : "songs need"} charts. Pick instruments and difficulties, then press ${quick ? "Chart MP3 files" : "Fill in missing difficulty charts"}.` };
++  }
++  return { at: 4, text: "All done. Add more songs and press Scan folder whenever you like." };
++}
++
++export default function NextStep(props) {
++  const { at, text } = nextStep(props);
++  const steps = [props.quick ? "MP3 folder" : "Songs folder", "Finished folder", "Chart", "Export"];
++  return (
++    <div className="next-step">
++      <ol>
++        {steps.map((label, i) => (
++          <li key={label} className={i < at ? "done" : i === at ? "now" : ""} aria-current={i === at ? "step" : undefined}>
++            <b>{i < at ? "✓" : i + 1}</b>{label}
++          </li>
++        ))}
++      </ol>
++      <p>{text}</p>
 +    </div>
 +  );
 +}
@@ -4259,10 +4307,10 @@ index 0000000..27ce07f
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..7e37cf7
+index 0000000..5089b40
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,77 @@
 +.studio { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 0; height: 100%; color: var(--text); }
 +.studio h2 { font-size: var(--fs-lg); margin: 0 0 var(--sp-3); }
 +.studio-dim { color: var(--text-dim); font-size: var(--fs-sm); margin: var(--sp-2) 0 0; }
@@ -4331,6 +4379,15 @@ index 0000000..7e37cf7
 +.house-style fieldset .studio-control { grid-template-columns: 200px 1fr; }
 +.house-style .studio-dim { margin: var(--sp-1) 0 0; }
 +.house-style summary { font-size: var(--fs-sm); }
++
++.next-step { margin-bottom: 12px; }
++.next-step ol { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; margin: 0 0 6px; padding: 0; opacity: .95; }
++.next-step li { display: flex; align-items: center; gap: 7px; font-size: 13px; opacity: .55; }
++.next-step li b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid currentColor; font-size: 11px; }
++.next-step li.done { opacity: .85; }
++.next-step li.now { opacity: 1; font-weight: 600; }
++.next-step li.now b { background: var(--accent, #ffc7ee); border-color: var(--accent, #ffc7ee); color: #241a2b; }
++.next-step p { margin: 0; font-size: 13px; }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
 index 0000000..1a55aac
