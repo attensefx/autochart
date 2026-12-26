@@ -124,7 +124,7 @@ index 0000000..ada43fc
 +module.exports.overlapping = overlapping;
 +module.exports.removeVideos = removeVideos;
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..13f2bcc 100644
+index b628015..f6a93b6 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
 @@ -42,6 +42,10 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
@@ -138,7 +138,7 @@ index b628015..13f2bcc 100644
  const { createLyricsLookup } = require("./lyricsLookup.cjs");
  const { registerVideoExportIpc } = require("./videoExport.cjs");
  const fileCapabilities = new FileCapabilityRegistry();
-@@ -840,6 +844,75 @@ function registerIpcHandlers() {
+@@ -840,6 +844,76 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -208,13 +208,14 @@ index b628015..13f2bcc 100644
 +    await fs.rename(partial, path.join(finished, file));
 +  });
 +  const mediaLookup = createMediaLookup();
-+  ipcMain.handle("batch:searchSong", (_event, term) => mediaLookup.search(term));
++  ipcMain.handle("batch:searchSong", (_event, term, source) => mediaLookup.search(term, source));
++  ipcMain.handle("batch:songAlbum", (_event, id) => mediaLookup.album(id));
 +  ipcMain.handle("batch:coverArt", (_event, url) => mediaLookup.art(url));
 +
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1333,6 +1406,37 @@ function registerIpcHandlers() {
+@@ -1333,6 +1407,37 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
@@ -252,7 +253,7 @@ index b628015..13f2bcc 100644
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1379,6 +1483,7 @@ function registerIpcHandlers() {
+@@ -1379,6 +1484,7 @@ function registerIpcHandlers() {
      } catch (err) {
        throw await annotateWriteFailure(err, exportGrant.folder);
      }
@@ -260,7 +261,7 @@ index b628015..13f2bcc 100644
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1703,7 +1808,7 @@ function createWindow() {
+@@ -1703,7 +1809,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -295,24 +296,51 @@ index a64bf44..3d7149a 100644
  
 diff --git a/electron/mediaLookup.cjs b/electron/mediaLookup.cjs
 new file mode 100644
-index 0000000..1be803d
+index 0000000..065429e
 --- /dev/null
 +++ b/electron/mediaLookup.cjs
-@@ -0,0 +1,43 @@
-+// Song details and cover art from Apple's public iTunes Search API, for MP3s
-+// with missing tags. No key needed; requests are spaced out, as Apple asks.
+@@ -0,0 +1,70 @@
++// Song details and cover art for MP3s with missing tags: Apple's public iTunes
++// Search API first, Deezer's when that has nothing. Neither needs a key; iTunes
++// requests are spaced out, as Apple asks.
 +const GAP_MS = 3000;
 +const MAX_ART = 4 * 1024 * 1024;
 +
 +function createMediaLookup({ fetchImpl = globalThis.fetch, gapMs = GAP_MS } = {}) {
 +  let lastAt = 0;
-+  async function get(url) {
++  async function get(url, store = "iTunes") {
 +    const response = await fetchImpl(url, { signal: AbortSignal.timeout(12_000) });
-+    if (!response.ok) throw new Error(`iTunes answered ${response.status}.`);
++    if (!response.ok) throw new Error(`${store} answered ${response.status}.`);
 +    return response;
 +  }
 +
-+  async function search(term) {
++  async function deezer(path) {
++    const body = await (await get(`https://api.deezer.com/${path}`, "Deezer")).json();
++    if (body.error) throw new Error(`Deezer: ${body.error.message || "the search failed"}.`);
++    return body;
++  }
++
++  // Deezer keeps the year and genre on the album, not on the search result.
++  async function album(id) {
++    if (!/^\d+$/.test(String(id))) throw new Error("Not a Deezer album.");
++    const info = await deezer(`album/${id}`);
++    return { year: String(info.release_date || "").slice(0, 4), genre: String(info.genres?.data?.[0]?.name || "") };
++  }
++
++  async function search(term, source) {
++    if (source === "deezer") {
++      const { data = [] } = await deezer(`search?${new URLSearchParams({ q: String(term).slice(0, 200), limit: "15" })}`);
++      return data.map((song) => ({
++        title: String(song.title || ""),
++        artist: String(song.artist?.name || ""),
++        album: String(song.album?.title || ""),
++        albumId: String(song.album?.id || ""),
++        year: "",
++        genre: "",
++        durationSec: Number(song.duration || 0),
++        artUrl: String(song.album?.cover_xl || song.album?.cover_big || ""),
++      }));
++    }
 +    const wait = lastAt + gapMs - Date.now();
 +    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
 +    lastAt = Date.now();
@@ -329,24 +357,24 @@ index 0000000..1be803d
 +    }));
 +  }
 +
-+  // Only Apple's image hosts.
++  // Only the two stores' image hosts.
 +  async function art(url) {
 +    const { protocol, hostname } = new URL(url);
-+    if (protocol !== "https:" || !hostname.endsWith(".mzstatic.com")) throw new Error("Not an iTunes cover.");
++    if (protocol !== "https:" || ![".mzstatic.com", ".dzcdn.net"].some((host) => hostname.endsWith(host))) throw new Error("Not a store cover.");
 +    const bytes = new Uint8Array(await (await get(url)).arrayBuffer());
 +    if (bytes.length > MAX_ART) throw new Error("That cover is too big.");
 +    return bytes;
 +  }
 +
-+  return { search, art };
++  return { search, art, album };
 +}
 +
 +module.exports = { createMediaLookup };
 diff --git a/electron/preload.cjs b/electron/preload.cjs
-index a116268..962921d 100644
+index a116268..d7a8bc5 100644
 --- a/electron/preload.cjs
 +++ b/electron/preload.cjs
-@@ -188,6 +188,32 @@ contextBridge.exposeInMainWorld("autochart", {
+@@ -188,6 +188,33 @@ contextBridge.exposeInMainWorld("autochart", {
        return () => ipcRenderer.removeListener("modelSetup:installEvent", listener);
      },
    },
@@ -373,7 +401,8 @@ index a116268..962921d 100644
 +    copyFinished: (relative, options) => invoke("batch:copyFinished", relative, options),
 +    writeFinished: (name, bytes) => invoke("batch:writeFinished", name, bytes),
 +    grantFinished: (options) => invoke("batch:grantFinished", options),
-+    searchSong: (term) => invoke("batch:searchSong", term),
++    searchSong: (term, source) => invoke("batch:searchSong", term, source),
++    songAlbum: (id) => invoke("batch:songAlbum", id),
 +    coverArt: (url) => invoke("batch:coverArt", url),
 +  },
    lyrics: {
@@ -675,7 +704,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..df56892 100644
+index d91adb4..8a7aacb 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -683,7 +712,7 @@ index d91adb4..df56892 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.0.14",
++  "version": "0.0.15",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -691,12 +720,12 @@ index d91adb4..df56892 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.0.14",
++      "version": "0.0.15",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..d6a178c 100644
+index 81301b9..af21e84 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -705,7 +734,7 @@ index 81301b9..d6a178c 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.0.14",
++  "version": "0.0.15",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -1012,10 +1041,10 @@ index 35e0831..402888e 100644
        window.removeEventListener("gamepaddisconnected", scan);
      };
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..543addb 100644
+index 449b858..bcf8eb1 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
-@@ -686,6 +686,125 @@ export default {
+@@ -686,6 +686,124 @@ export default {
  
    // Library and queue
    "Add all": "Agregar todas",
@@ -1080,7 +1109,6 @@ index 449b858..543addb 100644
 +  "Difficulties": "Dificultades",
 +  "Not chosen yet": "Sin elegir",
 +  "Looks for new or changed files in this folder. This also happens when you open this page.": "Busca archivos nuevos o modificados en esta carpeta. También ocurre al abrir esta página.",
-+  "Problems ({count})": "Problemas ({count})",
 +  "Quick chart": "Creación rápida",
 +  "Where are your MP3 files?": "¿Dónde están tus archivos MP3?",
 +  "Where are your .sng files?": "¿Dónde están tus archivos .sng?",
@@ -1141,7 +1169,7 @@ index 449b858..543addb 100644
    "Add {title} to favorites": "Agregar {title} a favoritos",
    "Add to favorites": "Agregar a favoritos",
    "Add to the queue": "Agregar a la fila",
-@@ -1033,7 +1152,6 @@ export default {
+@@ -1033,7 +1151,6 @@ export default {
    "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "Se descargó {file}. Descomprímelo en tu carpeta de canciones de Clone Hero o YARG.",
    "Downloading {model}.": "Descargando {model}.",
    "Downloads the first time you use it.": "Se descarga la primera vez que lo uses.",
@@ -1149,11 +1177,25 @@ index 449b858..543addb 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "El chart final necesita un solo mapa de tiempos. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "El chart final necesita un solo audio de origen. Antes de exportar, asigna tomas generadas con el mismo silencio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "El chart final necesita un solo audio de origen. {first} usa {firstAudio}; {other} usa {otherAudio}.",
+@@ -1921,4 +2038,13 @@ export default {
+   "Rock Band 3 · PS3 songs": "Canciones de Rock Band 3 · PS3",
+   "Choose Rock Band 3 songs folder": "Elige la carpeta de canciones de Rock Band 3",
+   "Couldn't open the video export. Reload Autochart and try again.": "No se pudo abrir la exportación de vídeo. Recarga Autochart e inténtalo de nuevo.",
++  "Checking the finished folder…": "Revisando la carpeta de terminadas…",
++  "Not complete": "Sin completar",
++  "Missing song details": "Faltan datos de la canción",
++  "Lyrics not found": "Letra no encontrada",
++  "Problems": "Problemas",
++  "See what's not complete ({count})": "Ver lo que falta ({count})",
++  "Nothing left here.": "Aquí no queda nada.",
++  "Missing: {parts}": "Falta: {parts}",
++  "Check the lyrics": "Revisar la letra",
+ };
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..1707cb1 100644
+index 612180e..91c4315 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
-@@ -686,6 +686,125 @@ export default {
+@@ -686,6 +686,124 @@ export default {
  
    // Library and queue
    "Add all": "Adicionar todas",
@@ -1218,7 +1260,6 @@ index 612180e..1707cb1 100644
 +  "Difficulties": "Dificuldades",
 +  "Not chosen yet": "Ainda não escolhida",
 +  "Looks for new or changed files in this folder. This also happens when you open this page.": "Procura arquivos novos ou alterados nesta pasta. Isso também acontece ao abrir esta página.",
-+  "Problems ({count})": "Problemas ({count})",
 +  "Quick chart": "Chart rápido",
 +  "Where are your MP3 files?": "Onde estão seus arquivos MP3?",
 +  "Where are your .sng files?": "Onde estão seus arquivos .sng?",
@@ -1279,7 +1320,7 @@ index 612180e..1707cb1 100644
    "Add {title} to favorites": "Adicionar {title} aos favoritos",
    "Add to favorites": "Adicionar aos favoritos",
    "Add to the queue": "Colocar na fila",
-@@ -1033,7 +1152,6 @@ export default {
+@@ -1033,7 +1151,6 @@ export default {
    "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "{file} baixado. Descompacte na sua pasta de músicas do Clone Hero ou YARG.",
    "Downloading {model}.": "Baixando o {model}.",
    "Downloads the first time you use it.": "É baixado na primeira vez que você usar.",
@@ -1287,6 +1328,20 @@ index 612180e..1707cb1 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "O chart final precisa de um único mapa de batidas. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "O chart final precisa de um único áudio de origem. Antes de exportar, atribua takes gerados com o mesmo silêncio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "O chart final precisa de um único áudio de origem. {first} usa {firstAudio}; {other} usa {otherAudio}.",
+@@ -1921,4 +2038,13 @@ export default {
+   "Rock Band 3 · PS3 songs": "Músicas do Rock Band 3 · PS3",
+   "Choose Rock Band 3 songs folder": "Escolha a pasta de músicas do Rock Band 3",
+   "Couldn't open the video export. Reload Autochart and try again.": "Não foi possível abrir a exportação de vídeo. Recarregue o Autochart e tente novamente.",
++  "Checking the finished folder…": "Verificando a pasta de concluídas…",
++  "Not complete": "Incompletas",
++  "Missing song details": "Faltam detalhes da música",
++  "Lyrics not found": "Letra não encontrada",
++  "Problems": "Problemas",
++  "See what's not complete ({count})": "Ver o que falta ({count})",
++  "Nothing left here.": "Não resta nada aqui.",
++  "Missing: {parts}": "Falta: {parts}",
++  "Check the lyrics": "Verificar a letra",
+ };
 diff --git a/src/lib/play/input/gamepad.js b/src/lib/play/input/gamepad.js
 index fe219c0..248f2c4 100644
 --- a/src/lib/play/input/gamepad.js
@@ -1382,10 +1437,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..79f4fd8
+index 0000000..e760df9
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1155 @@
+@@ -0,0 +1,1257 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
@@ -1394,6 +1449,7 @@ index 0000000..79f4fd8
 +import SongCover from "../components/SongCover.jsx";
 +import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
 +import { completeDetails, importMp3 } from "../services/mp3Import.js";
++import { covers, readFinished, songName } from "../services/batchExported.js";
 +import BatchDetails from "./BatchDetails.jsx";
 +import { getAutochartBridge } from "../services/runtimeBridge.js";
 +import { sngWithoutVideo } from "../services/sngStrip.js";
@@ -1451,9 +1507,9 @@ index 0000000..79f4fd8
 +function loadSaved() {
 +  try {
 +    const saved = JSON.parse(localStorage.getItem(STORE) || "{}");
-+    return { imported: saved.imported || [], review: saved.review || [], problems: saved.problems || {}, sent: saved.sent || [], ignored: saved.ignored || [] };
++    return { imported: saved.imported || [], review: saved.review || [], problems: saved.problems || {}, sent: saved.sent || [], ignored: saved.ignored || [], dirty: saved.dirty || [] };
 +  } catch {
-+    return { imported: [], review: [], problems: {}, sent: [], ignored: [] };
++    return { imported: [], review: [], problems: {}, sent: [], ignored: [], dirty: [] };
 +  }
 +}
 +
@@ -1480,6 +1536,31 @@ index 0000000..79f4fd8
 +  }
 +}
 +
++// Lyrics and detail notes have their own slots, so one never hides the other.
++const lyricsKey = (key) => `lyrics:${key}`;
++const detailsKey = (key) => `details:${key}`;
++const lyricsNotes = () => [t("Vocals waiting: the lyrics need checking"), t("Vocals skipped: you didn't apply the lyrics"),
++  t("No vocals: no lyrics found for this title and artist")];
++
++// Earlier versions kept every note in one slot.
++function sortedNotes(saved) {
++  const head = (text) => t(text, { fields: "\u0000", reason: "\u0000" }).split("\u0000")[0];
++  const searchFailed = head("No vocals: the lyrics search failed ({reason})");
++  const detailHeads = [head("Not found online. Missing: {fields}"), head("Online lookup failed ({reason}). Missing: {fields}"), "No certain online match"];
++  const out = {};
++  for (const [key, reason] of Object.entries(saved)) {
++    if (/^(lyrics|details):/.test(key)) out[key] = reason;
++    else if (lyricsNotes().includes(reason) || reason.startsWith(searchFailed)) out[lyricsKey(key)] = reason;
++    else if (detailHeads.some((start) => reason.startsWith(start))) out[detailsKey(key)] = reason;
++    else out[key] = reason;
++  }
++  return out;
++}
++
++const isComplete = (row, ignored) => Boolean(row.filled)
++  && ["guitar", "bass", "drums"].every((part) => DIFFICULTIES.every((d) => row.filled[part][d]))
++  && (row.filled.vocals.expert || ignored.has(row.key));
++
 +// Two tabs, one component, so they share the queue bookkeeping: `view` is
 +// "batch" (the songs folder) or "quick" (the MP3 folder).
 +export default function BatchChart({ active, view }) {
@@ -1495,13 +1576,14 @@ index 0000000..79f4fd8
 +  // Lyrics typed or pasted by hand; null while a found set is shown.
 +  const [pasted, setPasted] = useState(null);
 +  // Why a song was left out or has no vocals yet, by row key.
-+  const [problems, setProblems] = useState(() => loadSaved().problems);
++  const [problems, setProblems] = useState(() => sortedNotes(loadSaved().problems));
 +  const problemsRef = useRef(problems);
 +  // Songs with no lyrics to find (instrumentals), so vocals are left off.
 +  const [ignored, setIgnored] = useState(() => new Set(loadSaved().ignored));
 +  const ignoredRef = useRef(ignored);
 +  ignoredRef.current = ignored;
-+  const [details, setDetails] = useState(false);
++  // Which list of songs is open: "incomplete", "details", "lyrics" or "problems".
++  const [details, setDetails] = useState("");
 +  // While the duplicates list is open: the keys ticked for removal.
 +  const [removing, setRemoving] = useState(null);
 +  const duplicatesDialog = useRef(null);
@@ -1540,6 +1622,10 @@ index 0000000..79f4fd8
 +  const doneCounts = useRef(new Map());
 +  // What has gone to the finished folder: song id or source key -> what it held.
 +  const sent = useRef(new Map(loadSaved().sent));
++  // Projects edited since they were exported.
++  const dirty = useRef(new Set(loadSaved().dirty));
++  // What the finished folder holds, by song name.
++  const finishedSongs = useRef(new Map());
 +  const [finishedFolder, setFinishedFolder] = useState("");
 +  const [sourceFolders, setSourceFolders] = useState({ songs: "", mp3: "" });
 +  const [picked, setPicked] = useState(loadChoice);
@@ -1598,7 +1684,7 @@ index 0000000..79f4fd8
 +
 +  const persist = (nextReview = reviewRef.current) => {
 +    try {
-+      localStorage.setItem(STORE, JSON.stringify({ imported: [...imported.current], review: nextReview, problems: problemsRef.current, sent: [...sent.current], ignored: [...ignoredRef.current] }));
++      localStorage.setItem(STORE, JSON.stringify({ imported: [...imported.current], review: nextReview, problems: problemsRef.current, sent: [...sent.current], ignored: [...ignoredRef.current], dirty: [...dirty.current] }));
 +    } catch {
 +      // Without storage the list just doesn't survive a restart.
 +    }
@@ -1683,11 +1769,21 @@ index 0000000..79f4fd8
 +        }
 +        setStatus(t("Reading {number} of {total}…", { number: index + 1, total: entries.length }));
 +        const row = { ...(await (entry.mp3 ? readMp3 : readSong)(entry)), isNew: before.size > 0 && !old };
++        // What the file itself has; `filled` later follows the project.
++        if (!entry.mp3) row.disk = row.filled;
 +        next.push(row);
 +        fresh.push(row);
 +      }
 +      setRows(next);
 +      if (fresh.length) await reconnect(fresh);
++      const output = (await bridge.folder?.("finished")) || "";
++      if (output && output !== ((await bridge.folder?.("songs")) || "")) {
++        if (fresh.length) setStatus(t("Checking the finished folder…"));
++        finishedSongs.current = await readFinished(bridge).catch(() => new Map());
++        if (fresh.length) setStatus("");
++      } else {
++        finishedSongs.current = new Map();
++      }
 +      const added = next.filter((row) => row.isNew).length;
 +      if (added) setStatus(tn(added, "{count} new song found", "{count} new songs found"));
 +      else if (!entries.length) setStatus(t("No songs found in this folder."));
@@ -1782,9 +1878,10 @@ index 0000000..79f4fd8
 +    return () => window.removeEventListener("focus", look);
 +  }, [active, view]);
 +
++  const replacing = Boolean(finishedFolder) && finishedFolder === sourceFolders.songs;
 +  // Nothing left to do: fully charted, or only missing vocals that were
 +  // skipped or have no lyrics.
-+  const settled = (row) => Boolean(row.filled) && (!needs(row) || (Boolean(problemsRef.current[row.key] || ignoredRef.current.has(row.key))
++  const settled = (row) => Boolean(row.filled) && (!needs(row) || (Boolean(problemsRef.current[row.key] || problemsRef.current[lyricsKey(row.key)] || ignoredRef.current.has(row.key))
 +    && !reviewRef.current.some((entry) => entry.key === row.key)
 +    && ["guitar", "bass", "drums"].every((part) => DIFFICULTIES.every((d) => row.filled[part][d]))));
 +
@@ -1793,7 +1890,7 @@ index 0000000..79f4fd8
 +  const waitingToSend = () => {
 +    const duplicated = new Set(duplicateGroups(rowsRef.current).flatMap((group) => group.slice(1)).map((row) => row.key));
 +    const copies = rowsRef.current.filter((row) => !replacing && !row.mp3 && row.path && settled(row) && !duplicated.has(row.key)
-+      && !imported.current.has(row.key) && sent.current.get(row.key) !== row.signature
++      && !imported.current.has(row.key) && !alreadyThere(row)
 +      // Songs with a video wait until it's been decided.
 +      && !(row.videoBytes && !video));
 +    const waiting = new Set(reviewRef.current.map((entry) => entry.songId));
@@ -1804,17 +1901,33 @@ index 0000000..79f4fd8
 +      .filter((row) => imported.current.has(row.key) && (settled(row) || done.has(imported.current.get(row.key))))
 +      .filter((row) => video || !row.videoBytes)
 +      .map((row) => [imported.current.get(row.key), filledCount(row)]));
-+    const todo = [...ready.keys()].filter((id) => sent.current.get(id) !== ready.get(id));
++    const todo = [...ready.keys()].filter((id) => !alreadyThere(rowsRef.current.find((row) => imported.current.get(row.key) === id)));
 +    return { copies, ready, todo };
 +  };
++  // Whether the output folder holds everything this song has, going by what was
++  // exported from here and by the files themselves.
++  const alreadyThere = (row) => {
++    const id = imported.current.get(row.key);
++    if (id && dirty.current.has(id)) return false;
++    if (id ? sent.current.get(id) === filledCount(row) : sent.current.get(row.key) === row.signature) return true;
++    if (!filledCount(row)) return false;
++    const name = songName(row.title, row.artist);
++    const inPlace = replacing
++      ? rowsRef.current.find((other) => !other.mp3 && songName(other.title, other.artist) === name && covers(other.disk, row.filled))
++      : finishedSongs.current.get(name);
++    if (!inPlace || (video === "drop" && inPlace.videoBytes)) return false;
++    return replacing || covers(inPlace.filled, row.filled);
++  };
++  // An original that's only partly charted isn't "exported" just for being there.
 +  const isExported = (row) => {
 +    const id = imported.current.get(row.key);
-+    return id ? sent.current.get(id) === filledCount(row) : sent.current.get(row.key) === row.signature;
++    return alreadyThere(row) && (settled(row) || sent.current.has(id || row.key));
 +  };
 +  // Remembered one by one, so closing the app midway doesn't forget them.
 +  const [, setSentCount] = useState(0);
 +  const markSent = (key, value) => {
 +    sent.current.set(key, value);
++    dirty.current.delete(key);
 +    setSentCount((count) => count + 1);
 +    persist();
 +  };
@@ -1885,11 +1998,20 @@ index 0000000..79f4fd8
 +  const pasteFor = (row) => {
 +    const songId = imported.current.get(row.key);
 +    detailsDialog.current?.close();
-+    setDetails(false);
++    setDetails("");
 +    updateReview([
 +      { key: row.key, songId, title: row.title, artist: row.artist, durationSec: 0, options: [] },
 +      ...reviewRef.current.filter((entry) => entry.songId !== songId),
 +    ]);
++    setChoice(0);
++    setPasted(null);
++    setChecking(true);
++  };
++  // Opens the found lyrics for one song.
++  const checkFor = (row) => {
++    detailsDialog.current?.close();
++    setDetails("");
++    updateReview([...reviewRef.current].sort((a, b) => (b.key === row.key) - (a.key === row.key)));
 +    setChoice(0);
 +    setPasted(null);
 +    setChecking(true);
@@ -1907,17 +2029,17 @@ index 0000000..79f4fd8
 +  };
 +  // Songs already made into projects are searched again for what they lack.
 +  const lookUpAgain = async () => {
-+    const vocals = [t("Vocals waiting: the lyrics need checking"), t("Vocals skipped: you didn't apply the lyrics"),
-+      t("No vocals: no lyrics found for this title and artist")];
 +    for (const row of rowsRef.current) {
 +      const songId = imported.current.get(row.key);
 +      if (!row.mp3 || !songId) continue;
 +      setStatus(t("Searching for details of {title}…", { title: row.title }));
 +      const result = await completeDetails(row, songId, getAutochartBridge().batch);
-+      if (result?.missing.length) note(row.key, missingNote(result));
-+      else if (!vocals.includes(problemsRef.current[row.key])) note(row.key, "");
++      note(detailsKey(row.key), result?.missing.length ? missingNote(result) : "");
 +      if (result) {
-+        sent.current.delete(songId);
++        if (result.changed) {
++          sent.current.delete(songId);
++          dirty.current.add(songId);
++        }
 +        await refresh(row.key, songId);
 +      }
 +    }
@@ -1928,7 +2050,7 @@ index 0000000..79f4fd8
 +    const back = [...ignoredRef.current];
 +    if (back.length) {
 +      const next = { ...problemsRef.current };
-+      for (const key of back) next[key] ||= t("No vocals: no lyrics found for this title and artist");
++      for (const key of back) next[lyricsKey(key)] ||= t("No vocals: no lyrics found for this title and artist");
 +      problemsRef.current = next;
 +      setProblems(next);
 +      changeIgnored(new Set());
@@ -1947,9 +2069,8 @@ index 0000000..79f4fd8
 +  const ignore = (row) => {
 +    changeIgnored(new Set([...ignoredRef.current, row.key]));
 +    updateReview(reviewRef.current.filter((entry) => entry.key !== row.key));
-+    note(row.key, "");
++    note(lyricsKey(row.key), "");
 +  };
-+  const replacing = Boolean(finishedFolder) && finishedFolder === sourceFolders.songs;
 +  const replaceOriginals = async () => {
 +    setReplaceStep("");
 +    const bridge = getAutochartBridge().batch;
@@ -1960,7 +2081,7 @@ index 0000000..79f4fd8
 +  // A song not charted yet is made into a project first, so it has details.
 +  const editDetails = async (row) => {
 +    detailsDialog.current?.close();
-+    setDetails(false);
++    setDetails("");
 +    setBusy(true);
 +    try {
 +      if (!imported.current.has(row.key) || !(await getSongRecord(imported.current.get(row.key)))) {
@@ -1982,10 +2103,9 @@ index 0000000..79f4fd8
 +  const detailsSaved = async (key) => {
 +    const songId = imported.current.get(key);
 +    sent.current.delete(songId);
-+    const reason = problemsRef.current[key] || "";
-+    const aboutVocals = [t("Vocals waiting: the lyrics need checking"), t("Vocals skipped: you didn't apply the lyrics"),
-+      t("No vocals: no lyrics found for this title and artist")];
-+    if (!aboutVocals.includes(reason)) note(key, "");
++    dirty.current.add(songId);
++    note(detailsKey(key), "");
++    note(key, "");
 +    await refresh(key, songId);
 +  };
 +  const closeReview = () => {
@@ -2003,7 +2123,7 @@ index 0000000..79f4fd8
 +        await queueApprovedVocals(entry.songId, own === null ? entry.options[choice].text : own.trim());
 +        void startQueue();
 +      }
-+      if (entry.key) note(entry.key, apply ? "" : t("Vocals skipped: you didn't apply the lyrics"));
++      if (entry.key) note(lyricsKey(entry.key), apply ? "" : t("Vocals skipped: you didn't apply the lyrics"));
 +      const rest = reviewRef.current.slice(1);
 +      setChoice(0);
 +      setPasted(null);
@@ -2064,7 +2184,7 @@ index 0000000..79f4fd8
 +              record = await getSongRecord(result.id);
 +              row.artist = result.artist;
 +              row.title = result.title;
-+              if (result.missing.length) note(row.key, missingNote(result));
++              note(detailsKey(row.key), result.missing.length ? missingNote(result) : "");
 +              row.matched = result.matched;
 +            } else {
 +              const folder = await row.load();
@@ -2086,7 +2206,7 @@ index 0000000..79f4fd8
 +        imported.current.set(row.key, record.id);
 +        records.push(record);
 +        if (row.mp3) await refresh(row.key, record.id);
-+        if (!(row.mp3 && row.matched === false)) note(row.key, "");
++        note(row.key, "");
 +        const vocals = record.parts?.vocals;
 +        if (ignoredRef.current.has(row.key)) skipVocals.add(record.id);
 +        if (!wantsVocals || ignoredRef.current.has(row.key) || row.filled.vocals.expert || vocals?.lyricsPick) continue;
@@ -2103,11 +2223,11 @@ index 0000000..79f4fd8
 +          skipVocals.add(record.id);
 +          if (!best) {
 +            noLyrics += 1;
-+            note(row.key, t("No vocals: no lyrics found for this title and artist"));
++            note(lyricsKey(row.key), t("No vocals: no lyrics found for this title and artist"));
 +            continue;
 +          }
 +          const options = [best, ...results.filter((result) => result.id !== best.id && result.text && !result.instrumental)].slice(0, 5);
-+          note(row.key, t("Vocals waiting: the lyrics need checking"));
++          note(lyricsKey(row.key), t("Vocals waiting: the lyrics need checking"));
 +          waiting.push({
 +            key: row.key, songId: record.id, title: row.title, artist: row.artist, durationSec,
 +            options: options.map(({ id, title, artist, durationSec: length, text, plain }) => ({ id, title, artist, durationSec: length, text, plain })),
@@ -2116,7 +2236,7 @@ index 0000000..79f4fd8
 +        } catch (error) {
 +          skipVocals.add(record.id);
 +          noLyrics += 1;
-+          note(row.key, t("No vocals: the lyrics search failed ({reason})", { reason: error?.message || String(error) }));
++          note(lyricsKey(row.key), t("No vocals: the lyrics search failed ({reason})", { reason: error?.message || String(error) }));
 +        }
 +      }
 +      persist();
@@ -2139,19 +2259,30 @@ index 0000000..79f4fd8
 +  if (!active) return null;
 +
 +  const shown = rows.filter((row) => Boolean(row.mp3) === quick);
-+  const listed = shown.flatMap((row) => {
-+    const item = queue.items.find((candidate) => candidate.songId === imported.current.get(row.key));
-+    const failed = item?.runs.find((run) => run.status === "failed");
-+    const reason = row.error ? t("Couldn't be read: {reason}", { reason: row.error })
-+      : failed ? t("Charting failed: {reason}", { reason: `${failed.part} ${failed.difficulty}: ${failed.error}` })
-+        : problems[row.key];
-+    const canPaste = !row.error && !failed && imported.current.has(row.key) && row.filled && !row.filled.vocals.expert;
-+    if (!reason || (ignored.has(row.key) && !row.error && !failed)) return [];
-+    return [{ key: row.key, title: row.title, reason, row: canPaste ? row : null, song: row.mp3 ? row : null }];
-+  });
-+  const readable = shown.filter((row) => row.filled);
++  const failedRun = (row) => queue.items.find((candidate) => candidate.songId === imported.current.get(row.key))
++    ?.runs.find((run) => run.status === "failed");
++  const problemOf = (row) => {
++    if (row.error) return t("Couldn't be read: {reason}", { reason: row.error });
++    const failed = failedRun(row);
++    return failed ? t("Charting failed: {reason}", { reason: `${failed.part} ${failed.difficulty}: ${failed.error}` })
++      : problems[row.key] || "";
++  };
++  const lyricsOf = (row) => (row.filled && !row.filled.vocals.expert && !ignored.has(row.key) && problems[lyricsKey(row.key)]) || "";
++  const detailsOf = (row) => problems[detailsKey(row.key)] || "";
++  const missingOf = (row) => (row.filled ? PARTS.flatMap(([part, name]) => {
++    if (part === "vocals") return row.filled.vocals.expert || ignored.has(row.key) ? [] : [t(name)];
++    const gone = TONES.filter(([difficulty]) => !row.filled[part][difficulty]).map(([, , label]) => t(label));
++    return gone.length ? [`${t(name)} (${gone.join(", ")})`] : [];
++  }).join(", ") : "");
++  const lists = {
++    incomplete: shown.filter((row) => !isComplete(row, ignored)),
++    details: shown.filter(detailsOf),
++    lyrics: shown.filter(lyricsOf),
++    problems: shown.filter(problemOf),
++  };
++  const listTitles = { incomplete: t("Not complete"), details: t("Missing song details"), lyrics: t("Lyrics not found"), problems: t("Problems") };
 +  // Red outranks green: an exported song that still has a problem shows it.
-+  const troubled = new Set(listed.map((entry) => entry.key));
++  const troubled = new Set([...lists.details, ...lists.lyrics, ...lists.problems].map((row) => row.key));
 +  const unsent = finishedFolder ? waitingToSend() : null;
 +  const pending = unsent ? unsent.copies.length + unsent.todo.length : 0;
 +  const duplicates = duplicateGroups(shown);
@@ -2177,7 +2308,7 @@ index 0000000..79f4fd8
 +  };
 +
 +  const source = sourceFolders[quick ? "mp3" : "songs"];
-+  const complete = readable.length - shown.filter((row) => needs(row) && !ignored.has(row.key)).length;
++  const complete = shown.length - lists.incomplete.length;
 +
 +  return (
 +    <div className="batch-page">
@@ -2225,17 +2356,22 @@ index 0000000..79f4fd8
 +            <h2>{t("Details")}</h2>
 +            <p>{t("{done} of {total} songs complete", { done: complete, total: shown.length })}</p>
 +            <progress className="batch-bar" max={shown.length} value={complete} />
++            {lists.incomplete.length > 0 && (
++              <button type="button" className="btn-quiet" onClick={() => setDetails("incomplete")}>
++                {t("See what's not complete ({count})", { count: lists.incomplete.length })}
++              </button>
++            )}
 +            {shown.some((row) => !row.filled) && <p>{t("{count} unreadable", { count: shown.filter((row) => !row.filled).length })}</p>}
 +            {review.length > 0 && (
 +              <button type="button" className="btn-quiet" onClick={() => { setChoice(0); setPasted(null); setChecking(true); }}>
 +                {t("Check lyrics ({count})", { count: review.length })}
 +              </button>
 +            )}
-+            {listed.length > 0 && (
-+              <button type="button" className="btn-quiet" onClick={() => setDetails(true)}>
-+                {t("Problems ({count})", { count: listed.length })}
++            {["details", "lyrics", "problems"].map((kind) => lists[kind].length > 0 && (
++              <button key={kind} type="button" className="btn-quiet" onClick={() => setDetails(kind)}>
++                {listTitles[kind]} ({lists[kind].length})
 +              </button>
-+            )}
++            ))}
 +            {extras.length > 0 && (
 +              <button type="button" className="btn-quiet" disabled={busy || queue.running}
 +                onClick={() => setRemoving(new Set(extras.map((row) => row.key)))}>
@@ -2474,26 +2610,47 @@ index 0000000..79f4fd8
 +          ref={detailsDialog}
 +          className="lib-prompt confirm-dialog"
 +          aria-labelledby="batch-details-title"
-+          onCancel={(event) => { event.preventDefault(); detailsDialog.current?.close(); setDetails(false); }}
++          onCancel={(event) => { event.preventDefault(); detailsDialog.current?.close(); setDetails(""); }}
 +        >
 +          <div className="lib-prompt-panel">
-+            <h2 id="batch-details-title" className="lib-prompt-title">{t("Details")}</h2>
-+            <ul className="batch-details">
-+              {listed.map((entry) => (
-+                <li key={entry.key}>
-+                  <b>{entry.title}</b><br />{entry.reason}
-+                  {entry.song && (
-+                    <><br /><button type="button" className="btn-quiet" disabled={busy} onClick={() => editDetails(entry.song)}>{t("Edit details")}</button></>
-+                  )}
-+                  {entry.row && (
-+                    <><br /><button type="button" className="btn-quiet" disabled={busy} onClick={() => pasteFor(entry.row)}>{t("Paste lyrics")}</button>{" "}
-+                      <button type="button" className="btn-quiet" disabled={busy} onClick={() => ignore(entry.row)}>{t("Ignore, no lyrics")}</button></>
-+                  )}
-+                </li>
-+              ))}
++            <h2 id="batch-details-title" className="lib-prompt-title">{listTitles[details]}</h2>
++            {!lists[details].length && <p className="lib-prompt-body">{t("Nothing left here.")}</p>}
++            <ul className="batch-details batch-songs">
++              {lists[details].map((row) => {
++                const all = details === "incomplete";
++                const reasons = [
++                  all && missingOf(row) && t("Missing: {parts}", { parts: missingOf(row) }),
++                  (all || details === "problems") && problemOf(row),
++                  (all || details === "lyrics") && lyricsOf(row),
++                  (all || details === "details") && detailsOf(row),
++                ].filter(Boolean);
++                const noVocals = !row.error && row.filled && !row.filled.vocals.expert && !ignored.has(row.key)
++                  && (all || details === "lyrics");
++                const checkable = review.some((entry) => entry.key === row.key);
++                return (
++                  <li key={row.key}>
++                    <b>{row.title}</b>{row.artist && ` · ${row.artist}`}
++                    {reasons.map((reason) => <span key={reason}>{reason}</span>)}
++                    <div className="batch-song-actions">
++                      {row.mp3 && !row.error && (all || details === "details") && (
++                        <button type="button" className="btn-quiet" disabled={busy} onClick={() => editDetails(row)}>{t("Edit details")}</button>
++                      )}
++                      {noVocals && checkable && (
++                        <button type="button" className="btn-quiet" disabled={busy} onClick={() => checkFor(row)}>{t("Check the lyrics")}</button>
++                      )}
++                      {noVocals && !checkable && imported.current.has(row.key) && (
++                        <button type="button" className="btn-quiet" disabled={busy} onClick={() => pasteFor(row)}>{t("Paste lyrics")}</button>
++                      )}
++                      {noVocals && (
++                        <button type="button" className="btn-quiet" disabled={busy} onClick={() => ignore(row)}>{t("Ignore, no lyrics")}</button>
++                      )}
++                    </div>
++                  </li>
++                );
++              })}
 +            </ul>
 +            <div className="lib-prompt-actions">
-+              <button type="button" className="btn-primary" onClick={() => { detailsDialog.current?.close(); setDetails(false); }}>{t("Done")}</button>
++              <button type="button" className="btn-primary" onClick={() => { detailsDialog.current?.close(); setDetails(""); }}>{t("Done")}</button>
 +            </div>
 +          </div>
 +        </dialog>
@@ -2543,17 +2700,17 @@ index 0000000..79f4fd8
 +}
 diff --git a/src/pages/BatchDetails.jsx b/src/pages/BatchDetails.jsx
 new file mode 100644
-index 0000000..fb8d8d2
+index 0000000..efacf4d
 --- /dev/null
 +++ b/src/pages/BatchDetails.jsx
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,146 @@
 +import { useEffect, useRef, useState } from "react";
 +import { t } from "../i18n/index.js";
 +import { getAutochartBridge } from "../services/runtimeBridge.js";
 +import { getSongRecord, loadCoverBlob, updateSongRecord } from "../services/songLibrary.js";
++import { searchSongs, withAlbumInfo } from "../services/songSearch.js";
 +
 +const FIELDS = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["year", "Year"], ["genre", "Genre"]];
-+const clean = (text) => String(text || "").replace(/\([^)]*\)|\[[^\]]*\]|_/g, " ").replace(/\s+/g, " ").trim();
 +
 +/** A song's details and cover, typed in or filled from an online match. */
 +export default function BatchDetails({ songId, onClose, onSaved }) {
@@ -2580,14 +2737,8 @@ index 0000000..fb8d8d2
 +    setBusy(true);
 +    setMessage(t("Searching…"));
 +    try {
-+      const bridge = getAutochartBridge().batch;
-+      let found = [];
-+      // The title alone finds songs the store files under another artist.
-+      for (const term of new Set([clean(`${from.artist} ${from.title}`), clean(from.title)])) {
-+        if (term) found = await bridge.searchSong(term);
-+        if (found.length) break;
-+      }
-+      setMatches(found.slice(0, 6));
++      const { results: found } = await searchSongs(getAutochartBridge().batch, from.title, from.artist);
++      setMatches(found.slice(0, 8));
 +      setMessage(found.length ? t("Pick the right one to fill in its details and cover.") : t("Nothing found. Check the title and artist, or type the details in."));
 +    } catch (error) {
 +      setMessage(t("The search failed: {reason}", { reason: error?.message || String(error) }));
@@ -2611,8 +2762,9 @@ index 0000000..fb8d8d2
 +    return () => { gone = true; };
 +  }, [songId]);
 +
-+  const take = async (match) => {
++  const take = async (picked) => {
 +    setBusy(true);
++    const match = await withAlbumInfo(getAutochartBridge().batch, picked);
 +    setDetails((now) => ({
 +      title: match.title || now.title, artist: match.artist || now.artist, album: match.album || now.album,
 +      year: match.year || now.year, genre: match.genre || now.genre,
@@ -2726,9 +2878,59 @@ index 57fe7a1..cdad82b 100644
          <div className="queue-action-row">
            <button
              type="button"
+diff --git a/src/services/batchExported.js b/src/services/batchExported.js
+new file mode 100644
+index 0000000..da800a1
+--- /dev/null
++++ b/src/services/batchExported.js
+@@ -0,0 +1,44 @@
++// Whether a song is already on disk as it would be exported: in the originals
++// when they're being replaced, otherwise in the finished folder.
++import { listSongs, readSong } from "./batchScan.js";
++
++const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
++const CACHE = "autochart.batch.finished.v1";
++
++export const songName = (title, artist) => `${title}|${artist}`.toLowerCase().replace(/[^\p{L}\p{N}|]+/gu, "");
++
++/** Whether `disk` has every chart `filled` has. */
++export function covers(disk, filled) {
++  if (!disk || !filled) return false;
++  if (!["guitar", "bass", "drums"].every((part) => DIFFICULTIES.every((d) => !filled[part][d] || disk[part][d]))) return false;
++  return !filled.vocals.expert || disk.vocals.expert;
++}
++
++/** Song name -> what the finished folder holds of it. */
++export async function readFinished(bridge) {
++  const entries = await listSongs(bridge, "finished");
++  let cache = {};
++  try {
++    cache = JSON.parse(localStorage.getItem(CACHE)) || {};
++  } catch {
++    // Read again.
++  }
++  const next = {};
++  const songs = new Map();
++  for (const entry of entries || []) {
++    let found = cache[entry.signature];
++    if (!found) {
++      const song = await readSong(entry);
++      if (!song.filled) continue;
++      found = { title: song.title, artist: song.artist, filled: song.filled, videoBytes: song.videoBytes || 0 };
++    }
++    next[entry.signature] = found;
++    songs.set(songName(found.title, found.artist), found);
++  }
++  try {
++    localStorage.setItem(CACHE, JSON.stringify(next));
++  } catch {
++    // Without storage it's read again next launch.
++  }
++  return songs;
++}
 diff --git a/src/services/batchScan.js b/src/services/batchScan.js
 new file mode 100644
-index 0000000..87cb441
+index 0000000..33a5713
 --- /dev/null
 +++ b/src/services/batchScan.js
 @@ -0,0 +1,146 @@
@@ -2782,10 +2984,10 @@ index 0000000..87cb441
 + * The songs in the chosen folder: each .sng, and each song folder. A song's
 + * `signature` changes when its files do. Nothing is read until `load`.
 + */
-+export async function listSongs(bridge) {
-+  const { name: root, files } = await bridge.list();
++export async function listSongs(bridge, kind) {
++  const { name: root, files } = await bridge.list(kind);
 +  if (!root) return null; // no folder chosen yet
-+  const open = async (file) => new File([await bridge.read(file.path)], baseName(file.path));
++  const open = async (file) => new File([await bridge.read(file.path, kind)], baseName(file.path));
 +  const stamp = (list) => list.map((file) => `${file.path}:${file.size}:${file.mtime}`).join("|");
 +  const entries = [];
 +  const folders = new Map();
@@ -3355,50 +3557,26 @@ index f4097cc..c620d66 100644
  // "Unknown" and the like are placeholders, not an artist to search for.
 diff --git a/src/services/mp3Import.js b/src/services/mp3Import.js
 new file mode 100644
-index 0000000..e7c2d07
+index 0000000..8e74d86
 --- /dev/null
 +++ b/src/services/mp3Import.js
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,61 @@
 +// Saves an MP3 as a project, filling its details and cover from an online
 +// match. Only a match on title and artist is trusted; otherwise the file's own
 +// tags and name stand.
 +import { readMediaFileMetadata } from "./mediaMetadata.js";
 +import { saveMediaSong } from "./songImport.js";
 +import { getSongRecord, loadCoverBlob, updateSongRecord } from "./songLibrary.js";
++import { searchSongs, withAlbumInfo } from "./songSearch.js";
 +
-+const plain = (text) => String(text || "").toLowerCase()
-+  .replace(/\([^)]*\)|\[[^\]]*\]/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
-+
-+const song = (title) => plain(String(title || "").replace(/\s(feat\.?|ft\.?|featuring)\s.*$/i, ""));
-+// "A & B", "A feat. B" and plain "A" all name A.
-+const names = (artist) => String(artist || "").split(/\s*(?:&|,|;|\/|\+|\sx\s|\sand\s|\swith\s|\sfeat\.?\s|\sft\.?\s|\sfeaturing\s)\s*/i).map(plain).filter(Boolean);
-+const sameArtist = (a, b) => plain(a) === plain(b) || names(a).some((name) => names(b).includes(name));
-+
-+export function matchSong(results, title, artist, fileName = "") {
-+  let same = results.filter((result) => song(result.title) === song(title)
-+    && (!artist || sameArtist(result.artist, artist)));
-+  // A file name like "Title Artist": both have to be in it.
-+  if (!same.length && !artist) {
-+    same = results.filter((result) => plain(result.title) && plain(result.artist)
-+      && plain(fileName).includes(plain(result.title)) && plain(fileName).includes(plain(result.artist)));
-+  }
-+  // Without an artist, only a title one artist has is certain.
-+  if (!artist && new Set(same.map((result) => plain(result.artist))).size > 1) return null;
-+  // The earliest release is the original, not a later compilation.
-+  return [...same].sort((a, b) => (Number(a.year) || 9999) - (Number(b.year) || 9999))[0] || null;
-+}
++export { matchSong } from "./songSearch.js";
 +
 +async function findOnline(row, fileName, bridge, wantCover) {
 +  let match = null;
 +  let cover = null;
 +  let lookupError = "";
 +  try {
-+    const clean = (text) => text.replace(/\([^)]*\)|\[[^\]]*\]|_/g, " ").replace(/\s+/g, " ").trim();
-+    // The title alone finds songs the store files under one of several artists.
-+    for (const term of new Set([clean(`${row.artist} ${row.title}`), clean(row.title)])) {
-+      match = matchSong(await bridge.searchSong(term), row.title, row.artist, fileName);
-+      if (match) break;
-+    }
++    match = await withAlbumInfo(bridge, (await searchSongs(bridge, row.title, row.artist, fileName)).match);
 +    if (match?.artUrl && wantCover) cover = new Blob([await bridge.coverArt(match.artUrl)], { type: "image/jpeg" });
 +  } catch (error) {
 +    lookupError = error?.message || String(error);
@@ -3423,7 +3601,7 @@ index 0000000..e7c2d07
 +      ...(cover ? { _blobs: { albumArt: cover }, assets: { albumArt: "album.jpg" } } : {}),
 +    });
 +  }
-+  return { missing: [!found.album && "album", !found.year && "year", !art && !cover && "cover"].filter(Boolean), lookupError };
++  return { missing: [!found.album && "album", !found.year && "year", !art && !cover && "cover"].filter(Boolean), lookupError, changed: Boolean(match) };
 +}
 +
 +/** Returns { id, matched, missing, lookupError, title, artist }. */
@@ -3501,11 +3679,99 @@ index 3659790..03c099d 100644
  };
  
  async function blobToPayload(blob, fallbackName, fallbackMime, role) {
+diff --git a/src/services/songSearch.js b/src/services/songSearch.js
+new file mode 100644
+index 0000000..cd4efe3
+--- /dev/null
++++ b/src/services/songSearch.js
+@@ -0,0 +1,82 @@
++// Finds a song in the online stores. Several wordings are tried, because a store
++// answers "A & B Title" with unrelated songs and files the song under A alone.
++const plain = (text) => String(text || "").toLowerCase()
++  .replace(/\([^)]*\)|\[[^\]]*\]/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
++const song = (title) => plain(String(title || "").replace(/\s(feat\.?|ft\.?|featuring)\s.*$/i, ""));
++const clean = (text) => String(text || "").replace(/\([^)]*\)|\[[^\]]*\]|_/g, " ").replace(/\s+/g, " ").trim();
++// "A & B", "A feat. B" and plain "A" all name A.
++const SPLIT = /\s*(?:&|,|;|\/|\+|\sx\s|\sand\s|\swith\s|\sfeat\.?\s|\sft\.?\s|\sfeaturing\s)\s*/i;
++const artists = (artist) => clean(artist).split(SPLIT).filter(Boolean);
++const names = (artist) => artists(artist).map(plain).filter(Boolean);
++export const sameArtist = (a, b) => plain(a) === plain(b) || names(a).some((name) => names(b).includes(name));
++
++// A live, acoustic or remixed recording, when that isn't what was asked for.
++const OTHER_TAKE = /\b(live|acoustic|remix|demo|karaoke|instrumental|rarities)\b/i;
++const otherTake = (result, title) => (!OTHER_TAKE.test(title)
++  && OTHER_TAKE.test(`${(String(result.title).match(/[([].*$|\s-\s.*$/) || [""])[0]} ${result.album}`) ? 1 : 0);
++
++export function matchSong(results, title, artist, fileName = "") {
++  let same = results.filter((result) => song(result.title) === song(title)
++    && (!artist || sameArtist(result.artist, artist)));
++  // A file name like "Title Artist": both have to be in it.
++  if (!same.length && !artist) {
++    same = results.filter((result) => plain(result.title) && plain(result.artist)
++      && plain(fileName).includes(plain(result.title)) && plain(fileName).includes(plain(result.artist)));
++  }
++  // Without an artist, only a title one artist has is certain.
++  if (!artist && new Set(same.map((result) => plain(result.artist))).size > 1) return null;
++  // The studio recording's earliest release is the original, not a later compilation.
++  return [...same].sort((a, b) => otherTake(a, title) - otherTake(b, title)
++    || (Number(a.year) || 9999) - (Number(b.year) || 9999))[0] || null;
++}
++
++export function searchTerms(title, artist) {
++  const all = artists(artist);
++  return [...new Set([
++    `${all[0] || ""} ${clean(title)}`, `${all.join(" ")} ${clean(title)}`, clean(title),
++  ].map((term) => term.trim()).filter(Boolean))];
++}
++
++// Right title and artist first, then right title, then right artist.
++const score = (result, title, artist) => (song(result.title) === song(title) ? 2 : 0)
++  + (artist && sameArtist(result.artist, artist) ? 1 : 0);
++
++/** { results, match }: results best first; match only when it's certain. */
++export async function searchSongs(bridge, title, artist, fileName = "") {
++  const found = new Map();
++  let failure = null;
++  let answered = false;
++  let match = null;
++  for (const source of [undefined, "deezer"]) {
++    for (const term of searchTerms(title, artist)) {
++      try {
++        const results = await bridge.searchSong(term, source);
++        answered = true;
++        for (const result of results) {
++          const key = plain(`${result.title}|${result.artist}|${result.album}`);
++          if (!found.has(key)) found.set(key, result);
++        }
++      } catch (error) {
++        failure = error;
++        break;
++      }
++      match = matchSong([...found.values()], title, artist, fileName);
++      if (match) break;
++    }
++    if (match) break;
++  }
++  if (!answered && failure) throw failure;
++  const results = [...found.values()].sort((a, b) => score(b, title, artist) - score(a, title, artist)
++    || otherTake(a, title) - otherTake(b, title));
++  return { results, match };
++}
++
++/** A Deezer result's year and genre are fetched once it's chosen. */
++export async function withAlbumInfo(bridge, match) {
++  if (!match?.albumId || match.year) return match;
++  try {
++    return { ...match, ...(await bridge.songAlbum(match.albumId)) };
++  } catch {
++    return match;
++  }
++}
 diff --git a/src/styles.css b/src/styles.css
-index 44f07b5..72a0e32 100644
+index 44f07b5..4acc53d 100644
 --- a/src/styles.css
 +++ b/src/styles.css
-@@ -10611,3 +10611,80 @@ html.is-dragging-take * { cursor: grabbing !important; }
+@@ -10611,3 +10611,83 @@ html.is-dragging-take * { cursor: grabbing !important; }
  .rb-missing-foot > button { justify-content: center; }
  .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
  .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
@@ -3521,6 +3787,9 @@ index 44f07b5..72a0e32 100644
 +.batch-hint { font-size: 12px; color: var(--text-faint); }
 +.batch-title { margin: 0; font-size: 20px; }
 +.batch-status { color: var(--text-faint); }
++.batch-songs { max-height: 55vh; overflow: auto; }
++.batch-songs li > span { display: block; color: var(--text-faint); }
++.batch-song-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: 4px; }
 +.batch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-3); }
 +.batch-actions-end { display: flex; align-items: center; gap: var(--sp-3); margin-left: auto; }
 +.batch-list { flex: 1; min-height: 0; overflow: auto; margin: var(--sp-3) 0 0; padding: 0; list-style: none; }
