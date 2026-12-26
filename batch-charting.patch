@@ -187,6 +187,30 @@ index b628015..c121c04 100644
      ...(iconPath ? { icon: iconPath } : {}),
      // Match the app's dark window plane so there's no white flash before the
      // renderer paints; reveal the window only once it has content.
+diff --git a/electron/mediaAssetPolicy.cjs b/electron/mediaAssetPolicy.cjs
+index a64bf44..3d7149a 100644
+--- a/electron/mediaAssetPolicy.cjs
++++ b/electron/mediaAssetPolicy.cjs
+@@ -26,7 +26,9 @@ const ROLE_POLICY = {
+     // Preview uses WebAudio and therefore still decodes the complete source in
+     // renderer memory. Keep this well below multi-gigabyte video allowances.
+     maxSelectedBytes: 512 * MiB,
+-    maxInlineBytes: 32 * MiB,
++    // Songs unpacked from a .sng, or mixed from stems, have no file on disk to
++    // select, so they're saved from memory.
++    maxInlineBytes: 512 * MiB,
+   },
+   albumArt: {
+     extensions: new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]),
+@@ -44,7 +46,7 @@ const ROLE_POLICY = {
+     extensions: new Set([".mp4", ".m4v", ".mov", ".webm", ".ogv", ".mkv"]),
+     mimePrefixes: ["video/"],
+     maxSelectedBytes: 16 * GiB,
+-    maxInlineBytes: 64 * MiB,
++    maxInlineBytes: 512 * MiB,
+   },
+ };
+ 
 diff --git a/electron/mediaLookup.cjs b/electron/mediaLookup.cjs
 new file mode 100644
 index 0000000..1be803d
@@ -272,7 +296,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..9b595d4 100644
+index d91adb4..0be73c3 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -280,7 +304,7 @@ index d91adb4..9b595d4 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.0.5",
++  "version": "0.0.6",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -288,12 +312,12 @@ index d91adb4..9b595d4 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.0.5",
++      "version": "0.0.6",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..94341fe 100644
+index 81301b9..9d33afe 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -302,7 +326,7 @@ index 81301b9..94341fe 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.0.5",
++  "version": "0.0.6",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -647,10 +671,10 @@ index 612180e..41547b8 100644
    "Add to the queue": "Colocar na fila",
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..102a30c
+index 0000000..edbc2d7
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,800 @@
+@@ -0,0 +1,803 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
@@ -1098,7 +1122,10 @@ index 0000000..102a30c
 +              if (!result.matched) note(row.key, t("No certain online match, so check its details and cover"));
 +              row.matched = result.matched;
 +            } else {
-+              const result = await importSongFolders([await row.load()]);
++              const folder = await row.load();
++              // A background video too big to save is left out, not the song.
++              const files = folder.files.filter((file) => !(/\.(mp4|m4v|mov|webm|ogv|mkv)$/i.test(file.name) && file.size > 512 * 1024 * 1024));
++              const result = await importSongFolders([{ ...folder, files }]);
 +              record = result.imported[0] ? await getSongRecord(result.imported[0].id) : null;
 +              if (!record) note(row.key, t("Couldn't be imported: {reason}", { reason: result.failed[0]?.message || "?" }));
 +            }
@@ -1985,6 +2012,24 @@ index eca65a9..7ab77fa 100644
    return saveSongRecord(buildSourceReplacementRecord({
      file,
      mediaInfo,
+diff --git a/src/services/songLibrary.js b/src/services/songLibrary.js
+index 3659790..03c099d 100644
+--- a/src/services/songLibrary.js
++++ b/src/services/songLibrary.js
+@@ -25,10 +25,11 @@ const DB_NAME = "autochart";
+ const DB_VERSION = 2;
+ const STORE = "songs";
+ const INLINE_ASSET_LIMITS = {
+-  audio: 32 * 1024 * 1024,
++  // Audio and video unpacked from a .sng only exist in memory.
++  audio: 512 * 1024 * 1024,
+   albumArt: 24 * 1024 * 1024,
+   "background-image": 32 * 1024 * 1024,
+-  "background-video": 64 * 1024 * 1024,
++  "background-video": 512 * 1024 * 1024,
+ };
+ 
+ async function blobToPayload(blob, fallbackName, fallbackMime, role) {
 diff --git a/src/styles.css b/src/styles.css
 index 44f07b5..0d56489 100644
 --- a/src/styles.css
