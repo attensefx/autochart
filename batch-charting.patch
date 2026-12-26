@@ -272,7 +272,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..2522083 100644
+index d91adb4..9b595d4 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -280,7 +280,7 @@ index d91adb4..2522083 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.0.4",
++  "version": "0.0.5",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -288,12 +288,12 @@ index d91adb4..2522083 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.0.4",
++      "version": "0.0.5",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..ad929fb 100644
+index 81301b9..94341fe 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -302,7 +302,7 @@ index 81301b9..ad929fb 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.0.4",
++  "version": "0.0.5",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -421,7 +421,7 @@ index 0000000..7725f47
 +  return { ...vocals, slots };
 +}
 diff --git a/src/App.jsx b/src/App.jsx
-index c7b4ae7..2a0670a 100644
+index c7b4ae7..5fe6ae4 100644
 --- a/src/App.jsx
 +++ b/src/App.jsx
 @@ -11,6 +11,7 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
@@ -436,23 +436,24 @@ index c7b4ae7..2a0670a 100644
                onVideoRequestHandled={() => setVideoRequest(null)}
              />
            ))}
-+          {!isWebApp() && <BatchChart active={page === "batch"} onOpenQueue={() => setPage("library")} />}
++          {!isWebApp() && <BatchChart active={page === "batch" || page === "quick"} view={page} onOpenQueue={() => setPage("library")} />}
            {page === "settings" && <Settings setPage={setPage} />}
            {page === "setup" && <Setup onDone={handleSetupDone} />}
          </div>
 diff --git a/src/components/index.jsx b/src/components/index.jsx
-index cd3ad47..f37bae2 100644
+index cd3ad47..2011e8b 100644
 --- a/src/components/index.jsx
 +++ b/src/components/index.jsx
-@@ -79,6 +79,7 @@ export function Rail({
+@@ -79,6 +79,8 @@ export function Rail({
    const pages = [
      home,
      ...(web ? [] : [{ id: "generate", name: t("Project"), icon: <I.bolt /> }]),
 +    ...(web ? [] : [{ id: "batch", name: t("Batch charting"), icon: <I.queue /> }]),
++    ...(web ? [] : [{ id: "quick", name: t("Quick chart"), icon: <I.boltFill /> }]),
      { id: "settings", name: t("Settings"), icon: <I.gear /> },
    ];
    const themeLabel = theme === "system" ? t("System theme") : theme === "light" ? t("Light mode") : t("Dark mode");
-@@ -91,7 +92,7 @@ export function Rail({
+@@ -91,7 +93,7 @@ export function Rail({
              <span className="logo-star">
                <I.star />
              </span>
@@ -461,7 +462,7 @@ index cd3ad47..f37bae2 100644
            </a>
          ) : (
            <button
-@@ -104,7 +105,7 @@ export function Rail({
+@@ -104,7 +106,7 @@ export function Rail({
              <span className="logo-star">
                <I.star />
              </span>
@@ -470,7 +471,7 @@ index cd3ad47..f37bae2 100644
            </button>
          )}
          {/* the signature fret strip doubles as the collapse handle */}
-@@ -219,6 +220,7 @@ export function Rail({
+@@ -219,6 +221,7 @@ export function Rail({
            </span>
          </button>
        )}
@@ -479,13 +480,16 @@ index cd3ad47..f37bae2 100644
    );
  }
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..c9bf499 100644
+index 449b858..d2ac4e3 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
-@@ -686,6 +686,74 @@ export default {
+@@ -686,6 +686,76 @@ export default {
  
    // Library and queue
    "Add all": "Agregar todas",
++  "Quick chart": "Creación rápida",
++  "Where are your MP3 files?": "¿Dónde están tus archivos MP3?",
++  "Where are your .sng files?": "¿Dónde están tus archivos .sng?",
 +  "Songs folder": "Carpeta de canciones",
 +  "MP3 folder": "Carpeta de MP3",
 +  "Finished folder": "Carpeta de terminadas",
@@ -496,7 +500,6 @@ index 449b858..c9bf499 100644
 +  "No certain online match, so check its details and cover": "No hay una coincidencia segura en línea; revisa sus datos y portada",
 +  "Finished songs are saved to {path}": "Las canciones terminadas se guardan en {path}",
 +  "Choose a finished folder to collect completed songs in one place.": "Elige una carpeta de terminadas para reunir las canciones completas.",
-+  "Where are your .sng or MP3 files?": "¿Dónde están tus archivos .sng o MP3?",
 +  "Resume": "Reanudar",
 +  "Pausing after this song…": "Se pausará tras esta canción…",
 +  "Export finished songs…": "Exportar canciones listas…",
@@ -558,13 +561,16 @@ index 449b858..c9bf499 100644
    "Add to favorites": "Agregar a favoritos",
    "Add to the queue": "Agregar a la fila",
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..28a71b9 100644
+index 612180e..01e2ba4 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
-@@ -686,6 +686,74 @@ export default {
+@@ -686,6 +686,76 @@ export default {
  
    // Library and queue
    "Add all": "Adicionar todas",
++  "Quick chart": "Chart rápido",
++  "Where are your MP3 files?": "Onde estão seus arquivos MP3?",
++  "Where are your .sng files?": "Onde estão seus arquivos .sng?",
 +  "Songs folder": "Pasta de músicas",
 +  "MP3 folder": "Pasta de MP3",
 +  "Finished folder": "Pasta de prontas",
@@ -575,7 +581,6 @@ index 612180e..28a71b9 100644
 +  "No certain online match, so check its details and cover": "Sem correspondência certa online; confira os dados e a capa",
 +  "Finished songs are saved to {path}": "As músicas prontas são salvas em {path}",
 +  "Choose a finished folder to collect completed songs in one place.": "Escolha uma pasta de prontas para reunir as músicas completas.",
-+  "Where are your .sng or MP3 files?": "Onde estão seus arquivos .sng ou MP3?",
 +  "Resume": "Retomar",
 +  "Pausing after this song…": "Pausando após esta música…",
 +  "Export finished songs…": "Exportar músicas prontas…",
@@ -638,21 +643,22 @@ index 612180e..28a71b9 100644
    "Add to the queue": "Colocar na fila",
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..0d09394
+index 0000000..800313a
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,729 @@
+@@ -0,0 +1,736 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
 +import { t, tn } from "../i18n/index.js";
 +import { PartIcon, PartSlotDots } from "./generate/parts.jsx";
++import SongCover from "../components/SongCover.jsx";
 +import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
 +import { importMp3 } from "../services/mp3Import.js";
 +import { getAutochartBridge } from "../services/runtimeBridge.js";
 +import { importSongFolders } from "../services/songImport.js";
 +import { listGenerators } from "../services/generation.js";
-+import { getAllSongRecords, getSongRecord, readSongAudioSeconds, updateSongRecord } from "../services/songLibrary.js";
++import { getAllSongRecords, getSongRecord, readSongAudioSeconds, recordToCard, updateSongRecord } from "../services/songLibrary.js";
 +import { rbMissingForRecord } from "../services/rbExportCheck.js";
 +import { findSongLyrics, lookupSong } from "../services/lyricsLookup.js";
 +import {
@@ -717,7 +723,10 @@ index 0000000..0d09394
 +  }
 +}
 +
-+export default function BatchChart({ active, onOpenQueue }) {
++// Two tabs, one component, so they share the queue bookkeeping: `view` is
++// "batch" (the songs folder) or "quick" (the MP3 folder).
++export default function BatchChart({ active, view, onOpenQueue }) {
++  const quick = view === "quick";
 +  const queue = useSyncExternalStore(subscribeQueue, getQueue);
 +  const [rows, setRows] = useState([]);
 +  const [status, setStatus] = useState("");
@@ -797,7 +806,11 @@ index 0000000..0d09394
 +    const filled = Object.fromEntries(QUEUE_PARTS.map((part) => [part, Object.fromEntries(
 +      DIFFICULTIES.map((d) => [d, !missing[part]?.difficulties.includes(d) && !(part === "vocals" && missing.vocals)])
 +    )]));
-+    setRows((list) => list.map((row) => (row.key === key ? { ...row, filled } : row)));
++    // A charted MP3 shows the details and cover its project was given.
++    const card = key.startsWith("mp3:") ? await recordToCard(record) : null;
++    setRows((list) => list.map((row) => (row.key !== key ? row : {
++      ...row, filled, ...(card ? { card, title: record.meta?.title || row.title, artist: record.meta?.artist || row.artist } : {}),
++    })));
 +  };
 +
 +  // Redraw only the songs the queue has finished more charts for.
@@ -917,10 +930,11 @@ index 0000000..0d09394
 +  useEffect(() => {
 +    if (!active) return undefined;
 +    const look = () => rescan.current();
++    setStatus((text) => (scanning.current || busy ? text : ""));
 +    look();
 +    window.addEventListener("focus", look);
 +    return () => window.removeEventListener("focus", look);
-+  }, [active]);
++  }, [active, view]);
 +
 +  // Nothing left to do: fully charted, or only missing vocals that were
 +  // skipped or have no lyrics.
@@ -1020,7 +1034,7 @@ index 0000000..0d09394
 +      for (const [index, row] of todo.entries()) {
 +        if (stopPreparing.current) break;
 +        setStatus([
-+          t("Preparing {number} of {total} songs that need charts ({all} in folder)", { number: index + 1, total: todo.length, all: rows.length }),
++          t("Preparing {number} of {total} songs that need charts ({all} in folder)", { number: index + 1, total: todo.length, all: rows.filter((other) => Boolean(other.mp3) === mp3).length }),
 +          timeLeft(startedAt, index, todo.length),
 +        ].filter(Boolean).join(" · "));
 +        let record = imported.current.has(row.key) ? await getSongRecord(imported.current.get(row.key)) : null;
@@ -1034,8 +1048,8 @@ index 0000000..0d09394
 +              const result = await importMp3(row, getAutochartBridge().batch);
 +              record = await getSongRecord(result.id);
 +              row.artist = result.artist;
++              row.title = result.title;
 +              if (!result.matched) note(row.key, t("No certain online match, so check its details and cover"));
-+              setRows((list) => list.map((other) => (other.key === row.key ? { ...other, artist: result.artist } : other)));
 +              row.matched = result.matched;
 +            } else {
 +              const result = await importSongFolders([await row.load()]);
@@ -1053,6 +1067,7 @@ index 0000000..0d09394
 +        }
 +        imported.current.set(row.key, record.id);
 +        records.push(record);
++        if (row.mp3) await refresh(row.key, record.id);
 +        if (!(row.mp3 && row.matched === false)) note(row.key, "");
 +        const vocals = record.parts?.vocals;
 +        if (!wantsVocals || row.filled.vocals.expert || vocals?.lyricsPick) continue;
@@ -1113,7 +1128,8 @@ index 0000000..0d09394
 +
 +  if (!active) return null;
 +
-+  const listed = rows.flatMap((row) => {
++  const shown = rows.filter((row) => Boolean(row.mp3) === quick);
++  const listed = shown.flatMap((row) => {
 +    const item = queue.items.find((candidate) => candidate.songId === imported.current.get(row.key));
 +    const failed = item?.runs.find((run) => run.status === "failed");
 +    const reason = row.error ? t("Couldn't be read: {reason}", { reason: row.error })
@@ -1121,8 +1137,8 @@ index 0000000..0d09394
 +        : problems[row.key];
 +    return reason ? [{ key: row.key, title: row.title, reason }] : [];
 +  });
-+  const readable = rows.filter((row) => row.filled);
-+  const duplicates = duplicateGroups(rows);
++  const readable = shown.filter((row) => row.filled);
++  const duplicates = duplicateGroups(shown);
 +  const extras = duplicates.flatMap((group) => group.slice(1)).filter((row) => row.path);
 +  const lacking = (part, difficulty) => readable.filter((row) => !row.filled[part][difficulty]).length;
 +  const summary = queueSummary(queue);
@@ -1132,10 +1148,10 @@ index 0000000..0d09394
 +  const finishedRuns = queue.items.some((item) => item.runs.length && item.runs.every((run) => run.status === "done"));
 +  if (!queue.running) chartStart.current = null;
 +  else if (!chartStart.current) chartStart.current = { at: Date.now(), done: summary.done };
-+  const counts = rows.length ? [
-+    tn(rows.length, "{count} song in folder", "{count} songs in folder"),
-+    tn(rows.filter(needs).length, "{count} needs charts", "{count} need charts"),
-+    rows.some((row) => !row.filled) ? t("{count} unreadable", { count: rows.filter((row) => !row.filled).length }) : "",
++  const counts = shown.length ? [
++    tn(shown.length, "{count} song in folder", "{count} songs in folder"),
++    tn(shown.filter(needs).length, "{count} needs charts", "{count} need charts"),
++    shown.some((row) => !row.filled) ? t("{count} unreadable", { count: shown.filter((row) => !row.filled).length }) : "",
 +  ].filter(Boolean).join(" · ") : "";
 +  const charting = queue.running && chartStart.current ? [
 +    t("{done} of {total} charts done", { done: summary.done, total: summary.charts }),
@@ -1155,8 +1171,8 @@ index 0000000..0d09394
 +    <div className="batch-page">
 +      <div className="batch-head">
 +        <div>
-+          <h1 className="batch-title">{t("Batch charting")}</h1>
-+          <div className="batch-status" role="status">{status || (rows.length ? "" : t("Where are your .sng or MP3 files?"))}</div>
++          <h1 className="batch-title">{quick ? t("Quick chart") : t("Batch charting")}</h1>
++          <div className="batch-status" role="status">{status || (shown.length ? "" : quick ? t("Where are your MP3 files?") : t("Where are your .sng files?"))}</div>
 +          {counts && <div className="batch-status">{counts}</div>}
 +          {charting && <div className="batch-status">{charting}</div>}
 +          {queue.saving && <div className="batch-status">{t("Exporting {number} of {total}…", { number: Math.min(queue.saving.done + 1, queue.saving.total), total: queue.saving.total })}</div>}
@@ -1173,11 +1189,8 @@ index 0000000..0d09394
 +          </div>
 +        </div>
 +        <div className="batch-actions">
-+          <button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseFolder("songs")}>
-+            {t("Songs folder")}
-+          </button>
-+          <button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseFolder("mp3")}>
-+            {t("MP3 folder")}
++          <button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseFolder(quick ? "mp3" : "songs")}>
++            {quick ? t("MP3 folder") : t("Songs folder")}
 +          </button>
 +          <button type="button" className="btn-quiet" disabled={busy} title={finishedFolder} onClick={() => chooseFolder("finished")}>
 +            {t("Finished folder")}
@@ -1233,22 +1246,16 @@ index 0000000..0d09394
 +              {t("Export finished songs…")}
 +            </button>
 +          )}
-+          {rows.some((row) => row.mp3) && (
-+            <button type="button" className="btn-primary" disabled={busy || queue.running || !rows.some((row) => row.mp3 && needs(row))} onClick={() => fill(true)}>
-+              <I.boltFill aria-hidden="true" />
-+              <span>{t("Chart MP3 files")}</span>
-+            </button>
-+          )}
-+          <button type="button" className="btn-primary" disabled={busy || queue.running || !rows.some((row) => !row.mp3 && needs(row))} onClick={() => fill(false)}>
++          <button type="button" className="btn-primary" disabled={busy || queue.running || !shown.some(needs)} onClick={() => fill(quick)}>
 +            <I.boltFill aria-hidden="true" />
-+            <span>{t("Fill in missing difficulty charts")}</span>
++            <span>{quick ? t("Chart MP3 files") : t("Fill in missing difficulty charts")}</span>
 +          </button>
 +        </div>
 +      </div>
-+      {readable.length > 0 && (
++      {!quick && readable.length > 0 && (
 +        <table className="batch-summary">
 +          <caption>
-+            {tn(readable.length - rows.filter(needs).length, "{count} song is complete", "{count} songs are complete")}
++            {tn(readable.length - shown.filter(needs).length, "{count} song is complete", "{count} songs are complete")}
 +          </caption>
 +          <thead>
 +            <tr><th>{t("Songs missing")}</th><th>{t("Easy")}</th><th>{t("Medium")}</th><th>{t("Hard")}</th><th>{t("Expert")}</th></tr>
@@ -1266,11 +1273,16 @@ index 0000000..0d09394
 +        </table>
 +      )}
 +      <ul className="batch-list">
-+        {rows.map((row) => (
++        {shown.map((row) => (
 +          <li key={row.key} className={"batch-row" + (runningNow(row) ? " is-running" : "")}>
++            {quick && (
++              <div className="batch-cover">
++                <SongCover song={row.card || { artist: row.artist, artSeed: `${row.title} ${row.artist}` }} />
++              </div>
++            )}
 +            <div className="batch-song">
 +              <b>{row.title}{row.isNew && <em className="batch-new">{t("New")}</em>}</b>
-+              <span>{row.error || row.artist}{runningNow(row) && ` · ${t("Charting now")}: ${runningNow(row).part} ${runningNow(row).difficulty}`}</span>
++              <span>{row.error || [row.artist, row.card?.album, row.card?.year].filter(Boolean).join(" · ")}{runningNow(row) && ` · ${t("Charting now")}: ${runningNow(row).part} ${runningNow(row).difficulty}`}</span>
 +            </div>
 +            {row.filled && PARTS.map(([part, name]) => (
 +              <span
@@ -1835,10 +1847,10 @@ index 2868825..39fc2df 100644
        record = await getSongRecord(item.songId);
 diff --git a/src/services/mp3Import.js b/src/services/mp3Import.js
 new file mode 100644
-index 0000000..7f2a534
+index 0000000..0748f25
 --- /dev/null
 +++ b/src/services/mp3Import.js
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,48 @@
 +// Saves an MP3 as a project, filling its details and cover from an online
 +// match. Only a match on title and artist is trusted; otherwise the file's own
 +// tags and name stand.
@@ -1848,30 +1860,38 @@ index 0000000..7f2a534
 +const plain = (text) => String(text || "").toLowerCase()
 +  .replace(/\([^)]*\)|\[[^\]]*\]/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
 +
-+export function matchSong(results, title, artist) {
-+  const same = results.filter((result) => plain(result.title) === plain(title)
++export function matchSong(results, title, artist, fileName = "") {
++  let same = results.filter((result) => plain(result.title) === plain(title)
 +    && (!artist || plain(result.artist) === plain(artist)));
++  // A file name like "Title Artist": both have to be in it.
++  if (!same.length && !artist) {
++    same = results.filter((result) => plain(result.title) && plain(result.artist)
++      && plain(fileName).includes(plain(result.title)) && plain(fileName).includes(plain(result.artist)));
++  }
 +  // Without an artist, only a title one artist has is certain.
 +  if (!artist && new Set(same.map((result) => plain(result.artist))).size > 1) return null;
-+  return same[0] || null;
++  // The earliest release is the original, not a later compilation.
++  return [...same].sort((a, b) => (Number(a.year) || 9999) - (Number(b.year) || 9999))[0] || null;
 +}
 +
 +/** Returns { id, matched, title, artist }. */
 +export async function importMp3(row, bridge) {
 +  const file = await row.load();
-+  const { meta, albumBlob } = await readMediaFileMetadata(file, { skipVideoThumbnail: true });
++  const { meta, albumBlob, raw } = await readMediaFileMetadata(file, { skipVideoThumbnail: true });
 +  let match = null;
 +  let cover = null;
 +  try {
-+    match = matchSong(await bridge.searchSong(`${row.artist} ${row.title}`.trim()), row.title, row.artist);
++    const term = `${row.artist} ${row.title}`.replace(/\([^)]*\)|\[[^\]]*\]|_/g, " ").replace(/\s+/g, " ").trim();
++    match = matchSong(await bridge.searchSong(term), row.title, row.artist, file.name);
 +    if (match?.artUrl && !albumBlob) cover = new Blob([await bridge.coverArt(match.artUrl)], { type: "image/jpeg" });
 +  } catch (error) {
 +    console.warn("[batch] Couldn't look the song up:", error);
 +  }
 +  // The file's own tags win; the match fills what they leave out.
 +  const details = {
-+    title: row.title,
-+    artist: row.artist || match?.artist || "",
++    // Without tags, the match's spelling beats the file name's.
++    title: raw.meta.title || match?.title || row.title,
++    artist: raw.meta.artist || match?.artist || row.artist,
 +    album: meta.album || match?.album || "",
 +    year: meta.year || match?.year || "",
 +    genre: meta.genre || match?.genre || "",
@@ -1896,10 +1916,10 @@ index eca65a9..7ab77fa 100644
      file,
      mediaInfo,
 diff --git a/src/styles.css b/src/styles.css
-index 44f07b5..c22141c 100644
+index 44f07b5..bf2f6a5 100644
 --- a/src/styles.css
 +++ b/src/styles.css
-@@ -10611,3 +10611,39 @@ html.is-dragging-take * { cursor: grabbing !important; }
+@@ -10611,3 +10611,41 @@ html.is-dragging-take * { cursor: grabbing !important; }
  .rb-missing-foot > button { justify-content: center; }
  .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
  .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
@@ -1939,3 +1959,5 @@ index 44f07b5..c22141c 100644
 +.batch-turbo { display: inline-flex; align-items: center; gap: 6px; }
 +.batch-copy { display: flex; gap: 6px; align-items: flex-start; }
 +.batch-row.is-running { background: var(--rail-sel); box-shadow: inset 4px 0 0 var(--purple); }
++.batch-cover .art { width: 44px; height: 44px; }
++.batch-cover + .batch-song { flex: 1; }
