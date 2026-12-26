@@ -10,6 +10,11 @@ const artists = (artist) => clean(artist).split(SPLIT).filter(Boolean);
 const names = (artist) => artists(artist).map(plain).filter(Boolean);
 export const sameArtist = (a, b) => plain(a) === plain(b) || names(a).some((name) => names(b).includes(name));
 
+// A live, acoustic or remixed recording, when that isn't what was asked for.
+const OTHER_TAKE = /\b(live|acoustic|remix|demo|karaoke|instrumental|rarities)\b/i;
+const otherTake = (result, title) => (!OTHER_TAKE.test(title)
+  && OTHER_TAKE.test(`${(String(result.title).match(/[([].*$|\s-\s.*$/) || [""])[0]} ${result.album}`) ? 1 : 0);
+
 export function matchSong(results, title, artist, fileName = "") {
   let same = results.filter((result) => song(result.title) === song(title)
     && (!artist || sameArtist(result.artist, artist)));
@@ -20,8 +25,9 @@ export function matchSong(results, title, artist, fileName = "") {
   }
   // Without an artist, only a title one artist has is certain.
   if (!artist && new Set(same.map((result) => plain(result.artist))).size > 1) return null;
-  // The earliest release is the original, not a later compilation.
-  return [...same].sort((a, b) => (Number(a.year) || 9999) - (Number(b.year) || 9999))[0] || null;
+  // The studio recording's earliest release is the original, not a later compilation.
+  return [...same].sort((a, b) => otherTake(a, title) - otherTake(b, title)
+    || (Number(a.year) || 9999) - (Number(b.year) || 9999))[0] || null;
 }
 
 export function searchTerms(title, artist) {
@@ -60,7 +66,8 @@ export async function searchSongs(bridge, title, artist, fileName = "") {
     if (match) break;
   }
   if (!answered && failure) throw failure;
-  const results = [...found.values()].sort((a, b) => score(b, title, artist) - score(a, title, artist));
+  const results = [...found.values()].sort((a, b) => score(b, title, artist) - score(a, title, artist)
+    || otherTake(a, title) - otherTake(b, title));
   return { results, match };
 }
 

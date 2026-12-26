@@ -3,7 +3,7 @@ import { searchSongs, withAlbumInfo } from "./songSearch.mjs";
 const { createMediaLookup } = createRequire(import.meta.url)("./mediaLookup.cjs");
 const lookup = createMediaLookup();
 const bridge = { searchSong: async (term, source) => { const r = await lookup.search(term, source); console.log(`  ${source || "itunes"} "${term}": ${r.length}`); return r; }, songAlbum: lookup.album };
-for (const [title, artist] of [["Crash First", "honestav & mgk"], ["Here Without You", "3 Doors Down"], ["Impulse", "An Endless Sporadic"]]) {
+for (const [title, artist] of [["Butter", "BTS"], ["Crash First", "honestav & mgk"]]) {
   console.log(`\n== ${artist} - ${title}`);
   const { results, match } = await searchSongs(bridge, title, artist);
   const full = await withAlbumInfo(bridge, match);
