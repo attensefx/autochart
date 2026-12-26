@@ -56,7 +56,7 @@ function chart(title) {
     const text = chart(title);
     await library.saveSong(context, { record: { id, source: "imported-chart", meta: { title, artist }, settings: {}, chart: { text },
       versions: [{ id: "imported", name: "Imported Clone Hero", source: "imported-chart", status: "charted", chart: { text }, settings: { difficulty: "expert" } }] },
-      assets: { audio: { bytes: wav(70), fileName: "song.wav", type: "audio/wav" } } }).catch(async (error) => {
+      assets: { audio: { data: wav(70), name: "song.wav", mime: "audio/wav" } } }).catch(async (error) => {
       note(`seed with audio failed: ${error.message}`);
       await library.saveSong(context, { record: { id, source: "imported-chart", meta: { title, artist }, settings: {}, chart: { text }, versions: [] } });
     });

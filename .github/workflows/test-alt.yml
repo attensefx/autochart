@@ -41,6 +41,8 @@ jobs:
           npx esbuild scripts/test-chart-studio.mjs --bundle --platform=node --format=esm --outfile=studio-test.mjs && node studio-test.mjs >> "$SHOTS/tests.txt" 2>&1 || echo "FAIL test-chart-studio" >> "$SHOTS/tests.txt"
           npm run build
           cp "$RUNNER_TEMP/e2e.cjs" ./e2e-alt.cjs
+          npx vite preview --host 127.0.0.1 --port 5173 --strictPort > vite.log 2>&1 &
+          sleep 8
           timeout 600 node e2e-alt.cjs
       - name: Keep the results
         if: always()
