@@ -1,3 +1,38 @@
+diff --git a/config/public-source-files.json b/config/public-source-files.json
+index 79166ce..91966ba 100644
+--- a/config/public-source-files.json
++++ b/config/public-source-files.json
+@@ -2,6 +2,30 @@
+   "schemaVersion": 1,
+   "description": "Explicit public Autochart source inventory. Review additions before preparing a new snapshot. Only the listed files are included.",
+   "files": [
++    "shared/reduce.js",
++    "scripts/test-reduce.mjs",
++    "src/pages/studio/NextStep.jsx",
++    "src/services/batchScan.js",
++    "src/services/mp3Import.js",
++    "src/services/sngStrip.js",
++    "src/pages/BatchChart.jsx",
++    "src/pages/BatchDetails.jsx",
++    "src/pages/studio/apply.js",
++    "src/pages/studio/chartData.js",
++    "src/pages/studio/deps.js",
++    "src/pages/studio/Home.jsx",
++    "src/pages/studio/houseStyle.js",
++    "src/pages/studio/presets.js",
++    "src/pages/studio/Preview.jsx",
++    "src/pages/studio/studio.css",
++    "src/pages/studio/Studio.jsx",
++    "src/pages/studio/StylePicker.jsx",
++    "src/pages/studio/words.js",
++    "src/lib/play/input/xinput.js",
++    "shared/chartStyle.js",
++    "electron/xinputReader.cjs",
++    "scripts/test-chart-style.mjs",
++    "scripts/test-chart-studio.mjs",
+     ".gitattributes",
+     ".github/ISSUE_TEMPLATE/bug_report.yml",
+     ".github/ISSUE_TEMPLATE/feature_request.yml",
 diff --git a/electron/appUpdates.cjs b/electron/appUpdates.cjs
 index 9d82732..48297c3 100644
 --- a/electron/appUpdates.cjs
@@ -710,7 +745,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..c6742f3 100644
+index d91adb4..0b10906 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -718,7 +753,7 @@ index d91adb4..c6742f3 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended-alt",
-+  "version": "0.1.0",
++  "version": "0.2.0",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -726,12 +761,12 @@ index d91adb4..c6742f3 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended-alt",
-+      "version": "0.1.0",
++      "version": "0.2.0",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..32d3158 100644
+index 81301b9..28dfcb7 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -740,7 +775,7 @@ index 81301b9..32d3158 100644
 +  "name": "autochart-extended-alt",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.1.0",
++  "version": "0.2.0",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -784,15 +819,16 @@ index affc85f..dee6a13 100644
      "shared/finalSlots.js",
 diff --git a/scripts/test-chart-studio.mjs b/scripts/test-chart-studio.mjs
 new file mode 100644
-index 0000000..8371885
+index 0000000..a3771b7
 --- /dev/null
 +++ b/scripts/test-chart-studio.mjs
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,117 @@
 +// Chart Studio's ALT takes, through to the chart that gets exported.
 +// Run bundled (see the build workflow): npx esbuild scripts/test-chart-studio.mjs --bundle --platform=node
 +import assert from "node:assert/strict";
-+import { applyStyle, styleNewTakes } from "../src/pages/studio/apply.js";
++import { applyStyle, reduceFromExpert, styleFor, styleNewTakes } from "../src/pages/studio/apply.js";
 +import { buildFinalChartVersion, finalSlotsFromRecord } from "../src/services/finalChart.js";
++import { withPartTracks } from "../shared/partTracks.js";
 +import { DEFAULT_STYLE, readTrack } from "../shared/chartStyle.js";
 +
 +const track = (name, notes) => `[${name}]\n{\n${notes.map(([t, f, l = 0]) => `  ${t} = N ${f} ${l}`).join("\n")}\n}\n`;
@@ -850,6 +886,59 @@ index 0000000..8371885
 +const back = styleNewTakes(after, DEFAULT_STYLE, { newId });
 +assert.equal(finalSlotsFromRecord({ ...after, ...back }, back.versions).easy, "gen_easy", "back to as generated");
 +assert.equal(styleNewTakes(batch, DEFAULT_STYLE, { newId }), null);
++assert.deepEqual(styleFor("easy", { ...DEFAULT_STYLE, hopo: "8", taps: "runs", gap: "16" }),
++  { ...DEFAULT_STYLE, gap: "16" }, "no extra HOPOs or taps on Easy");
++assert.equal(styleFor("expert", { ...DEFAULT_STYLE, hopo: "8" }).hopo, "8");
++assert.equal(styleNewTakes(batch, { ...DEFAULT_STYLE, hopo: "8" }, { newId }), null, "nothing changes on an Easy-only fill");
++// Generated bass is styled too; a style that changes nothing puts it back.
++const bassText = text.replace(/\[ExpertSingle\][\s\S]*$/, track("ExpertDoubleBass", [[0, 0], [192, 4], [192, 3]]));
++const bassTake = { id: "gen_bass", name: "Bass #1", source: "generated", status: "charted", settings: { difficulty: "expert" }, meta: {}, chart: { text: bassText } };
++const withBass = { ...record, parts: { bass: { takes: [bassTake], slots: { easy: "", medium: "", hard: "", expert: "gen_bass" } } } };
++const bassPatch = styleNewTakes(withBass, singles, { newId });
++const styledBass = { ...withBass, ...bassPatch };
++const bassId = bassPatch.parts.bass.slots.expert;
++assert.notEqual(bassId, "gen_bass");
++assert.ok(notesOf(bassPatch.parts.bass.takes.find((t) => t.id === bassId).chart.text, "ExpertDoubleBass").every((note) => note.frets.size === 1));
++assert.equal(styledBass.versions.length, 1, "guitar is untouched");
++// Bass tracks join the chart as it's exported.
++const exportedText = (song) => withPartTracks(buildFinalChartVersion({ versions: song.versions, slots: finalSlotsFromRecord(song, song.versions), song }).finalVersion.chart.text, song).chartText;
++const bassOut = exportedText(styledBass);
++assert.ok(notesOf(bassOut, "ExpertDoubleBass").length > 0);
++assert.ok(notesOf(bassOut, "ExpertDoubleBass").every((note) => note.frets.size === 1), "the export has the styled bass");
++assert.equal(styleNewTakes(styledBass, singles, { newId }), null);
++assert.equal(styleNewTakes(styledBass, { ...DEFAULT_STYLE, speed: "4" }, { newId }).parts.bass.slots.expert !== bassId, true);
++assert.equal(styleNewTakes(styledBass, { ...DEFAULT_STYLE, opens: "green" }, { newId }).parts.bass.slots.expert, "gen_bass", "nothing to change: as generated");
++// Hard, Medium and Easy from the Expert chart.
++const run = [];
++for (let i = 0; i < 64; i++) run.push([i * 96, i % 5]);
++const expertOnly = text.replace(/\[ExpertSingle\][\s\S]*$/, track("ExpertSingle", run));
++const lone = { ...record, chart: { text: expertOnly }, versions: [{ ...imported, chart: { text: expertOnly } }] };
++const reduced = reduceFromExpert(lone, { newId });
++assert.equal(reduced.made, 3);
++const full = { ...lone, ...reduced.patch };
++const fullSlots = finalSlotsFromRecord(full, full.versions);
++const chart = buildFinalChartVersion({ versions: full.versions, slots: fullSlots, song: full }).finalVersion.chart.text;
++const counts = ["ExpertSingle", "HardSingle", "MediumSingle", "EasySingle"].map((name) => notesOf(chart, name).length);
++assert.equal(counts[0], 64, "Expert is untouched");
++assert.ok(counts[0] >= counts[1] && counts[1] > counts[2] && counts[2] > counts[3] && counts[3] > 0, String(counts));
++assert.equal(reduceFromExpert(full, { newId }).made, 0, "nothing left to fill");
++assert.equal(reduceFromExpert(full, { replaceGenerated: true, newId }).made, 0, "reductions aren't redone");
++// The song's own Hard stays; only Medium and Easy are made.
++assert.equal(reduceFromExpert(record, { newId }).made, 2);
++assert.equal(reduceFromExpert(record, { difficulties: ["easy"], newId }).made, 1);
++// At export a model-written Easy is swapped, and empty slots stay empty.
++const swapped = reduceFromExpert(batch, { replaceGenerated: true, fillEmpty: false, newId });
++assert.equal(swapped.made, 1);
++assert.equal(reduceFromExpert(lone, { replaceGenerated: true, fillEmpty: false, newId }).made, 0);
++// Bass follows its own Expert.
++const bassRun = expertOnly.replace("[ExpertSingle]", "[ExpertDoubleBass]");
++const bassOnly = { ...record, parts: { bass: { takes: [{ ...bassTake, chart: { text: bassRun } }], slots: { easy: "", medium: "", hard: "", expert: "gen_bass" } } } };
++const bassReduced = reduceFromExpert(bassOnly, { parts: ["bass"], newId });
++assert.equal(bassReduced.made, 3);
++assert.equal(bassReduced.patch.versions, undefined);
++const bassFull = { ...bassOnly, ...bassReduced.patch };
++const bassChart = exportedText(bassFull);
++assert.ok(notesOf(bassChart, "EasyDoubleBass").length > 0 && notesOf(bassChart, "EasyDoubleBass").length < 64);
 +console.log("chart studio: passed");
 diff --git a/scripts/test-chart-style.mjs b/scripts/test-chart-style.mjs
 new file mode 100644
@@ -906,6 +995,20 @@ index 0000000..9572c2d
 +  const nn=readTrack(cur).notes; for(let i=1;i<nn.length;i++) assert.ok(nn[i].tick>nn[i-1].tick);
 + }}
 +console.log("ALL OK");
+diff --git a/scripts/test-generation-queue.cjs b/scripts/test-generation-queue.cjs
+index 165ad7b..a367f4b 100644
+--- a/scripts/test-generation-queue.cjs
++++ b/scripts/test-generation-queue.cjs
+@@ -230,6 +230,9 @@ async function main() {
+     // 1. Open the queue panel from the Library, verify the parts and the
+     // disabled unavailable part (Bass).
+     const partSwitch = (part) => `document.querySelector('.q-part[data-part="${part}"] [role=switch]')`;
++    // ALT opens on "Start here"; the queue lives in the Library.
++    await waitFor(() => evaluate('Boolean(document.querySelector(".rail-nav button"))'), "navigation");
++    await evaluate('[...document.querySelectorAll(".rail-nav button")].find((b) => b.textContent.startsWith("Library")).click()');
+     await waitFor(() => evaluate('Boolean(document.querySelector(".queue-toggle-btn"))'), "Library Queue button");
+     await waitFor(() => evaluate('document.querySelectorAll(".tile").length === 3'), "Library tiles");
+     await evaluate('document.querySelector(".queue-toggle-btn").click()');
 diff --git a/scripts/test-imported-final-chart.cjs b/scripts/test-imported-final-chart.cjs
 index 198d42f..99d7143 100644
 --- a/scripts/test-imported-final-chart.cjs
@@ -946,6 +1049,68 @@ index 198d42f..99d7143 100644
        const same = migrateRecord({ ...listed, versions: listed.versions.map((version) => ({ ...version, chart: { ...version.chart, timingKey: "k" } })) });
        assert.equal(finalValidationMessage(buildFinalSlotVersions(finalSlotsFromRecord(same, same.versions), same.versions)), "");
      }
+diff --git a/scripts/test-reduce.mjs b/scripts/test-reduce.mjs
+new file mode 100644
+index 0000000..b22dfbb
+--- /dev/null
++++ b/scripts/test-reduce.mjs
+@@ -0,0 +1,56 @@
++import assert from "node:assert/strict";
++import { LEVELS, reduceTrack } from "../shared/reduce.js";
++import { checkTrack, readTrack, techniques } from "../shared/chartStyle.js";
++
++let seed = 7;
++const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
++for (let run = 0; run < 400; run++) {
++  const resolution = [192, 480][run % 2];
++  const bpm = 60 + random(200);
++  const secondsAt = (tick) => (tick / resolution) * (60 / bpm);
++  const body = [];
++  let tick = 0;
++  for (let i = 0; i < 150; i++) {
++    tick += (resolution * [1, 2, 3, 4, 6, 8, 16][random(7)]) / 8;
++    tick = Math.round(tick);
++    const size = [1, 1, 1, 2, 3][random(5)];
++    const frets = new Set();
++    while (frets.size < size) frets.add(random(5));
++    if (random(30) === 0) body.push(`  ${tick} = N 7 0`);
++    else for (const fret of frets) body.push(`  ${tick} = N ${fret} ${random(4) ? 0 : resolution * random(6)}`);
++    if (random(25) === 0) body.push(`  ${tick} = N 6 0`);
++    if (i % 40 === 0) body.push(`  ${tick} = S 2 ${resolution * 4}`);
++  }
++  const source = readTrack(body).notes;
++  let last = Infinity;
++  for (const difficulty of ["hard", "medium", "easy"]) {
++    const lower = reduceTrack(body, difficulty, { resolution, secondsAt });
++    const { notes, others } = readTrack(lower);
++    const level = LEVELS[difficulty];
++    assert.ok(notes.length > 0 && notes.length <= last, `${difficulty} has no more notes than the level above`);
++    last = notes.length;
++    notes.forEach((note, i) => {
++      assert.ok(source.some((other) => other.tick === note.tick), "only Expert's own note times");
++      assert.ok(note.frets.size <= level.chord);
++      for (const [fret, length] of note.frets) {
++        assert.ok(fret === 7 ? level.frets === 5 : fret < level.frets, `fret ${fret} on ${difficulty}`);
++        if (length && notes[i + 1]) assert.ok(note.tick + length <= notes[i + 1].tick - resolution / 4 + 1);
++      }
++      if (i) assert.ok(secondsAt(note.tick) - secondsAt(notes[i - 1].tick) >= level.gap * 0.96 - 1e-9);
++    });
++    const how = techniques(notes, resolution);
++    assert.ok(!how.includes("tap"));
++    if (difficulty !== "hard") assert.ok(how.every((kind) => kind === "strum"), "Medium and Easy are strummed");
++    for (const other of others) {
++      const phrase = other.text.match(/^S 2 (\d+)/);
++      if (phrase) assert.ok(notes.some((note) => note.tick >= other.tick && note.tick < other.tick + Number(phrase[1])));
++    }
++    const flags = checkTrack(lower, { resolution, difficulty }).map((check) => check.id).filter((id) => !["noStarPower", "offGrid"].includes(id));
++    assert.deepEqual(flags, [], `${difficulty} passes the chart check`);
++    assert.deepEqual(reduceTrack(body, difficulty, { resolution, secondsAt }), lower, "same result twice");
++  }
++}
++// Eighths at 120 BPM: Hard keeps them, Medium takes the beats, Easy every other one.
++const eighths = Array.from({ length: 32 }, (_, i) => `  ${i * 96} = N ${i % 5} 0`);
++assert.deepEqual(["hard", "medium", "easy"].map((d) => readTrack(reduceTrack(eighths, d)).notes.length), [32, 16, 9]); // Easy also keeps the last note
++console.log("reduce: passed");
 diff --git a/scripts/vc-runtime.cjs b/scripts/vc-runtime.cjs
 index e6d1ade..6cd98e7 100644
 --- a/scripts/vc-runtime.cjs
@@ -962,10 +1127,10 @@ index e6d1ade..6cd98e7 100644
    }
 diff --git a/shared/chartStyle.js b/shared/chartStyle.js
 new file mode 100644
-index 0000000..7b45050
+index 0000000..892e3d3
 --- /dev/null
 +++ b/shared/chartStyle.js
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,364 @@
 +// Chart Studio: rewrites a five-fret track in a chosen charting style. Pure and
 +// deterministic: the same chart and choices always give the same result, and a
 +// choice left at "keep" leaves that side of the chart alone.
@@ -1041,7 +1206,7 @@ index 0000000..7b45050
 +  });
 +}
 +
-+function writeTrack(notes, others) {
++export function writeTrack(notes, others) {
 +  const lines = [];
 +  for (const note of notes) {
 +    for (const [fret, length] of [...note.frets].sort((a, b) => a[0] - b[0])) {
@@ -1232,7 +1397,8 @@ index 0000000..7b45050
 +      if (note.tap) return note;
 +      const was = played.get(note.tick);
 +      const natural = naturalHopo(note, notes[i - 1], resolution);
-+      const want = was === "hopo" ? note.frets.size === 1 : was === "strum" ? false : natural;
++      // A forced HOPO chord stays one.
++      const want = was === "hopo" ? true : was === "strum" ? false : natural;
 +      return { ...note, force: want !== natural };
 +    });
 +  }
@@ -1433,6 +1599,117 @@ index 96b122a..b5dac71 100644
  // ---------- star power and solos ----------
  
  // A part's final chart uses one take's star power and solos for every
+diff --git a/shared/reduce.js b/shared/reduce.js
+new file mode 100644
+index 0000000..a6be694
+--- /dev/null
++++ b/shared/reduce.js
+@@ -0,0 +1,105 @@
++// Makes Hard, Medium and Easy from a five-fret Expert track, the way a charter
++// reduces a chart: the same rhythm with the weaker notes taken out, fewer
++// frets, smaller chords. Pure and deterministic.
++import { naturalHopo, readTrack, writeTrack } from "./chartStyle.js";
++
++const OPEN = 7;
++
++// gap: seconds between notes. division: never closer than this note value.
++export const LEVELS = Object.freeze({
++  hard: { gap: 0.16, division: 12, frets: 5, chord: 2, span: 3 },
++  medium: { gap: 0.34, division: 8, frets: 4, chord: 2, span: 2 },
++  easy: { gap: 0.7, division: 4, frets: 3, chord: 1, span: 0 },
++});
++
++// How much a note deserves to stay: downbeats, then beats, then off-beats;
++// held notes and chords a little more.
++function weight(note, resolution) {
++  const on = (step) => note.tick % Math.round(step) === 0;
++  const beat = on(resolution * 4) ? 5 : on(resolution * 2) ? 4 : on(resolution) ? 3 : on(resolution / 2) ? 2 : on(resolution / 4) ? 1 : 0;
++  const held = Math.max(...note.frets.values()) >= resolution ? 0.6 : 0;
++  return beat + held + (note.frets.size > 1 ? 0.3 : 0);
++}
++
++function thin(notes, level, resolution, secondsAt) {
++  const closest = (resolution * 4) / level.division;
++  const order = notes.map((note, i) => i).sort((a, b) => weight(notes[b], resolution) - weight(notes[a], resolution) || a - b);
++  const kept = new Array(notes.length).fill(false);
++  const clashes = (i, j) => Math.abs(notes[i].tick - notes[j].tick) < closest - 1
++    || Math.abs(secondsAt(notes[i].tick) - secondsAt(notes[j].tick)) < level.gap * 0.96;
++  for (const i of order) {
++    let free = true;
++    for (let j = i - 1; j >= 0 && free; j--) {
++      if (kept[j]) { free = !clashes(i, j); break; }
++    }
++    for (let j = i + 1; j < notes.length && free; j++) {
++      if (kept[j]) { free = !clashes(i, j); break; }
++    }
++    kept[i] = free;
++  }
++  return notes.filter((_, i) => kept[i]);
++}
++
++const SPREAD = { 5: [0, 1, 2, 3, 4], 4: [0, 1, 2, 3, 3], 3: [0, 1, 1, 2, 2] };
++
++// Fewer frets, keeping the shape of the line: where the original went up or
++// down, the new one does too while there's a fret to go to.
++function refret(notes, level) {
++  const top = level.frets - 1;
++  let before = null;
++  return notes.map((note) => {
++    if (note.frets.has(OPEN)) {
++      const length = note.frets.get(OPEN);
++      before = null;
++      return level.frets < 5 ? { ...note, frets: new Map([[0, length]]) } : note;
++    }
++    const frets = [...note.frets.keys()].sort((a, b) => a - b);
++    const low = frets[0];
++    const length = Math.max(...note.frets.values());
++    if (frets.length > 1 && level.chord > 1) {
++      let high = frets[frets.length - 1];
++      const span = Math.min(high - low, level.span);
++      const from = Math.max(0, Math.min(low, top - span));
++      high = from + span;
++      before = null;
++      return { ...note, frets: new Map([[from, length], [high, length]]) };
++    }
++    let fret = SPREAD[level.frets][low];
++    if (before && low !== before.from && fret === before.to) {
++      const step = fret + (low > before.from ? 1 : -1);
++      if (step >= 0 && step <= top) fret = step;
++    }
++    before = { from: low, to: fret };
++    return { ...note, frets: new Map([[fret, length]]) };
++  });
++}
++
++/** One Expert track body reduced to "hard", "medium" or "easy". */
++export function reduceTrack(body, difficulty, { resolution = 192, secondsAt } = {}) {
++  const level = LEVELS[difficulty];
++  if (!level) return body;
++  const at = secondsAt || ((tick) => (tick / resolution) * 0.5);
++  const read = readTrack(body);
++  let notes = refret(thin(read.notes.map((note) => ({ ...note, tap: false, force: false })), level, resolution, at), level);
++  // Hard keeps the game's own HOPOs; Medium and Easy are all strummed.
++  if (difficulty !== "hard") {
++    notes = notes.map((note, i) => ({ ...note, force: naturalHopo(note, notes[i - 1], resolution) }));
++  }
++  // Sustains leave a sixteenth before the next note; very short ones go.
++  notes = notes.map((note, i) => {
++    const next = notes[i + 1];
++    const frets = new Map();
++    for (const [fret, length] of note.frets) {
++      let kept = length;
++      if (next) kept = Math.min(kept, next.tick - note.tick - resolution / 4);
++      frets.set(fret, kept >= resolution / 2 ? Math.floor(kept) : 0);
++    }
++    return { ...note, frets };
++  });
++  // Star Power phrases that lost every note go with them.
++  const others = read.others.filter((other) => {
++    const phrase = other.text.match(/^S\s+2\s+(\d+)/);
++    return !phrase || notes.some((note) => note.tick >= other.tick && note.tick < other.tick + Math.max(1, Number(phrase[1])));
++  });
++  return writeTrack(notes, others);
++}
 diff --git a/shared/vocalsRepair.js b/shared/vocalsRepair.js
 new file mode 100644
 index 0000000..7725f47
@@ -1940,12 +2217,13 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..d4f17da
+index 0000000..36c1f54
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1160 @@
+@@ -0,0 +1,1174 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
++import NextStep from "./studio/NextStep.jsx";
 +import { houseStyleKey } from "./studio/houseStyle.js";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
@@ -1963,7 +2241,7 @@ index 0000000..d4f17da
 +import { rbMissingForRecord } from "../services/rbExportCheck.js";
 +import { findSongLyrics, lookupSong } from "../services/lyricsLookup.js";
 +import {
-+  QUEUE_PARTS, exportSongsTo, getQueue, itemPercent, setQueueSettings, stopQueue, togglePauseAfterSong, queueApprovedVocals, queueMissingSongs, queuePartAvailable, queueSummary, replaceSong, runExport, toggleExportPause, cancelExport,
++  QUEUE_PARTS, exportSongsTo, getQueue, itemPercent, setQueueSettings, stopQueue, togglePauseAfterSong, queueApprovedVocals, queueMissingSongs, fillFromExpert, queuePartAvailable, queueSummary, replaceSong, runExport, toggleExportPause, cancelExport,
 +  saveBatchLyrics, setQueueManifest, setQueuePartSettings, startQueue, subscribeQueue,
 +} from "../services/generationQueue.js";
 +import { repairedVocals } from "../../shared/vocalsRepair.js";
@@ -2603,6 +2881,7 @@ index 0000000..d4f17da
 +      const records = [];
 +      const skipVocals = new Set();
 +      let failed = 0;
++      let reduced = 0;
 +      const waiting = [];
 +      let noLyrics = 0;
 +      const startedAt = Date.now();
@@ -2646,8 +2925,17 @@ index 0000000..d4f17da
 +          continue;
 +        }
 +        imported.current.set(row.key, record.id);
++        let reducedHere = 0;
++        try {
++          reducedHere = await fillFromExpert(record.id, picked);
++          if (reducedHere) record = await getSongRecord(record.id);
++        } catch (error) {
++          // Autochart writes them from the audio instead.
++          note(row.key, `Couldn't reduce from Expert: ${error?.message || error}`);
++        }
++        reduced += reducedHere;
 +        records.push(record);
-+        if (row.mp3) await refresh(row.key, record.id);
++        if (row.mp3 || reducedHere) await refresh(row.key, record.id);
 +        if (!(row.mp3 && row.matched === false)) note(row.key, "");
 +        const vocals = record.parts?.vocals;
 +        if (ignoredRef.current.has(row.key)) skipVocals.add(record.id);
@@ -2685,6 +2973,7 @@ index 0000000..d4f17da
 +      const queued = queueMissingSongs(records, { skipVocals, ...picked });
 +      if (queued && !stopPreparing.current) void startQueue();
 +      setStatus([
++        reduced ? `Made ${reduced} ${reduced === 1 ? "difficulty" : "difficulties"} from Expert` : "",
 +        tn(queued, "Queued {count} song", "Queued {count} songs"),
 +        waiting.length ? tn(waiting.length, "{count} set of lyrics to check", "{count} sets of lyrics to check") : "",
 +        noLyrics ? tn(noLyrics, "{count} with no lyrics found", "{count} with no lyrics found") : "",
@@ -2808,6 +3097,8 @@ index 0000000..d4f17da
 +        )}
 +      </aside>
 +      <div className="batch-main">
++        <NextStep quick={quick} source={source} finished={finishedFolder} songs={shown.length} incomplete={shown.length - complete}
++          pending={sendingNow ? 0 : pending} running={queue.running} preparing={preparing} saving={Boolean(queue.saving) || Boolean(sendingNow)} />
 +        <div className="batch-actions">
 +          <button type="button" className="btn-primary" disabled={busy || queue.running || !shown.some(wanted)} onClick={() => fill(quick)}>
 +            <I.boltFill aria-hidden="true" />
@@ -3341,6 +3632,50 @@ index 0000000..a46243c
 +    </div>
 +  );
 +}
+diff --git a/src/pages/studio/NextStep.jsx b/src/pages/studio/NextStep.jsx
+new file mode 100644
+index 0000000..862bc46
+--- /dev/null
++++ b/src/pages/studio/NextStep.jsx
+@@ -0,0 +1,38 @@
++import "./studio.css";
++
++// The one thing to do now on Batch charting and Quick chart, with where that
++// sits in the four steps.
++export function nextStep({ quick, source, finished, songs, incomplete, pending, running, preparing, saving }) {
++  const what = quick ? "MP3 folder" : "songs folder";
++  if (!source) return { at: 0, text: `Choose your ${what} on the left.` };
++  if (!finished) return { at: 1, text: "Choose a finished folder on the left. Completed songs are saved there." };
++  if (preparing) return { at: 2, text: quick ? "Reading your files and looking up song details." : "Getting the songs ready." };
++  if (running) return { at: 2, text: "Charting. You can leave it running; Pause and Stop are next to the chart button." };
++  if (saving) return { at: 3, text: "Saving finished songs." };
++  if (pending) {
++    const left = incomplete ? ` ${incomplete} ${incomplete === 1 ? "other still needs" : "others still need"} charts.` : "";
++    return { at: 3, text: `${pending} ${pending === 1 ? "song is" : "songs are"} ready. Press the Export button below.${left}` };
++  }
++  if (!songs) return { at: 0, text: quick ? "No MP3s in that folder yet. Add some, then press Scan folder." : "No songs in that folder yet. Add some, then press Scan folder." };
++  if (incomplete) {
++    return { at: 2, text: `${incomplete} ${incomplete === 1 ? "song needs" : "songs need"} charts. Pick instruments and difficulties, then press ${quick ? "Chart MP3 files" : "Fill in missing difficulty charts"}.` };
++  }
++  return { at: 4, text: "All done. Add more songs and press Scan folder whenever you like." };
++}
++
++export default function NextStep(props) {
++  const { at, text } = nextStep(props);
++  const steps = [props.quick ? "MP3 folder" : "Songs folder", "Finished folder", "Chart", "Export"];
++  return (
++    <div className="next-step">
++      <ol>
++        {steps.map((label, i) => (
++          <li key={label} className={i < at ? "done" : i === at ? "now" : ""} aria-current={i === at ? "step" : undefined}>
++            <b>{i < at ? "✓" : i + 1}</b>{label}
++          </li>
++        ))}
++      </ol>
++      <p>{text}</p>
++    </div>
++  );
++}
 diff --git a/src/pages/studio/Preview.jsx b/src/pages/studio/Preview.jsx
 new file mode 100644
 index 0000000..e23c2a1
@@ -3477,10 +3812,10 @@ index 0000000..e23c2a1
 +}
 diff --git a/src/pages/studio/Studio.jsx b/src/pages/studio/Studio.jsx
 new file mode 100644
-index 0000000..d2c5e5f
+index 0000000..025deeb
 --- /dev/null
 +++ b/src/pages/studio/Studio.jsx
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,356 @@
 +// Chart Studio: restyle a chart's HOPOs, strums, taps, chords and sustains,
 +// compare it with the original, and save it as a new "(ALT)" take.
 +
@@ -3489,7 +3824,7 @@ index 0000000..d2c5e5f
 +import { versionLeadInMs } from "../../../shared/projectFile.js";
 +import { getAllSongRecords, getRecordAudioUrl, getSongRecord, updateSongRecord } from "../../services/songLibrary.js";
 +import { askConfirm } from "../../components/ConfirmDialog.jsx";
-+import { applyStyle, context } from "./apply.js";
++import { applyStyle, context, reduceFromExpert } from "./apply.js";
 +import { CHECKS, CONTROLS, PRESETS } from "./presets.js";
 +import { guitarTakes, takeTrack } from "./chartData.js";
 +import { Density, Highway, WINDOW_SECONDS, drawable } from "./Preview.jsx";
@@ -3651,6 +3986,29 @@ index 0000000..d2c5e5f
 +      + (failed ? ` ${failed} couldn't be changed.` : ""));
 +  };
 +
++  // Hard, Medium and Easy that could be reduced from Expert: empty slots, and
++  // ones the model wrote from the audio.
++  const lower = useMemo(() => (record ? {
++    missing: reduceFromExpert(record).made,
++    generated: reduceFromExpert(record, { replaceGenerated: true, fillEmpty: false }).made,
++  } : null), [record]);
++  const reduce = async (options) => {
++    setSaving(true);
++    setMessage("");
++    try {
++      const fresh = await getSongRecord(record.id);
++      const { patch, made } = reduceFromExpert(fresh, options);
++      if (!patch) throw new Error("There's nothing to make.");
++      await updateSongRecord(fresh.id, patch);
++      setRecord(await getSongRecord(fresh.id));
++      setMessage(`Saved ${made} ${made === 1 ? "difficulty" : "difficulties"} made from Expert. ${made === 1 ? "It's" : "They're"} now what gets exported.`);
++    } catch (error) {
++      setMessage(`Couldn't save: ${error.message}`);
++    } finally {
++      setSaving(false);
++    }
++  };
++
 +  if (!active) return null;
 +  const shown = (songs || []).filter((song) => `${song.title} ${song.artist}`.toLowerCase().includes(query.trim().toLowerCase()));
 +  const preset = PRESETS.find((item) => same(item.style, style));
@@ -3685,6 +4043,17 @@ index 0000000..d2c5e5f
 +          : !take ? <p className="studio-empty">This song has no guitar chart yet. Make one on the Project page first.</p>
 +            : (
 +              <>
++                {(lower.missing > 0 || lower.generated > 0) && (
++                  <section className="studio-lower">
++                    <h2>Missing difficulties</h2>
++                    <p className="studio-dim">Charters make Hard, Medium and Easy by reducing Expert: same rhythm, fewer notes and frets. Guitar and bass, instant.</p>
++                    <div className="studio-chips">
++                      {lower.missing > 0 && <button type="button" className="btn-primary" disabled={saving} onClick={() => reduce({})}>Make the {lower.missing} missing from Expert</button>}
++                      {lower.generated > 0 && <button type="button" className="btn-quiet" disabled={saving} onClick={() => reduce({ replaceGenerated: true, fillEmpty: false })}>Redo {lower.generated} audio-written from Expert</button>}
++                    </div>
++                  </section>
++                )}
++
 +                <section>
 +                  <h2>2. Pick a chart from {record.meta?.title}</h2>
 +                  <div className="studio-chips">
@@ -3805,20 +4174,26 @@ index 0000000..d2c5e5f
 +}
 diff --git a/src/pages/studio/StylePicker.jsx b/src/pages/studio/StylePicker.jsx
 new file mode 100644
-index 0000000..dd1fadf
+index 0000000..a0c9834
 --- /dev/null
 +++ b/src/pages/studio/StylePicker.jsx
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,70 @@
 +import { useState } from "react";
 +import { CONTROLS, PRESETS } from "./presets.js";
 +import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
-+import { houseStyle, setHouseStyle } from "./houseStyle.js";
++import { houseStyle, lowerFromExpert, setHouseStyle, setLowerFromExpert } from "./houseStyle.js";
 +import "./studio.css";
 +
 +const same = (a, b) => Object.keys(DEFAULT_STYLE).every((key) => a[key] === b[key]);
 +
 +export default function StylePicker({ disabled, onChange }) {
 +  const [style, setStyle] = useState(houseStyle);
++  const [fromExpert, setFromExpert] = useState(lowerFromExpert);
++  const chooseLower = (on) => {
++    setFromExpert(on);
++    setLowerFromExpert(on);
++    onChange?.();
++  };
 +  const preset = PRESETS.find((item) => same(item.style, style));
 +  const choose = (next) => {
 +    setStyle(next);
@@ -3827,8 +4202,20 @@ index 0000000..dd1fadf
 +  };
 +  return (
 +    <div className="house-style">
++      <div className="lower-source">
++        <b>Guitar and bass Hard, Medium, Easy</b>
++        <div className="studio-chips" role="group" aria-label="How lower difficulties are made">
++          <button type="button" className="batch-chip" aria-pressed={fromExpert} disabled={disabled} onClick={() => chooseLower(true)}>Follow the Expert chart</button>
++          <button type="button" className="batch-chip" aria-pressed={!fromExpert} disabled={disabled} onClick={() => chooseLower(false)}>Write from the audio</button>
++        </div>
++      </div>
++      <p className="studio-dim">
++        {fromExpert
++          ? "Reduced from the song's Expert the way charters do it: same rhythm, fewer notes and frets. Instant, and always in time with Expert."
++          : "Autochart listens to the song and writes each difficulty on its own."}
++      </p>
 +      <label>
-+        <b>Guitar charting style for new difficulties</b>
++        <b>Charting style</b>
 +        <select value={preset?.id || "own"} disabled={disabled}
 +          onChange={(event) => choose(PRESETS.find((item) => item.id === event.target.value)?.style || style)}>
 +          {PRESETS.map((item) => <option key={item.id} value={item.id}>{item.id === "asis" ? "As generated" : item.name}</option>)}
@@ -3837,7 +4224,7 @@ index 0000000..dd1fadf
 +      </label>
 +      <p className="studio-dim">
 +        {preset?.id === "asis" ? "Exactly what Autochart writes." : preset?.blurb || "Your own settings."}
-+        {" "}Applied when you export. Difficulties your songs already had are never changed.
++        {" "}For new guitar and bass difficulties, applied when you export. Difficulties your songs already had are never changed, and Easy and Medium never get extra HOPOs or taps.
 +      </p>
 +      <details className="studio-fine">
 +        <summary>HOPOs, taps, chords, sustains…</summary>
@@ -3863,17 +4250,18 @@ index 0000000..dd1fadf
 +}
 diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
 new file mode 100644
-index 0000000..1a31e56
+index 0000000..98b92de
 --- /dev/null
 +++ b/src/pages/studio/apply.js
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,302 @@
 +// Making ALT takes of a song in a style. Pure: the caller saves the patch.
 +import { DEFAULT_STYLE, styleTrack, trackStats } from "../../../shared/chartStyle.js";
++import { reduceTrack } from "../../../shared/reduce.js";
 +import { barTicksFromSyncLines, placeInstrumentStarPower } from "../../../shared/starPowerRules.js";
-+import { chartTiming, tickToMs } from "../../../shared/partTracks.js";
++import { chartTiming, partSectionName, partSlotIds, tickToMs } from "../../../shared/partTracks.js";
 +import { buildFinalArrangementList, finalSlotsFromRecord } from "../../services/finalChart.js";
 +import { newVersionId } from "../../services/songSchema.js";
-+import { altName, guitarTakes, replaceTrack, takeTrack } from "./chartData.js";
++import { altName, guitarTakes, replaceTrack, sectionBody, takeTrack } from "./chartData.js";
 +
 +export const DIFFICULTIES = ["expert", "hard", "medium", "easy"];
 +
@@ -3927,7 +4315,7 @@ index 0000000..1a31e56
 +    const settings = context(source);
 +    const body = styleTrack(part.body, style, settings);
 +    // A style that changes nothing here needs no copy.
-+    if (!takeId && body.join("\n") === styleTrack(part.body, {}, settings).join("\n")) continue;
++    if (body.join("\n") === styleTrack(part.body, {}, settings).join("\n") && (!takeId || !assign)) continue;
 +    const name = altName(source, taken);
 +    taken.add(name);
 +    const meta = { ...(source.meta || {}) };
@@ -3964,11 +4352,22 @@ index 0000000..1a31e56
 + * Quick chart. The song's own difficulties and hand edits are left alone.
 + * Returns a patch for the song, or null when there's nothing to change.
 + */
++// Easy and Medium are for learning: a style never adds HOPOs, taps or extra
++// chords to them. Taking them away still applies.
++export function styleFor(difficulty, style) {
++  if (difficulty !== "easy" && difficulty !== "medium") return style;
++  return {
++    ...style,
++    hopo: ["strum", "natural"].includes(style.hopo) ? style.hopo : "keep",
++    taps: style.taps === "none" ? "none" : "keep",
++    chords: style.chords === "accents" ? "keep" : style.chords,
++  };
++}
++
 +export function styleNewTakes(record, style, { now = Date.now(), newId = () => newVersionId("alt") } = {}) {
 +  const all = guitarTakes(record);
 +  const slots = finalSlotsFromRecord(record, record.versions || []);
 +  const plain = Object.keys(DEFAULT_STYLE).every((key) => (style[key] ?? DEFAULT_STYLE[key]) === DEFAULT_STYLE[key]);
-+  const styleKey = JSON.stringify(style);
 +  const next = { ...slots };
 +  let versions = record.versions || [];
 +  let changed = false;
@@ -3982,16 +4381,184 @@ index 0000000..1a31e56
 +      if (slotted.id !== source.id) { next[difficulty] = source.id; changed = true; }
 +      continue;
 +    }
-+    if (slotted.meta?.altStyle === styleKey) continue;
-+    const { patch, made } = applyStyle({ ...record, versions }, style, { takeId: source.id, assign: false, now, newId });
++    const forThis = styleFor(difficulty, style);
++    if (slotted.meta?.altStyle === JSON.stringify(forThis)) continue;
++    const { patch, made } = applyStyle({ ...record, versions }, forThis, { takeId: source.id, assign: false, now, newId });
 +    versions = patch.versions;
 +    for (const item of made) { next[difficulty] = item.id; changed = true; }
++    // The new style leaves this one as it was generated.
++    if (!made.length && slotted.id !== source.id) { next[difficulty] = source.id; changed = true; }
 +  }
-+  return changed ? { versions, arrangements: buildFinalArrangementList(record, next, versions) } : null;
++  const parts = styleNewBass(record, style, { plain, now, newId });
++  if (!changed && !parts) return null;
++  return {
++    ...(changed ? { versions, arrangements: buildFinalArrangementList(record, next, versions) } : {}),
++    ...(parts ? { parts } : {}),
++  };
++}
++
++// The same for generated bass, which keeps its takes and slots apart from the
++// guitar's. Returns the record's new `parts`, or null.
++function styleNewBass(record, style, { plain, now, newId }) {
++  const bass = record.parts?.bass;
++  if (!bass?.takes?.length) return null;
++  const slots = partSlotIds(record, "bass");
++  const next = { ...slots };
++  let takes = bass.takes;
++  let changed = false;
++  const choose = (difficulty, id) => { if (next[difficulty] !== id) { next[difficulty] = id; changed = true; } };
++  for (const difficulty of DIFFICULTIES) {
++    const slotted = takes.find((item) => item.id === slots[difficulty]);
++    if (!slotted) continue;
++    const source = original(slotted, takes);
++    if (!isFresh(source)) continue;
++    const forThis = styleFor(difficulty, style);
++    const styleKey = JSON.stringify(forThis);
++    if (plain) { choose(difficulty, source.id); continue; }
++    if (slotted.meta?.altStyle === styleKey) continue;
++    const found = [source.settings?.difficulty, difficulty, ...DIFFICULTIES].filter(Boolean)
++      .map((name) => ({ section: partSectionName("bass", name), body: sectionBody(source.chart?.text, partSectionName("bass", name)) }))
++      .find((track) => track.body?.some((line) => /=\s*N\s/.test(line)));
++    if (!found) continue;
++    const settings = { ...context(source), difficulty };
++    const body = styleTrack(found.body, forThis, settings);
++    if (body.join("\n") === styleTrack(found.body, {}, settings).join("\n")) { choose(difficulty, source.id); continue; }
++    const name = altName(source, new Set(takes.map((item) => item.name)));
++    const meta = { ...(source.meta || {}) };
++    delete meta.customName;
++    const made = {
++      ...source,
++      id: newId(),
++      name,
++      parentId: source.id,
++      createdAt: now,
++      updatedAt: now,
++      meta: { ...meta, edited: true, editedFromId: source.id, altStyle: styleKey, noteCount: trackStats(body, settings).notes },
++      chart: { ...source.chart, text: replaceTrack(source.chart.text, found.section, body) },
++    };
++    takes = [...takes, made];
++    choose(difficulty, made.id);
++  }
++  return changed ? { ...record.parts, bass: { ...bass, takes, slots: next } } : null;
++}
++
++export const LOWER = ["hard", "medium", "easy"];
++const SECTION_NOTE = /=\s*N\s/;
++
++// The chart text with a section holding `body`, added when it isn't there.
++function withSection(text, section, body) {
++  if (sectionBody(text, section)) return replaceTrack(text, section, body);
++  return `${text.replace(/\s*$/, "")}\n[${section}]\n{\n${body.join("\n")}\n}\n`;
++}
++
++// A take of `difficulty` reduced from the Expert take, or null when the
++// Expert has nothing to reduce.
++function reducedTake(expert, part, difficulty, { now, id, taken }) {
++  const body = sectionBody(expert.chart?.text, partSectionName(part, "expert"));
++  if (!body?.some((line) => SECTION_NOTE.test(line))) return null;
++  const settings = { ...context(expert), difficulty };
++  const lower = reduceTrack(body, difficulty, settings);
++  if (!lower.some((line) => SECTION_NOTE.test(line))) return null;
++  const level = difficulty[0].toUpperCase() + difficulty.slice(1);
++  let name = `${level} from Expert`;
++  for (let i = 2; taken.has(name); i++) name = `${level} from Expert ${i}`;
++  taken.add(name);
++  const meta = { ...(expert.meta || {}) };
++  delete meta.customName;
++  delete meta.edited;
++  delete meta.editedFromId;
++  delete meta.altStyle;
++  return {
++    id,
++    name,
++    source: "generated",
++    status: "charted",
++    parentId: expert.id,
++    createdAt: now,
++    updatedAt: now,
++    settings: { ...(expert.settings || {}), difficulty },
++    meta: { ...meta, reducedFrom: expert.id, noteCount: trackStats(lower, settings).notes },
++    chart: { ...expert.chart, text: withSection(expert.chart.text, partSectionName(part, difficulty), lower) },
++  };
++}
++
++/**
++ * Hard, Medium and Easy made from each part's Expert (guitar and bass). Empty
++ * slots are filled; with `replaceGenerated`, slots holding a take the model
++ * made from the audio are swapped too. The song's own difficulties and hand
++ * edits are never touched. Returns { patch, made } (patch null when nothing).
++ */
++export function reduceFromExpert(record, {
++  parts = ["guitar", "bass"], difficulties = LOWER, replaceGenerated = false, fillEmpty = true,
++  now = Date.now(), newId = () => newVersionId("alt"),
++} = {}) {
++  const patch = {};
++  let made = 0;
++  const wanted = LOWER.filter((difficulty) => difficulties.includes(difficulty));
++  // Whether a slot may be given a reduction.
++  const open = (slotted, takes) => {
++    if (!slotted) return fillEmpty;
++    if (!replaceGenerated) return false;
++    const source = original(slotted, takes);
++    return isFresh(source) && !source.meta?.reducedFrom;
++  };
++
++  if (parts.includes("guitar")) {
++    let versions = record.versions || [];
++    const all = guitarTakes(record);
++    const slots = finalSlotsFromRecord(record, versions);
++    const expert = all.find((item) => item.id === slots.expert)
++      || all.find((item) => (item.settings?.difficulty || "expert") === "expert" && !item.meta?.altStyle);
++    const next = { ...slots };
++    let changed = false;
++    for (const difficulty of expert ? wanted : []) {
++      const slotted = all.find((item) => item.id === slots[difficulty]);
++      // A difficulty the song came with, slotted or not, is used as it is.
++      const own = all.find((item) => item.importedFrom && item.settings?.difficulty === difficulty);
++      if (own && !slotted) continue;
++      if (!open(slotted, all)) continue;
++      const take = reducedTake(expert, "guitar", difficulty, { now: now + made, id: newId(), taken: new Set(versions.map((item) => item.name)) });
++      if (!take) continue;
++      versions = [...versions, take];
++      next[difficulty] = take.id;
++      changed = true;
++      made += 1;
++    }
++    if (changed) Object.assign(patch, { versions, arrangements: buildFinalArrangementList(record, next, versions) });
++  }
++
++  if (parts.includes("bass")) {
++    const slots = partSlotIds(record, "bass");
++    const bass = record.parts?.bass || {};
++    let takes = bass.takes || [];
++    // The song's own Expert bass, or one made here.
++    let expert = takes.find((item) => item.id === slots.expert);
++    if (!expert && slots.expert === "bass_imported_expert") {
++      const imported = guitarTakes(record).find((item) => item.importedFrom);
++      const text = imported?.chart?.text || record.chart?.text;
++      expert = text ? { ...(imported || {}), id: slots.expert, settings: { ...(imported?.settings || {}), difficulty: "expert" }, meta: { ...(imported?.meta || {}) }, chart: { text } } : null;
++    }
++    const next = { ...slots };
++    let changed = false;
++    for (const difficulty of expert ? wanted : []) {
++      const slotted = takes.find((item) => item.id === slots[difficulty]);
++      // An imported track sits in the slot under its own id.
++      if (slots[difficulty] && !slotted) continue;
++      if (!open(slotted, takes)) continue;
++      const take = reducedTake(expert, "bass", difficulty, { now: now + made, id: newId(), taken: new Set(takes.map((item) => item.name)) });
++      if (!take) continue;
++      takes = [...takes, take];
++      next[difficulty] = take.id;
++      changed = true;
++      made += 1;
++    }
++    if (changed) patch.parts = { ...(record.parts || {}), bass: { ...bass, takes, slots: next } };
++  }
++  return { patch: made ? patch : null, made };
 +}
 diff --git a/src/pages/studio/chartData.js b/src/pages/studio/chartData.js
 new file mode 100644
-index 0000000..3cbd965
+index 0000000..0708e9c
 --- /dev/null
 +++ b/src/pages/studio/chartData.js
 @@ -0,0 +1,43 @@
@@ -3999,7 +4566,7 @@ index 0000000..3cbd965
 +
 +const DIFFICULTIES = ["expert", "hard", "medium", "easy"];
 +
-+function sectionBody(chartText, name) {
++export function sectionBody(chartText, name) {
 +  const lines = String(chartText || "").split(/\r?\n/);
 +  const section = findSection(lines, name);
 +  return section ? lines.slice(section.bodyStart, section.bodyEnd) : null;
@@ -4048,14 +4615,32 @@ index 0000000..7836927
 +export { withImportedGuitarTakes } from "../../../shared/finalSlots.js";
 diff --git a/src/pages/studio/houseStyle.js b/src/pages/studio/houseStyle.js
 new file mode 100644
-index 0000000..6b52a64
+index 0000000..f8190dd
 --- /dev/null
 +++ b/src/pages/studio/houseStyle.js
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,46 @@
 +// The style new difficulties get in Batch charting and Quick chart.
 +import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
 +
 +const KEY = "autochart.alt.style";
++const LOWER_KEY = "autochart.alt.lower";
++
++/** Whether Hard, Medium and Easy are reduced from Expert (the default). */
++export function lowerFromExpert() {
++  try {
++    return globalThis.localStorage?.getItem(LOWER_KEY) !== "audio";
++  } catch {
++    return true;
++  }
++}
++
++export function setLowerFromExpert(on) {
++  try {
++    globalThis.localStorage?.setItem(LOWER_KEY, on ? "expert" : "audio");
++  } catch {
++    // Not kept between launches.
++  }
++}
 +
 +export function houseStyle() {
 +  try {
@@ -4073,10 +4658,12 @@ index 0000000..6b52a64
 +  }
 +}
 +
-+/** "" while nothing is chosen. */
++/** "" while nothing is changed from the defaults. */
 +export function houseStyleKey() {
 +  const style = houseStyle();
-+  return Object.keys(DEFAULT_STYLE).every((key) => style[key] === DEFAULT_STYLE[key]) ? "" : JSON.stringify(style);
++  const plain = Object.keys(DEFAULT_STYLE).every((key) => style[key] === DEFAULT_STYLE[key]);
++  const key = plain ? "" : JSON.stringify(style);
++  return lowerFromExpert() ? key : `${key} audio`;
 +}
 diff --git a/src/pages/studio/presets.js b/src/pages/studio/presets.js
 new file mode 100644
@@ -4129,10 +4716,10 @@ index 0000000..27ce07f
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..7e37cf7
+index 0000000..1bc34e6
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,81 @@
 +.studio { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 0; height: 100%; color: var(--text); }
 +.studio h2 { font-size: var(--fs-lg); margin: 0 0 var(--sp-3); }
 +.studio-dim { color: var(--text-dim); font-size: var(--fs-sm); margin: var(--sp-2) 0 0; }
@@ -4201,6 +4788,19 @@ index 0000000..7e37cf7
 +.house-style fieldset .studio-control { grid-template-columns: 200px 1fr; }
 +.house-style .studio-dim { margin: var(--sp-1) 0 0; }
 +.house-style summary { font-size: var(--fs-sm); }
++
++.next-step { margin-bottom: 12px; }
++.next-step ol { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; margin: 0 0 6px; padding: 0; opacity: .95; }
++.next-step li { display: flex; align-items: center; gap: 7px; font-size: 13px; opacity: .55; }
++.next-step li b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid currentColor; font-size: 11px; }
++.next-step li.done { opacity: .85; }
++.next-step li.now { opacity: 1; font-weight: 600; }
++.next-step li.now b { background: var(--accent, #ffc7ee); border-color: var(--accent, #ffc7ee); color: #241a2b; }
++.next-step p { margin: 0; font-size: 13px; }
++
++.lower-source { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
++
++.studio-lower h2 { margin-bottom: 2px; }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
 index 0000000..1a55aac
@@ -4471,15 +5071,15 @@ index 2693f9d..527a0ea 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..53a3c65 100644
+index 2868825..56b2f41 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
 @@ -22,6 +22,8 @@ import { engineFailureMessage } from "../lib/engineErrors.js";
  import { lyricSetPatch } from "../pages/generate/vocals/LyricSets.jsx";
  import { FINAL_SLOT_ORDER } from "./finalChart.js";
  import { ensureFinalVersionSaved } from "./finalChartSave.js";
-+import { styleNewTakes } from "../pages/studio/apply.js";
-+import { houseStyle } from "../pages/studio/houseStyle.js";
++import { reduceFromExpert, styleNewTakes } from "../pages/studio/apply.js";
++import { houseStyle, lowerFromExpert } from "../pages/studio/houseStyle.js";
  import {
    cancelGeneration,
    chooseExportFolder,
@@ -4510,7 +5110,7 @@ index 2868825..53a3c65 100644
        },
        open: items.some((item) => item.runs.some((run) => run.status === "waiting")),
      };
-@@ -1132,6 +1138,141 @@ export async function queueMissingDifficulties(songId, missing = {}) {
+@@ -1132,6 +1138,161 @@ export async function queueMissingDifficulties(songId, missing = {}) {
    return queueMissingDifficultiesBatch([{ songId, missing }]);
  }
  
@@ -4583,12 +5183,32 @@ index 2868825..53a3c65 100644
 +  return queued;
 +}
 +
++// Fills the picked guitar and bass difficulties from the song's Expert, when
++// that's how lower difficulties are made. Returns how many were made.
++export async function fillFromExpert(songId, { parts, difficulties }) {
++  if (!lowerFromExpert()) return 0;
++  const record = await getSongRecord(songId);
++  if (!record) return 0;
++  const { patch, made } = reduceFromExpert(record, { parts, difficulties });
++  if (patch) await updateSongRecord(songId, patch);
++  return made;
++}
++
 +// Writes songs into Batch charting's finished folder. Returns the ids written
 +// and the first failure.
 +// The song with the chosen charting style on the difficulties made for it.
 +async function inHouseStyle(songId) {
-+  const record = await getSongRecord(songId);
++  let record = await getSongRecord(songId);
 +  if (!record) return record;
++  if (lowerFromExpert()) {
++    // Expert that was written just now (from an MP3, say) has its lower
++    // difficulties reduced from it before they go out.
++    const lower = reduceFromExpert(record, { replaceGenerated: true, fillEmpty: false });
++    if (lower.patch) {
++      await updateSongRecord(songId, lower.patch);
++      record = await getSongRecord(songId);
++    }
++  }
 +  const patch = styleNewTakes(record, houseStyle());
 +  if (!patch) return record;
 +  await updateSongRecord(songId, patch);
@@ -4652,7 +5272,7 @@ index 2868825..53a3c65 100644
  // Turns a part off or on for one waiting song only.
  export function toggleQueueItemPart(songId, part) {
    const item = getQueue().items.find((candidate) => candidate.songId === songId);
-@@ -1186,12 +1327,12 @@ export function togglePauseAfterSong() {
+@@ -1186,12 +1347,12 @@ export function togglePauseAfterSong() {
  const WATCHED_EVENTS = new Set(["stage", "log", "partial_chart", "analysis_audio", "runtime_fallback", "song_map"]);
  
  export function queueJobIdFor(songId) {
@@ -4667,7 +5287,7 @@ index 2868825..53a3c65 100644
    const part = run.part || "guitar";
    const gen = state.generators[part];
    const cfg = state.settings.parts[part];
-@@ -1218,8 +1359,9 @@ export function queueRunByJob(jobId) {
+@@ -1218,8 +1379,9 @@ export function queueRunByJob(jobId) {
  // ---------- execution ----------
  
  function handleEvent(event) {
@@ -4679,7 +5299,7 @@ index 2868825..53a3c65 100644
    if (WATCHED_EVENTS.has(event.type)) {
      const key = event.type === "song_map"
        ? `song_map:${event.kind}:${event.final ? "final" : event.from || 0}`
-@@ -1426,7 +1568,7 @@ async function runPartJob(item, run) {
+@@ -1426,7 +1588,7 @@ async function runPartJob(item, run) {
    item.onCpu = false;
    item.saved = false;
    item.saveError = "";
@@ -4688,7 +5308,7 @@ index 2868825..53a3c65 100644
    emit();
    try {
      if (run.part === "vocals" && state.settings.parts.vocals.mode === "sing") {
-@@ -1465,7 +1607,7 @@ async function runPartJob(item, run) {
+@@ -1465,7 +1627,7 @@ async function runPartJob(item, run) {
        error: run.error,
      });
    } finally {
@@ -4697,7 +5317,7 @@ index 2868825..53a3c65 100644
      item.stage = "";
      plan(item);
      changed();
-@@ -1519,21 +1661,27 @@ export async function startQueue() {
+@@ -1519,21 +1681,27 @@ export async function startQueue() {
    keepAwake(true);
    const unsubscribe = subscribeGenerationEvents(handleEvent);
    try {
@@ -4738,7 +5358,7 @@ index 2868825..53a3c65 100644
    } finally {
      unsubscribe();
      keepAwake(false);
-@@ -1558,7 +1706,7 @@ export function stopQueue() {
+@@ -1558,7 +1726,7 @@ export function stopQueue() {
    state.pauseAfterSong = false;
    emit();
    wakeStop?.();
@@ -4747,7 +5367,7 @@ index 2868825..53a3c65 100644
  }
  
  export function retryQueueItem(songId, { cpu = false } = {}) {
-@@ -1612,6 +1760,85 @@ function rb3PackQueueFormat(formatId) {
+@@ -1612,6 +1780,85 @@ function rb3PackQueueFormat(formatId) {
  
  let exportQueueLock = false;
  
@@ -4833,7 +5453,7 @@ index 2868825..53a3c65 100644
  // Export all queued songs that aren't generating now and have a chart. RB3
  // formats pre-flight missing difficulties first; filling copies them in the
  // exported file only. One batch at a time, including the early returns.
-@@ -1632,6 +1859,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1632,6 +1879,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
    const targets = [];
    for (const item of getQueue().items) {
      if (item.runs.some((run) => run.status === "running")) continue;
@@ -4842,7 +5462,7 @@ index 2868825..53a3c65 100644
      let record = null;
      try {
        record = await getSongRecord(item.songId);
-@@ -1696,6 +1925,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1696,6 +1945,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
    let failed = 0;
    let filledTotal = 0;
    const total = targets.length;
@@ -4850,7 +5470,7 @@ index 2868825..53a3c65 100644
    state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
    emit();
    let unsubscribeProgress = () => {};
-@@ -1743,6 +1973,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1743,6 +1993,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
        done = total;
      } else {
        for (const target of targets) {
