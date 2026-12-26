@@ -1,0 +1,8 @@
+name: Lookup test
+on: { push: { branches: [lookup-test] } }
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node t/run.mjs
