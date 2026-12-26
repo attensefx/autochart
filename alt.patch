@@ -2396,10 +2396,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..d679d6d
+index 0000000..17d8809
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1174 @@
+@@ -0,0 +1,1176 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import NextStep from "./studio/NextStep.jsx";
@@ -2818,7 +2818,9 @@ index 0000000..d679d6d
 +      .filter((item) => item.runs.length && item.runs.every((run) => run.status === "done") && !waiting.has(item.songId))
 +      .map((item) => item.songId));
 +    const ready = new Map(rowsRef.current
-+      .filter((row) => imported.current.has(row.key) && (settled(row) || done.has(imported.current.get(row.key))))
++      // A song brought in here is ready once nothing picked is missing, even
++      // when other instruments still are.
++      .filter((row) => imported.current.has(row.key) && (settled(row) || !wanted(row) || done.has(imported.current.get(row.key))))
 +      .filter((row) => video || !row.videoBytes)
 +      .map((row) => [imported.current.get(row.key), sentMark(row)]));
 +    const todo = [...ready.keys()].filter((id) => sent.current.get(id) !== ready.get(id));
@@ -3153,7 +3155,7 @@ index 0000000..d679d6d
 +      if (queued && !stopPreparing.current) void startQueue();
 +      setStatus([
 +        reduced ? `Made ${reduced} ${reduced === 1 ? "difficulty" : "difficulties"} from Expert` : "",
-+        tn(queued, "Queued {count} song", "Queued {count} songs"),
++        queued || !reduced ? tn(queued, "Queued {count} song", "Queued {count} songs") : "",
 +        waiting.length ? tn(waiting.length, "{count} set of lyrics to check", "{count} sets of lyrics to check") : "",
 +        noLyrics ? tn(noLyrics, "{count} with no lyrics found", "{count} with no lyrics found") : "",
 +        failed ? tn(failed, "{count} couldn't be imported", "{count} couldn't be imported") : "",
@@ -3276,7 +3278,7 @@ index 0000000..d679d6d
 +        )}
 +      </aside>
 +      <div className="batch-main">
-+        <NextStep quick={quick} source={source} finished={finishedFolder} songs={shown.length} incomplete={shown.length - complete}
++        <NextStep quick={quick} source={source} finished={finishedFolder} songs={shown.length} incomplete={shown.filter(wanted).length}
 +          pending={sendingNow ? 0 : pending} running={queue.running} preparing={preparing} saving={Boolean(queue.saving) || Boolean(sendingNow)} />
 +        <div className="batch-actions">
 +          <button type="button" className="btn-primary" disabled={busy || queue.running || !shown.some(wanted)} onClick={() => fill(quick)}>
