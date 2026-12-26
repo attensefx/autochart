@@ -324,6 +324,20 @@ index 81301b9..ad929fb 100644
      "publish": null,
      "icon": "public/app-icon.png",
      "asar": false,
+diff --git a/scripts/vc-runtime.cjs b/scripts/vc-runtime.cjs
+index e6d1ade..6cd98e7 100644
+--- a/scripts/vc-runtime.cjs
++++ b/scripts/vc-runtime.cjs
+@@ -577,7 +577,8 @@ function verifyLoadedVcRuntimeDlls(appOutDir, { platform = process.platform, arc
+   const nativeDir = path.join(appDir, NATIVE_BINDING_RELATIVE);
+   const ortPackage = path.join(appDir, "node_modules", "onnxruntime-node");
+   const nodeExe = path.join(resourcesDir, "node-runtime", "node.exe");
+-  const electronExe = path.join(path.dirname(resourcesDir), "Autochart.exe");
++  // electron-builder names the app's executable after its product name.
++  const electronExe = path.join(path.dirname(resourcesDir), `${require("../package.json").build.productName}.exe`);
+   for (const [label, executable] of [["Bundled Node", nodeExe], ["Electron-as-node", electronExe]]) {
+     if (!fs.existsSync(executable)) throw new Error(`${label} executable is missing: ${executable}`);
+   }
 diff --git a/shared/fillMissing.js b/shared/fillMissing.js
 new file mode 100644
 index 0000000..d344a31
