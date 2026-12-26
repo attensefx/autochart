@@ -1,3 +1,35 @@
+diff --git a/config/public-source-files.json b/config/public-source-files.json
+index 79166ce..704d2c1 100644
+--- a/config/public-source-files.json
++++ b/config/public-source-files.json
+@@ -2,6 +2,27 @@
+   "schemaVersion": 1,
+   "description": "Explicit public Autochart source inventory. Review additions before preparing a new snapshot. Only the listed files are included.",
+   "files": [
++    "src/services/batchScan.js",
++    "src/services/mp3Import.js",
++    "src/services/sngStrip.js",
++    "src/pages/BatchChart.jsx",
++    "src/pages/BatchDetails.jsx",
++    "src/pages/studio/apply.js",
++    "src/pages/studio/chartData.js",
++    "src/pages/studio/deps.js",
++    "src/pages/studio/Home.jsx",
++    "src/pages/studio/houseStyle.js",
++    "src/pages/studio/presets.js",
++    "src/pages/studio/Preview.jsx",
++    "src/pages/studio/studio.css",
++    "src/pages/studio/Studio.jsx",
++    "src/pages/studio/StylePicker.jsx",
++    "src/pages/studio/words.js",
++    "src/lib/play/input/xinput.js",
++    "shared/chartStyle.js",
++    "electron/xinputReader.cjs",
++    "scripts/test-chart-style.mjs",
++    "scripts/test-chart-studio.mjs",
+     ".gitattributes",
+     ".github/ISSUE_TEMPLATE/bug_report.yml",
+     ".github/ISSUE_TEMPLATE/feature_request.yml",
 diff --git a/electron/appUpdates.cjs b/electron/appUpdates.cjs
 index 9d82732..48297c3 100644
 --- a/electron/appUpdates.cjs
@@ -925,6 +957,20 @@ index 0000000..9572c2d
 +  const nn=readTrack(cur).notes; for(let i=1;i<nn.length;i++) assert.ok(nn[i].tick>nn[i-1].tick);
 + }}
 +console.log("ALL OK");
+diff --git a/scripts/test-generation-queue.cjs b/scripts/test-generation-queue.cjs
+index 165ad7b..a367f4b 100644
+--- a/scripts/test-generation-queue.cjs
++++ b/scripts/test-generation-queue.cjs
+@@ -230,6 +230,9 @@ async function main() {
+     // 1. Open the queue panel from the Library, verify the parts and the
+     // disabled unavailable part (Bass).
+     const partSwitch = (part) => `document.querySelector('.q-part[data-part="${part}"] [role=switch]')`;
++    // ALT opens on "Start here"; the queue lives in the Library.
++    await waitFor(() => evaluate('Boolean(document.querySelector(".rail-nav button"))'), "navigation");
++    await evaluate('[...document.querySelectorAll(".rail-nav button")].find((b) => b.textContent.startsWith("Library")).click()');
+     await waitFor(() => evaluate('Boolean(document.querySelector(".queue-toggle-btn"))'), "Library Queue button");
+     await waitFor(() => evaluate('document.querySelectorAll(".tile").length === 3'), "Library tiles");
+     await evaluate('document.querySelector(".queue-toggle-btn").click()');
 diff --git a/scripts/test-imported-final-chart.cjs b/scripts/test-imported-final-chart.cjs
 index 198d42f..99d7143 100644
 --- a/scripts/test-imported-final-chart.cjs

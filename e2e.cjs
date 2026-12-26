@@ -65,10 +65,16 @@ function chart(title) {
   const app = await _electron.launch({ args: ["."], cwd: root, env: { ...process.env, AUTOCHART_USER_DATA: userData, LOCALAPPDATA: path.join(temp, "local") }, timeout: 120000 });
   const page = await app.firstWindow({ timeout: 120000 });
   const errors = [];
+  app.process().stderr?.on("data", (data) => errors.push(`main: ${String(data).slice(0, 300)}`));
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
   page.on("console", (message) => message.type() === "error" && errors.push(`console: ${message.text().slice(0, 300)}`));
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 840));
-  await page.waitForTimeout(6000);
+  await page.waitForSelector(".rail-nav button", { timeout: 90000 }).catch(() => note("no navigation after 90 s"));
+  await page.waitForTimeout(3000);
+  note(`url ${page.url()}`);
+  note(`body: ${(await page.evaluate(() => document.body.innerHTML.slice(0, 600)))}`);
+  note(`windows: ${app.windows().length}`);
+  errors.slice(0, 10).forEach(note);
   const shot = async (name) => { await page.screenshot({ path: path.join(out, `${name}.png`) }); note(`shot ${name}`); };
   const step = async (name, run) => {
     try { await run(); await page.waitForTimeout(1500); await shot(name); } catch (error) { note(`${name} FAILED: ${error.message.split("\n")[0]}`); await shot(`${name}-failed`).catch(() => {}); }
