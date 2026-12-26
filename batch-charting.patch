@@ -14,10 +14,10 @@ index 9d82732..48297c3 100644
    const keepNames = () => [file()?.name, image()?.name].filter(Boolean);
 diff --git a/electron/batchFolder.cjs b/electron/batchFolder.cjs
 new file mode 100644
-index 0000000..a55c251
+index 0000000..ada43fc
 --- /dev/null
 +++ b/electron/batchFolder.cjs
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,105 @@
 +// Batch charting's folders (songs, MP3s, finished songs): remembered between launches, listed and read
 +// for the renderer. Only files inside the chosen folder can be read.
 +const fs = require("fs/promises");
@@ -25,6 +25,14 @@ index 0000000..a55c251
 +
 +const SONG_FILE = /\.(sng|chart|mid|midi|ini|ogg|opus|mp3|wav|flac|m4a|aac|png|jpe?g|mp4|webm)$/i;
 +const MAX_DEPTH = 8;
++// A song's background video, by the name the games look for.
++const VIDEO_FILE = /^video\.(mp4|m4v|mov|webm|ogv|mkv)$/i;
++
++async function removeVideos(folder) {
++  for (const name of await fs.readdir(folder).catch(() => [])) {
++    if (VIDEO_FILE.test(name)) await fs.rm(path.join(folder, name), { force: true });
++  }
++}
 +
 +function createBatchFolder({ settingsFile }) {
 +  async function folder() {
@@ -55,9 +63,14 @@ index 0000000..a55c251
 +
 +  // Copies a song (a .sng, or a song folder) somewhere else; what's already
 +  // there is left alone.
-+  async function copyTo(relative, destination) {
++  async function copyTo(relative, destination, { dropVideo = false } = {}) {
 +    const source = await resolveInside(relative);
-+    await fs.cp(source, path.join(destination, path.basename(source)), { recursive: true, force: false, errorOnExist: false });
++    const target = path.join(destination, path.basename(source));
++    await fs.cp(source, target, {
++      recursive: true, force: false, errorOnExist: false,
++      filter: (from) => !(dropVideo && VIDEO_FILE.test(path.basename(from))),
++    });
++    if (dropVideo) await removeVideos(target);
 +  }
 +
 +  async function list() {
@@ -109,20 +122,21 @@ index 0000000..a55c251
 +}
 +
 +module.exports.overlapping = overlapping;
++module.exports.removeVideos = removeVideos;
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..c121c04 100644
+index b628015..9d5803d 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
 @@ -42,6 +42,8 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
  const appUpdatesModule = require("./appUpdates.cjs");
  const usageCountsModule = require("./usageCounts.cjs");
  const feedbackModule = require("./feedback.cjs");
-+const { createBatchFolder, overlapping } = require("./batchFolder.cjs");
++const { createBatchFolder, overlapping, removeVideos } = require("./batchFolder.cjs");
 +const { createMediaLookup } = require("./mediaLookup.cjs");
  const { createLyricsLookup } = require("./lyricsLookup.cjs");
  const { registerVideoExportIpc } = require("./videoExport.cjs");
  const fileCapabilities = new FileCapabilityRegistry();
-@@ -840,6 +842,39 @@ function registerIpcHandlers() {
+@@ -840,6 +842,48 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -151,9 +165,18 @@ index b628015..c121c04 100644
 +  ipcMain.handle("batch:read", (_event, relative, kind) => batchFolder(kind).read(relative));
 +  // To the Recycle Bin, so a wrong pick can be undone.
 +  ipcMain.handle("batch:trash", async (_event, relative) => shell.trashItem(await batchFolders.songs.resolveInside(relative)));
-+  ipcMain.handle("batch:copyFinished", async (_event, relative) => {
++  ipcMain.handle("batch:copyFinished", async (_event, relative, options = {}) => {
 +    const finished = await batchFolders.finished.folder();
-+    if (finished) await batchFolders.songs.copyTo(relative, finished);
++    if (finished) await batchFolders.songs.copyTo(relative, finished, { dropVideo: options.dropVideo === true });
++  });
++  // A .sng rebuilt by the page without its video.
++  ipcMain.handle("batch:writeFinished", async (_event, name, bytes) => {
++    const finished = await batchFolders.finished.folder();
++    const file = path.basename(String(name || ""));
++    if (!finished || !/\.sng$/i.test(file)) throw new Error("Choose a finished folder first.");
++    const partial = path.join(finished, `${file}.part`);
++    await fs.writeFile(partial, Buffer.from(bytes));
++    await fs.rename(partial, path.join(finished, file));
 +  });
 +  const mediaLookup = createMediaLookup();
 +  ipcMain.handle("batch:searchSong", (_event, term) => mediaLookup.search(term));
@@ -162,23 +185,31 @@ index b628015..c121c04 100644
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1333,6 +1368,15 @@ function registerIpcHandlers() {
+@@ -1333,6 +1377,15 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
 +  // The same kind of grant, for Batch charting's finished folder.
-+  ipcMain.handle("batch:grantFinished", async (event) => {
++  ipcMain.handle("batch:grantFinished", async (event, options = {}) => {
 +    const chosen = await batchFolders.finished.folder();
 +    if (!chosen) return null;
 +    const folder = await fs.realpath(chosen);
-+    exportGrant = { id: require("crypto").randomUUID(), sender: event.sender, folder, taken: new Set() };
++    exportGrant = { id: require("crypto").randomUUID(), sender: event.sender, folder, taken: new Set(), dropVideo: options.dropVideo === true };
 +    return exportGrant.id;
 +  });
 +
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1703,7 +1747,7 @@ function createWindow() {
+@@ -1379,6 +1432,7 @@ function registerIpcHandlers() {
+     } catch (err) {
+       throw await annotateWriteFailure(err, exportGrant.folder);
+     }
++    if (exportGrant.dropVideo) await removeVideos(out.path);
+     countSongExport(context, songId, "folder");
+     return { path: out.path, format: out.format };
+   });
+@@ -1703,7 +1757,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -261,10 +292,10 @@ index 0000000..1be803d
 +
 +module.exports = { createMediaLookup };
 diff --git a/electron/preload.cjs b/electron/preload.cjs
-index a116268..41b098a 100644
+index a116268..ef7fe3d 100644
 --- a/electron/preload.cjs
 +++ b/electron/preload.cjs
-@@ -188,6 +188,17 @@ contextBridge.exposeInMainWorld("autochart", {
+@@ -188,6 +188,18 @@ contextBridge.exposeInMainWorld("autochart", {
        return () => ipcRenderer.removeListener("modelSetup:installEvent", listener);
      },
    },
@@ -274,8 +305,9 @@ index a116268..41b098a 100644
 +    list: (kind) => invoke("batch:list", kind),
 +    read: (relative, kind) => invoke("batch:read", relative, kind),
 +    trash: (relative) => invoke("batch:trash", relative),
-+    copyFinished: (relative) => invoke("batch:copyFinished", relative),
-+    grantFinished: () => invoke("batch:grantFinished"),
++    copyFinished: (relative, options) => invoke("batch:copyFinished", relative, options),
++    writeFinished: (name, bytes) => invoke("batch:writeFinished", name, bytes),
++    grantFinished: (options) => invoke("batch:grantFinished", options),
 +    searchSong: (term) => invoke("batch:searchSong", term),
 +    coverArt: (url) => invoke("batch:coverArt", url),
 +  },
@@ -296,7 +328,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..0be73c3 100644
+index d91adb4..ea720b8 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -304,7 +336,7 @@ index d91adb4..0be73c3 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.0.6",
++  "version": "0.0.7",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -312,12 +344,12 @@ index d91adb4..0be73c3 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.0.6",
++      "version": "0.0.7",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..9d33afe 100644
+index 81301b9..cf0375b 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -326,7 +358,7 @@ index 81301b9..9d33afe 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.0.6",
++  "version": "0.0.7",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -504,20 +536,26 @@ index cd3ad47..2011e8b 100644
    );
  }
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..d6c4ddd 100644
+index 449b858..33d4d99 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
-@@ -686,6 +686,78 @@ export default {
+@@ -686,6 +686,84 @@ export default {
  
    // Library and queue
    "Add all": "Agregar todas",
++  "Four songs at once. Uses much more memory.": "Cuatro canciones a la vez. Usa mucha más memoria.",
++  "One song at a time.": "Una canción a la vez.",
++  "Background videos: left out": "Videos de fondo: se omiten",
++  "Background videos: kept": "Videos de fondo: se conservan",
++  "Remove background videos?": "¿Quitar los videos de fondo?",
++  "Songs with a background video: {count} ({size} MB). Leaving them out of your finished songs saves space. Your original files aren't changed.": "Canciones con video de fondo: {count} ({size} MB). Omitirlos en las canciones terminadas ahorra espacio. Tus archivos originales no cambian.",
++  "Keep videos": "Conservar videos",
++  "Leave them out": "Omitirlos",
 +  "Fills in the missing instruments and difficulties for songs you already have charted files for.": "Completa los instrumentos y dificultades que faltan en canciones que ya tienen partituras.",
 +  "Turns plain MP3 files into playable songs: finds the song details and cover, then charts them.": "Convierte archivos MP3 en canciones jugables: busca los datos y la portada y crea las partituras.",
 +  "Not needed: vocals have a single chart": "No hace falta: las voces tienen una sola partitura",
 +  "{done} of {total} songs complete": "{done} de {total} canciones completas",
 +  "Difficulties": "Dificultades",
-+  "Turbo on": "Turbo activado",
-+  "Turbo off": "Turbo desactivado",
 +  "Not chosen yet": "Sin elegir",
 +  "Looks for new or changed files in this folder. This also happens when you open this page.": "Busca archivos nuevos o modificados en esta carpeta. También ocurre al abrir esta página.",
 +  "Completed songs are saved here. Your original files aren't changed.": "Las canciones completas se guardan aquí. Tus archivos originales no cambian.",
@@ -587,20 +625,26 @@ index 449b858..d6c4ddd 100644
    "Add to favorites": "Agregar a favoritos",
    "Add to the queue": "Agregar a la fila",
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..41547b8 100644
+index 612180e..8ff1eb4 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
-@@ -686,6 +686,78 @@ export default {
+@@ -686,6 +686,84 @@ export default {
  
    // Library and queue
    "Add all": "Adicionar todas",
++  "Four songs at once. Uses much more memory.": "Quatro músicas de uma vez. Usa muito mais memória.",
++  "One song at a time.": "Uma música por vez.",
++  "Background videos: left out": "Vídeos de fundo: removidos",
++  "Background videos: kept": "Vídeos de fundo: mantidos",
++  "Remove background videos?": "Remover os vídeos de fundo?",
++  "Songs with a background video: {count} ({size} MB). Leaving them out of your finished songs saves space. Your original files aren't changed.": "Músicas com vídeo de fundo: {count} ({size} MB). Deixá-los fora das músicas prontas economiza espaço. Seus arquivos originais não são alterados.",
++  "Keep videos": "Manter vídeos",
++  "Leave them out": "Deixar de fora",
 +  "Fills in the missing instruments and difficulties for songs you already have charted files for.": "Completa os instrumentos e dificuldades que faltam em músicas que já têm charts.",
 +  "Turns plain MP3 files into playable songs: finds the song details and cover, then charts them.": "Transforma arquivos MP3 em músicas jogáveis: busca os dados e a capa e cria os charts.",
 +  "Not needed: vocals have a single chart": "Não precisa: os vocais têm um só chart",
 +  "{done} of {total} songs complete": "{done} de {total} músicas completas",
 +  "Difficulties": "Dificuldades",
-+  "Turbo on": "Turbo ligado",
-+  "Turbo off": "Turbo desligado",
 +  "Not chosen yet": "Ainda não escolhida",
 +  "Looks for new or changed files in this folder. This also happens when you open this page.": "Procura arquivos novos ou alterados nesta pasta. Isso também acontece ao abrir esta página.",
 +  "Completed songs are saved here. Your original files aren't changed.": "As músicas completas são salvas aqui. Seus arquivos originais não são alterados.",
@@ -671,10 +715,10 @@ index 612180e..41547b8 100644
    "Add to the queue": "Colocar na fila",
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..edbc2d7
+index 0000000..51832db
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,803 @@
+@@ -0,0 +1,864 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
@@ -684,6 +728,7 @@ index 0000000..edbc2d7
 +import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
 +import { importMp3 } from "../services/mp3Import.js";
 +import { getAutochartBridge } from "../services/runtimeBridge.js";
++import { sngWithoutVideo } from "../services/sngStrip.js";
 +import { importSongFolders } from "../services/songImport.js";
 +import { listGenerators } from "../services/generation.js";
 +import { getAllSongRecords, getSongRecord, readSongAudioSeconds, recordToCard, updateSongRecord } from "../services/songLibrary.js";
@@ -701,6 +746,9 @@ index 0000000..edbc2d7
 +const PARTS = [["guitar", "Guitar"], ["drums", "Drums"], ["bass", "Bass"], ["vocals", "Vocals"]];
 +const TONES = [["easy", "green", "Easy"], ["medium", "amber", "Medium"], ["hard", "peach", "Hard"], ["expert", "red", "Expert"]];
 +const CHOICE = "autochart.batch.choice";
++// "drop" or "keep" once asked; null before.
++const VIDEO_CHOICE = "autochart.batch.video";
++const SPEEDS = [[false, "Normal"], [true, "Turbo"], ["plus", "Turbo+"]];
 +// Which instruments and difficulties to chart, as last picked.
 +function loadChoice() {
 +  try {
@@ -825,6 +873,30 @@ index 0000000..edbc2d7
 +      // Without storage the choice just doesn't survive a restart.
 +    }
 +  };
++  const [video, setVideo] = useState(() => {
++    try {
++      return localStorage.getItem(VIDEO_CHOICE);
++    } catch {
++      return null;
++    }
++  });
++  // Set while the question is put off, so it isn't asked again this launch.
++  const [videoLater, setVideoLater] = useState(false);
++  const chooseVideo = (value) => {
++    setVideo(value);
++    sent.current.clear();
++    try {
++      localStorage.setItem(VIDEO_CHOICE, value);
++    } catch {
++      // Without storage it's asked again next launch.
++    }
++  };
++  const videoDialog = useRef(null);
++  const withVideo = rows.filter((row) => row.videoBytes);
++  const askVideo = active && !busy && !video && !videoLater && withVideo.length > 0;
++  useEffect(() => {
++    if (askVideo && !videoDialog.current?.open) videoDialog.current?.showModal();
++  }, [askVideo]);
 +  const vocalsOnly = picked.parts.length === 1 && picked.parts[0] === "vocals";
 +  // Whether a song is missing anything that's picked.
 +  const wanted = (row) => Boolean(row.filled) && picked.parts.some((part) => (part === "vocals"
@@ -1020,7 +1092,14 @@ index 0000000..edbc2d7
 +    for (const row of rowsRef.current) {
 +      if (row.mp3 || !row.path || !settled(row) || duplicated.has(row.key)) continue;
 +      if (imported.current.has(row.key) || sent.current.get(row.key) === row.signature) continue;
-+      await bridge.copyFinished(row.path);
++      // Songs with a video wait until it's been decided.
++      if (row.videoBytes && !video) continue;
++      const dropVideo = video === "drop" && Boolean(row.videoBytes);
++      if (dropVideo && /\.sng$/i.test(row.path)) {
++        await bridge.writeFinished(row.name, sngWithoutVideo(await bridge.read(row.path)));
++      } else {
++        await bridge.copyFinished(row.path, { dropVideo });
++      }
 +      sent.current.set(row.key, row.signature);
 +    }
 +    const waiting = new Set(reviewRef.current.map((entry) => entry.songId));
@@ -1031,10 +1110,11 @@ index 0000000..edbc2d7
 +      .map((item) => item.songId));
 +    const ready = new Map(rowsRef.current
 +      .filter((row) => imported.current.has(row.key) && (settled(row) || done.has(imported.current.get(row.key))))
++      .filter((row) => video || !row.videoBytes)
 +      .map((row) => [imported.current.get(row.key), filledCount(row)]));
 +    const todo = [...ready.keys()].filter((id) => sent.current.get(id) !== ready.get(id));
 +    if (todo.length) {
-+      const { exported, error } = await exportSongsTo(await bridge.grantFinished(), todo);
++      const { exported, error } = await exportSongsTo(await bridge.grantFinished({ dropVideo: video === "drop" }), todo);
 +      for (const id of exported) sent.current.set(id, ready.get(id));
 +      if (error) setStatus(t("Couldn't save to the finished folder: {reason}", { reason: error }));
 +    }
@@ -1044,7 +1124,7 @@ index 0000000..edbc2d7
 +  useEffect(() => {
 +    sending.current = sending.current.then(send)
 +      .catch((error) => setStatus(t("Couldn't save to the finished folder: {reason}", { reason: error?.message || String(error) })));
-+  }, [finishedFolder, readyKey, rows.length, rows.reduce((sum, row) => sum + filledCount(row), 0), review.length, problems]);
++  }, [finishedFolder, readyKey, rows.length, rows.reduce((sum, row) => sum + filledCount(row), 0), review.length, problems, video]);
 +
 +  const closeReview = () => {
 +    dialog.current?.close();
@@ -1264,6 +1344,11 @@ index 0000000..edbc2d7
 +            {t("Choose folder")}
 +          </button>
 +          <p className="batch-hint">{t("Completed songs are saved here. Your original files aren't changed.")}</p>
++          {!quick && withVideo.length > 0 && (
++            <button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseVideo(video === "drop" ? "keep" : "drop")}>
++              {video === "drop" ? t("Background videos: left out") : t("Background videos: kept")}
++            </button>
++          )}
 +          {queue.settings.saveWhenDone && (
 +            <p className="batch-hint">{t("Auto-save is on: each finished song is also saved to your Clone Hero / YARG folder.")}</p>
 +          )}
@@ -1327,12 +1412,16 @@ index 0000000..edbc2d7
 +                {t("Open queue")}
 +              </button>
 +            )}
-+            <button type="button" className="btn-quiet batch-turbo" aria-pressed={Boolean(queue.settings.turbo)} disabled={queue.running}
-+              title={t("Charts two songs at once. Uses more memory.")}
-+              onClick={() => setQueueSettings({ turbo: !queue.settings.turbo })}>
-+              <I.bolt aria-hidden="true" />
-+              <span>{queue.settings.turbo ? t("Turbo on") : t("Turbo off")}</span>
-+            </button>
++            <div className="batch-speed" role="group" aria-label={t("Speed")}>
++              {SPEEDS.map(([value, label]) => (
++                <button key={label} type="button" className="batch-chip" aria-pressed={(queue.settings.turbo || false) === value}
++                  disabled={queue.running}
++                  title={value === "plus" ? t("Four songs at once. Uses much more memory.") : value ? t("Charts two songs at once. Uses more memory.") : t("One song at a time.")}
++                  onClick={() => setQueueSettings({ turbo: value })}>
++                  {value === false ? t("Normal") : label}
++                </button>
++              ))}
++            </div>
 +          </div>
 +        </div>
 +        <div className="batch-pick">
@@ -1393,6 +1482,22 @@ index 0000000..edbc2d7
 +        ))}
 +      </ul>
 +      </div>
++      {askVideo && (
++        <dialog ref={videoDialog} className="lib-prompt confirm-dialog" aria-labelledby="batch-video-title"
++          onCancel={(event) => { event.preventDefault(); videoDialog.current?.close(); setVideoLater(true); }}>
++          <div className="lib-prompt-panel">
++            <h2 id="batch-video-title" className="lib-prompt-title">{t("Remove background videos?")}</h2>
++            <p className="lib-prompt-body">
++              {t("Songs with a background video: {count} ({size} MB). Leaving them out of your finished songs saves space. Your original files aren't changed.",
++                { count: withVideo.length, size: Math.round(withVideo.reduce((sum, row) => sum + row.videoBytes, 0) / 1e6) })}
++            </p>
++            <div className="lib-prompt-actions">
++              <button type="button" className="btn-quiet" onClick={() => { videoDialog.current?.close(); chooseVideo("keep"); }}>{t("Keep videos")}</button>
++              <button type="button" className="btn-primary" onClick={() => { videoDialog.current?.close(); chooseVideo("drop"); }}>{t("Leave them out")}</button>
++            </div>
++          </div>
++        </dialog>
++      )}
 +      {removing && (
 +        <dialog
 +          ref={duplicatesDialog}
@@ -1508,10 +1613,10 @@ index 57fe7a1..cdad82b 100644
              type="button"
 diff --git a/src/services/batchScan.js b/src/services/batchScan.js
 new file mode 100644
-index 0000000..c2c0380
+index 0000000..87cb441
 --- /dev/null
 +++ b/src/services/batchScan.js
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,146 @@
 +// Reads a folder of songs for Batch charting: what each one has charted,
 +// without saving anything. One song is read at a time, so a large folder's
 +// audio isn't all held in memory.
@@ -1550,9 +1655,11 @@ index 0000000..c2c0380
 +  const parts = rbPartDifficulties(chartText);
 +  const filled = Object.fromEntries(["guitar", "bass", "drums"].map((part) => [part, parts[part].filled]));
 +  filled.vocals = Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, vocals]));
-+  return { title: ini.name || folder.name, artist: ini.artist || "", filled };
++  const videoBytes = folder.files.filter((file) => VIDEO_FILE.test(file.name)).reduce((sum, file) => sum + file.size, 0);
++  return { title: ini.name || folder.name, artist: ini.artist || "", filled, ...(videoBytes ? { videoBytes } : {}) };
 +}
 +
++export const VIDEO_FILE = /^video\.(mp4|m4v|mov|webm|ogv|mkv)$/i;
 +const CHART_FILE = /^(notes\.(chart|mid|midi)|song\.ini)$/i;
 +const baseName = (path) => path.slice(path.lastIndexOf("/") + 1);
 +
@@ -1597,6 +1704,7 @@ index 0000000..c2c0380
 +      signature: stamp(list),
 +      path: folder,
 +      size: list.reduce((sum, file) => sum + file.size, 0),
++      videoBytes: list.filter((file) => VIDEO_FILE.test(baseName(file.path))).reduce((sum, file) => sum + file.size, 0),
 +      load: async () => ({ name, files: await read(list) }),
 +      // Enough to see what's charted, without reading the audio.
 +      peek: async () => ({ name, files: await read(list.filter((file) => CHART_FILE.test(baseName(file.path)))) }),
@@ -1687,7 +1795,7 @@ index 2693f9d..1350ccb 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..6fc5629 100644
+index 2868825..994a554 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
 @@ -38,6 +38,7 @@ import {
@@ -1713,7 +1821,7 @@ index 2868825..6fc5629 100644
        settings: {
          parts,
          saveWhenDone: Boolean(saved.settings?.saveWhenDone),
-+        turbo: Boolean(saved.settings?.turbo),
++        turbo: saved.settings?.turbo === "plus" ? "plus" : Boolean(saved.settings?.turbo),
        },
        open: items.some((item) => item.runs.some((run) => run.status === "waiting")),
      };
@@ -1919,7 +2027,7 @@ index 2868825..6fc5629 100644
        }
 -    }
 +    };
-+    await Promise.all(Array.from({ length: state.settings.turbo ? 2 : 1 }, lane));
++    await Promise.all(Array.from({ length: state.settings.turbo === "plus" ? 4 : state.settings.turbo ? 2 : 1 }, lane));
 +    state.pauseAfterSong = false;
    } finally {
      unsubscribe();
@@ -1996,6 +2104,29 @@ index 0000000..0748f25
 +  const saved = await saveMediaSong(file, { meta: details, albumBlob: cover });
 +  return { id: saved.id, matched: Boolean(match), title: details.title, artist: details.artist };
 +}
+diff --git a/src/services/sngStrip.js b/src/services/sngStrip.js
+new file mode 100644
+index 0000000..07f00b5
+--- /dev/null
++++ b/src/services/sngStrip.js
+@@ -0,0 +1,17 @@
++// A .sng rebuilt without its background video.
++import { buildSng, readSngIndex, unmaskSngFile } from "../../shared/sng.js";
++import { VIDEO_FILE } from "./batchScan.js";
++
++export function sngWithoutVideo(bytes) {
++  const { metadata, files, mask } = readSngIndex(bytes);
++  const kept = files.filter((file) => !VIDEO_FILE.test(file.name))
++    .map((file) => ({ name: file.name, bytes: unmaskSngFile(bytes.slice(file.offset, file.offset + file.size), mask) }));
++  const parts = buildSng(metadata, kept);
++  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
++  let at = 0;
++  for (const part of parts) {
++    out.set(part, at);
++    at += part.length;
++  }
++  return out;
++}
 diff --git a/src/services/songImport.js b/src/services/songImport.js
 index eca65a9..7ab77fa 100644
 --- a/src/services/songImport.js
@@ -2031,10 +2162,10 @@ index 3659790..03c099d 100644
  
  async function blobToPayload(blob, fallbackName, fallbackMime, role) {
 diff --git a/src/styles.css b/src/styles.css
-index 44f07b5..0d56489 100644
+index 44f07b5..e454025 100644
 --- a/src/styles.css
 +++ b/src/styles.css
-@@ -10611,3 +10611,62 @@ html.is-dragging-take * { cursor: grabbing !important; }
+@@ -10611,3 +10611,61 @@ html.is-dragging-take * { cursor: grabbing !important; }
  .rb-missing-foot > button { justify-content: center; }
  .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
  .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
@@ -2074,8 +2205,6 @@ index 44f07b5..0d56489 100644
 +.wordmark-extended { display: block; font-size: 9px; letter-spacing: .18em; }
 +.rail-built { padding: 4px 12px; font-size: 10px; color: var(--text-faint); }
 +.rail.collapsed .rail-built, .rail.collapsed .wordmark-extended { display: none; }
-+.batch-turbo svg { width: 16px; height: 16px; }
-+.batch-turbo[aria-pressed="true"] { background: var(--rail-sel); box-shadow: inset 0 0 0 2px var(--purple); }
 +.batch-copy { display: flex; gap: 6px; align-items: flex-start; }
 +.batch-row.is-running { background: var(--rail-sel); box-shadow: inset 4px 0 0 var(--purple); }
 +.batch-cover .art { width: 44px; height: 44px; }
@@ -2097,3 +2226,4 @@ index 44f07b5..0d56489 100644
 +.batch-bar::-webkit-progress-bar { background: var(--rail-sel); }
 +.batch-bar::-webkit-progress-value { background: var(--purple); }
 +.batch-about { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-faint); }
++.batch-speed { display: inline-flex; gap: 4px; }
