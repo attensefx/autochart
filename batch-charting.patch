@@ -704,7 +704,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..8a7aacb 100644
+index d91adb4..4267c13 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -712,7 +712,7 @@ index d91adb4..8a7aacb 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.0.15",
++  "version": "0.0.16",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -720,12 +720,12 @@ index d91adb4..8a7aacb 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.0.15",
++      "version": "0.0.16",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..af21e84 100644
+index 81301b9..d298843 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -734,7 +734,7 @@ index 81301b9..af21e84 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.0.15",
++  "version": "0.0.16",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -1041,7 +1041,7 @@ index 35e0831..402888e 100644
        window.removeEventListener("gamepaddisconnected", scan);
      };
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..bcf8eb1 100644
+index 449b858..19db53f 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
 @@ -686,6 +686,124 @@ export default {
@@ -1177,7 +1177,7 @@ index 449b858..bcf8eb1 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "El chart final necesita un solo mapa de tiempos. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "El chart final necesita un solo audio de origen. Antes de exportar, asigna tomas generadas con el mismo silencio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "El chart final necesita un solo audio de origen. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +2038,13 @@ export default {
+@@ -1921,4 +2038,20 @@ export default {
    "Rock Band 3 · PS3 songs": "Canciones de Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Elige la carpeta de canciones de Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "No se pudo abrir la exportación de vídeo. Recarga Autochart e inténtalo de nuevo.",
@@ -1190,9 +1190,16 @@ index 449b858..bcf8eb1 100644
 +  "Nothing left here.": "Aquí no queda nada.",
 +  "Missing: {parts}": "Falta: {parts}",
 +  "Check the lyrics": "Revisar la letra",
++  "Get details for {count} song|Get details for {count} songs": ["Buscar datos de {count} canción", "Buscar datos de {count} canciones"],
++  "Searching for lyrics of {title}…": "Buscando la letra de {title}…",
++  "Not searched yet": "Sin buscar todavía",
++  "Details missing": "Faltan datos",
++  "Details found": "Datos encontrados",
++  "Check lyrics": "Revisar letra",
++  "Lyrics found": "Letra encontrada",
  };
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..91c4315 100644
+index 612180e..2a62a82 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
 @@ -686,6 +686,124 @@ export default {
@@ -1328,7 +1335,7 @@ index 612180e..91c4315 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "O chart final precisa de um único mapa de batidas. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "O chart final precisa de um único áudio de origem. Antes de exportar, atribua takes gerados com o mesmo silêncio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "O chart final precisa de um único áudio de origem. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +2038,13 @@ export default {
+@@ -1921,4 +2038,20 @@ export default {
    "Rock Band 3 · PS3 songs": "Músicas do Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Escolha a pasta de músicas do Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "Não foi possível abrir a exportação de vídeo. Recarregue o Autochart e tente novamente.",
@@ -1341,6 +1348,13 @@ index 612180e..91c4315 100644
 +  "Nothing left here.": "Não resta nada aqui.",
 +  "Missing: {parts}": "Falta: {parts}",
 +  "Check the lyrics": "Verificar a letra",
++  "Get details for {count} song|Get details for {count} songs": ["Buscar detalhes de {count} música", "Buscar detalhes de {count} músicas"],
++  "Searching for lyrics of {title}…": "Procurando a letra de {title}…",
++  "Not searched yet": "Ainda não pesquisada",
++  "Details missing": "Faltam detalhes",
++  "Details found": "Detalhes encontrados",
++  "Check lyrics": "Verificar letra",
++  "Lyrics found": "Letra encontrada",
  };
 diff --git a/src/lib/play/input/gamepad.js b/src/lib/play/input/gamepad.js
 index fe219c0..248f2c4 100644
@@ -1437,10 +1451,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..e760df9
+index 0000000..008be66
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1257 @@
+@@ -0,0 +1,1328 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
@@ -1539,6 +1553,8 @@ index 0000000..e760df9
 +// Lyrics and detail notes have their own slots, so one never hides the other.
 +const lyricsKey = (key) => `lyrics:${key}`;
 +const detailsKey = (key) => `details:${key}`;
++// Set once a song's lyrics are saved, before its vocals are charted.
++const foundKey = (key) => `found:${key}`;
 +const lyricsNotes = () => [t("Vocals waiting: the lyrics need checking"), t("Vocals skipped: you didn't apply the lyrics"),
 +  t("No vocals: no lyrics found for this title and artist")];
 +
@@ -1549,7 +1565,7 @@ index 0000000..e760df9
 +  const detailHeads = [head("Not found online. Missing: {fields}"), head("Online lookup failed ({reason}). Missing: {fields}"), "No certain online match"];
 +  const out = {};
 +  for (const [key, reason] of Object.entries(saved)) {
-+    if (/^(lyrics|details):/.test(key)) out[key] = reason;
++    if (/^(lyrics|details|found):/.test(key)) out[key] = reason;
 +    else if (lyricsNotes().includes(reason) || reason.startsWith(searchFailed)) out[lyricsKey(key)] = reason;
 +    else if (detailHeads.some((start) => reason.startsWith(start))) out[detailsKey(key)] = reason;
 +    else out[key] = reason;
@@ -1784,9 +1800,9 @@ index 0000000..e760df9
 +      } else {
 +        finishedSongs.current = new Map();
 +      }
-+      const added = next.filter((row) => row.isNew).length;
++      const added = next.filter((row) => row.isNew && Boolean(row.mp3) === quick).length;
 +      if (added) setStatus(tn(added, "{count} new song found", "{count} new songs found"));
-+      else if (!entries.length) setStatus(t("No songs found in this folder."));
++      else if (!next.some((row) => Boolean(row.mp3) === quick)) setStatus(t("No songs found in this folder."));
 +      else if (fresh.length) setStatus("");
 +    } catch (error) {
 +      setStatus(error?.message || String(error));
@@ -1889,7 +1905,7 @@ index 0000000..e760df9
 +  // charted projects to write, each again only when it has more in it.
 +  const waitingToSend = () => {
 +    const duplicated = new Set(duplicateGroups(rowsRef.current).flatMap((group) => group.slice(1)).map((row) => row.key));
-+    const copies = rowsRef.current.filter((row) => !replacing && !row.mp3 && row.path && settled(row) && !duplicated.has(row.key)
++    const copies = rowsRef.current.filter((row) => Boolean(row.mp3) === quick && !replacing && !row.mp3 && row.path && settled(row) && !duplicated.has(row.key)
 +      && !imported.current.has(row.key) && !alreadyThere(row)
 +      // Songs with a video wait until it's been decided.
 +      && !(row.videoBytes && !video));
@@ -1898,7 +1914,7 @@ index 0000000..e760df9
 +      .filter((item) => item.runs.length && item.runs.every((run) => run.status === "done") && !waiting.has(item.songId))
 +      .map((item) => item.songId));
 +    const ready = new Map(rowsRef.current
-+      .filter((row) => imported.current.has(row.key) && (settled(row) || done.has(imported.current.get(row.key))))
++      .filter((row) => Boolean(row.mp3) === quick && imported.current.has(row.key) && (settled(row) || done.has(imported.current.get(row.key))))
 +      .filter((row) => video || !row.videoBytes)
 +      .map((row) => [imported.current.get(row.key), filledCount(row)]));
 +    const todo = [...ready.keys()].filter((id) => !alreadyThere(rowsRef.current.find((row) => imported.current.get(row.key) === id)));
@@ -2028,10 +2044,25 @@ index 0000000..e760df9
 +      : t("Not found online. Missing: {fields}", { fields });
 +  };
 +  // Songs already made into projects are searched again for what they lack.
-+  const lookUpAgain = async () => {
++  const lookUpAgain = async (importNew = false) => {
 +    for (const row of rowsRef.current) {
-+      const songId = imported.current.get(row.key);
-+      if (!row.mp3 || !songId) continue;
++      let songId = imported.current.get(row.key);
++      if (!row.mp3 || row.error) continue;
++      if (!songId || !(await getSongRecord(songId))) {
++        if (!importNew) continue;
++        setStatus(t("Searching for details of {title}…", { title: row.title }));
++        try {
++          const result = await importMp3(row, getAutochartBridge().batch);
++          imported.current.set(row.key, result.id);
++          persist();
++          note(row.key, "");
++          note(detailsKey(row.key), result.missing.length ? missingNote(result) : "");
++          await refresh(row.key, result.id);
++        } catch (error) {
++          note(row.key, t("Couldn't be imported: {reason}", { reason: error?.message || String(error) }));
++        }
++        continue;
++      }
 +      setStatus(t("Searching for details of {title}…", { title: row.title }));
 +      const result = await completeDetails(row, songId, getAutochartBridge().batch);
 +      note(detailsKey(row.key), result?.missing.length ? missingNote(result) : "");
@@ -2044,6 +2075,26 @@ index 0000000..e760df9
 +      }
 +    }
 +    setStatus("");
++  };
++  const getDetails = async () => {
++    setBusy(true);
++    try {
++      await lookUpAgain(true);
++      for (const row of rowsRef.current) {
++        const songId = imported.current.get(row.key);
++        if (!row.mp3 || !songId || ignoredRef.current.has(row.key)) continue;
++        const record = await getSongRecord(songId);
++        if (!record || record.parts?.vocals?.lyricsPick || reviewRef.current.some((entry) => entry.key === row.key)) continue;
++        setStatus(t("Searching for lyrics of {title}…", { title: row.title }));
++        const { title, artist } = record.meta || {};
++        await findLyrics({ ...row, title: title || row.title, artist: artist || row.artist }, record);
++      }
++      setStatus("");
++    } catch (error) {
++      setStatus(error?.message || String(error));
++    } finally {
++      setBusy(false);
++    }
 +  };
 +  // Scan folder brings ignored problems back.
 +  const rescanFolder = async () => {
@@ -2123,6 +2174,7 @@ index 0000000..e760df9
 +        await queueApprovedVocals(entry.songId, own === null ? entry.options[choice].text : own.trim());
 +        void startQueue();
 +      }
++      if (entry.key && apply) note(foundKey(entry.key), "yes");
 +      if (entry.key) note(lyricsKey(entry.key), apply ? "" : t("Vocals skipped: you didn't apply the lyrics"));
 +      const rest = reviewRef.current.slice(1);
 +      setChoice(0);
@@ -2134,6 +2186,38 @@ index 0000000..e760df9
 +      closeReview();
 +    } finally {
 +      setBusy(false);
++    }
++  };
++
++  // Looks a song's lyrics up and keeps them if they're surely right: "found",
++  // "check" (waiting to be looked over) or "none".
++  const findLyrics = async (row, record) => {
++    note(foundKey(row.key), "");
++    try {
++      const durationSec = await readSongAudioSeconds(record).catch(() => 0);
++      const query = lookupSong({ title: row.title, artist: row.artist });
++      const { results, match } = await lookUp({ ...query, durationSec });
++      const best = match?.text ? match : results.find((result) => result.text && !result.instrumental);
++      if (best && sureLyricsMatch(match, { ...query, durationSec })) {
++        await saveBatchLyrics(record.id, best.text);
++        note(lyricsKey(row.key), "");
++        note(foundKey(row.key), "yes");
++        return "found";
++      }
++      if (!best) {
++        note(lyricsKey(row.key), t("No vocals: no lyrics found for this title and artist"));
++        return "none";
++      }
++      const options = [best, ...results.filter((result) => result.id !== best.id && result.text && !result.instrumental)].slice(0, 5);
++      note(lyricsKey(row.key), t("Vocals waiting: the lyrics need checking"));
++      updateReview([...reviewRef.current.filter((entry) => entry.songId !== record.id), {
++        key: row.key, songId: record.id, title: row.title, artist: row.artist, durationSec,
++        options: options.map(({ id, title, artist, durationSec: length, text, plain }) => ({ id, title, artist, durationSec: length, text, plain })),
++      }]);
++      return "check";
++    } catch (error) {
++      note(lyricsKey(row.key), t("No vocals: the lyrics search failed ({reason})", { reason: error?.message || String(error) }));
++      return "none";
 +    }
 +  };
 +
@@ -2161,7 +2245,7 @@ index 0000000..e760df9
 +      const records = [];
 +      const skipVocals = new Set();
 +      let failed = 0;
-+      const waiting = [];
++      let waiting = 0;
 +      let noLyrics = 0;
 +      const startedAt = Date.now();
 +      stopPreparing.current = false;
@@ -2210,41 +2294,19 @@ index 0000000..e760df9
 +        const vocals = record.parts?.vocals;
 +        if (ignoredRef.current.has(row.key)) skipVocals.add(record.id);
 +        if (!wantsVocals || ignoredRef.current.has(row.key) || row.filled.vocals.expert || vocals?.lyricsPick) continue;
-+        try {
-+          const durationSec = await readSongAudioSeconds(record).catch(() => 0);
-+          const query = lookupSong({ title: row.title, artist: row.artist });
-+          const { results, match } = await lookUp({ ...query, durationSec });
-+          const best = match?.text ? match : results.find((result) => result.text && !result.instrumental);
-+          if (best && sureLyricsMatch(match, { ...query, durationSec })) {
-+            await saveBatchLyrics(record.id, best.text);
-+            continue;
-+          }
-+          // Not certain: leave the vocals until someone has checked.
-+          skipVocals.add(record.id);
-+          if (!best) {
-+            noLyrics += 1;
-+            note(lyricsKey(row.key), t("No vocals: no lyrics found for this title and artist"));
-+            continue;
-+          }
-+          const options = [best, ...results.filter((result) => result.id !== best.id && result.text && !result.instrumental)].slice(0, 5);
-+          note(lyricsKey(row.key), t("Vocals waiting: the lyrics need checking"));
-+          waiting.push({
-+            key: row.key, songId: record.id, title: row.title, artist: row.artist, durationSec,
-+            options: options.map(({ id, title, artist, durationSec: length, text, plain }) => ({ id, title, artist, durationSec: length, text, plain })),
-+          });
-+          updateReview([...reviewRef.current.filter((entry) => entry.songId !== record.id), waiting[waiting.length - 1]]);
-+        } catch (error) {
-+          skipVocals.add(record.id);
-+          noLyrics += 1;
-+          note(lyricsKey(row.key), t("No vocals: the lyrics search failed ({reason})", { reason: error?.message || String(error) }));
-+        }
++        const lyrics = await findLyrics(row, record);
++        if (lyrics === "found") continue;
++        // Not certain or not there: leave the vocals until someone has checked.
++        skipVocals.add(record.id);
++        if (lyrics === "check") waiting += 1;
++        else noLyrics += 1;
 +      }
 +      persist();
 +      const queued = queueMissingSongs(records, { skipVocals, ...picked });
 +      if (queued && !stopPreparing.current) void startQueue();
 +      setStatus([
 +        tn(queued, "Queued {count} song", "Queued {count} songs"),
-+        waiting.length ? tn(waiting.length, "{count} set of lyrics to check", "{count} sets of lyrics to check") : "",
++        waiting ? tn(waiting, "{count} set of lyrics to check", "{count} sets of lyrics to check") : "",
 +        noLyrics ? tn(noLyrics, "{count} with no lyrics found", "{count} with no lyrics found") : "",
 +        failed ? tn(failed, "{count} couldn't be imported", "{count} couldn't be imported") : "",
 +      ].filter(Boolean).join(" · "));
@@ -2279,6 +2341,16 @@ index 0000000..e760df9
 +    details: shown.filter(detailsOf),
 +    lyrics: shown.filter(lyricsOf),
 +    problems: shown.filter(problemOf),
++  };
++  const toCheck = review.filter((entry) => entry.key.startsWith("mp3:") === quick);
++  const foundTags = (row) => {
++    if (!imported.current.has(row.key)) return [[t("Not searched yet"), false]];
++    const details = detailsOf(row) ? [t("Details missing"), false] : [t("Details found"), true];
++    const lyrics = ignored.has(row.key) ? [t("No lyrics"), true]
++      : review.some((entry) => entry.key === row.key) ? [t("Check lyrics"), false]
++        : row.filled?.vocals.expert || problems[foundKey(row.key)] ? [t("Lyrics found"), true]
++          : problems[lyricsKey(row.key)] ? [t("Lyrics not found"), false] : null;
++    return lyrics ? [details, lyrics] : [details];
 +  };
 +  const listTitles = { incomplete: t("Not complete"), details: t("Missing song details"), lyrics: t("Lyrics not found"), problems: t("Problems") };
 +  // Red outranks green: an exported song that still has a problem shows it.
@@ -2351,20 +2423,23 @@ index 0000000..e760df9
 +            <p className="batch-hint">{t("{done} of {total} exported", { done: shown.filter(isExported).length, total: shown.length })}</p>
 +          )}
 +        </section>
-+        {shown.length > 0 && (
++        {shown.length > 0 && (!quick || toCheck.length > 0 || extras.length > 0
++          || [lists.details, lists.lyrics, lists.problems].some((list) => list.length)) && (
 +          <section className="batch-card">
++            {!quick && <>
 +            <h2>{t("Details")}</h2>
 +            <p>{t("{done} of {total} songs complete", { done: complete, total: shown.length })}</p>
 +            <progress className="batch-bar" max={shown.length} value={complete} />
-+            {lists.incomplete.length > 0 && (
++            {!quick && lists.incomplete.length > 0 && (
 +              <button type="button" className="btn-quiet" onClick={() => setDetails("incomplete")}>
 +                {t("See what's not complete ({count})", { count: lists.incomplete.length })}
 +              </button>
 +            )}
 +            {shown.some((row) => !row.filled) && <p>{t("{count} unreadable", { count: shown.filter((row) => !row.filled).length })}</p>}
-+            {review.length > 0 && (
-+              <button type="button" className="btn-quiet" onClick={() => { setChoice(0); setPasted(null); setChecking(true); }}>
-+                {t("Check lyrics ({count})", { count: review.length })}
++            </>}
++            {toCheck.length > 0 && (
++              <button type="button" className="btn-quiet" onClick={() => checkFor(toCheck[0])}>
++                {t("Check lyrics ({count})", { count: toCheck.length })}
 +              </button>
 +            )}
 +            {["details", "lyrics", "problems"].map((kind) => lists[kind].length > 0 && (
@@ -2387,6 +2462,11 @@ index 0000000..e760df9
 +            <I.boltFill aria-hidden="true" />
 +            <span>{quick ? t("Chart MP3 files") : t("Fill in missing difficulty charts")}</span>
 +          </button>
++          {quick && shown.length > 0 && (
++            <button type="button" className="btn-quiet" disabled={busy || queue.running} onClick={getDetails}>
++              {tn(shown.length, "Get details for {count} song", "Get details for {count} songs")}
++            </button>
++          )}
 +          {preparing && (
 +            <button type="button" className="btn-quiet" onClick={() => { stopPreparing.current = true; }}>{t("Stop")}</button>
 +          )}
@@ -2472,7 +2552,7 @@ index 0000000..e760df9
 +        {finishedFolder && !queue.saving && !sendingNow && pending > 0 && (
 +          <div className="batch-actions">
 +            <button type="button" className="btn-primary" disabled={busy} onClick={exportNow}>
-+              {replacing ? t("Replace originals ({count})", { count: pending }) : tn(pending, "Export {count} song", "Export {count} songs")}
++              {replacing && !quick ? t("Replace originals ({count})", { count: pending }) : tn(pending, "Export {count} song", "Export {count} songs")}
 +            </button>
 +          </div>
 +        )}
@@ -2490,7 +2570,12 @@ index 0000000..e760df9
 +              <b>{row.title}{row.isNew && <em className="batch-new">{t("New")}</em>}</b>
 +              <span>{row.error || [row.artist, row.card?.album, row.card?.year].filter(Boolean).join(" · ")}{runningNow(row) && ` · ${t("Charting now")}: ${runningNow(row).part} ${runningNow(row).difficulty}`}</span>
 +            </div>
-+            {row.filled && PARTS.map(([part, name]) => (
++            {quick && !row.error && (
++              <span className="batch-found">
++                {foundTags(row).map(([text, ok]) => <em key={text} className={ok ? "is-ok" : ""}>{text}</em>)}
++              </span>
++            )}
++            {row.filled && (!quick || filledCount(row) > 0) && PARTS.map(([part, name]) => (
 +              <span
 +                key={part}
 +                className="batch-part"
@@ -3557,10 +3642,10 @@ index f4097cc..c620d66 100644
  // "Unknown" and the like are placeholders, not an artist to search for.
 diff --git a/src/services/mp3Import.js b/src/services/mp3Import.js
 new file mode 100644
-index 0000000..8e74d86
+index 0000000..2717fec
 --- /dev/null
 +++ b/src/services/mp3Import.js
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,63 @@
 +// Saves an MP3 as a project, filling its details and cover from an online
 +// match. Only a match on title and artist is trusted; otherwise the file's own
 +// tags and name stand.
@@ -3576,7 +3661,9 @@ index 0000000..8e74d86
 +  let cover = null;
 +  let lookupError = "";
 +  try {
-+    match = await withAlbumInfo(bridge, (await searchSongs(bridge, row.title, row.artist, fileName)).match);
++    const found = await searchSongs(bridge, row.title, row.artist, fileName);
++    lookupError = found.failure;
++    match = await withAlbumInfo(bridge, found.match);
 +    if (match?.artUrl && wantCover) cover = new Blob([await bridge.coverArt(match.artUrl)], { type: "image/jpeg" });
 +  } catch (error) {
 +    lookupError = error?.message || String(error);
@@ -3681,10 +3768,10 @@ index 3659790..03c099d 100644
  async function blobToPayload(blob, fallbackName, fallbackMime, role) {
 diff --git a/src/services/songSearch.js b/src/services/songSearch.js
 new file mode 100644
-index 0000000..cd4efe3
+index 0000000..6f666f0
 --- /dev/null
 +++ b/src/services/songSearch.js
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,84 @@
 +// Finds a song in the online stores. Several wordings are tried, because a store
 +// answers "A & B Title" with unrelated songs and files the song under A alone.
 +const plain = (text) => String(text || "").toLowerCase()
@@ -3713,8 +3800,10 @@ index 0000000..cd4efe3
 +  // Without an artist, only a title one artist has is certain.
 +  if (!artist && new Set(same.map((result) => plain(result.artist))).size > 1) return null;
 +  // The studio recording's earliest release is the original, not a later compilation.
++  // In the same year, the song's own single beats a compilation.
++  const single = (result) => (plain(result.album).startsWith(song(title)) ? 0 : 1);
 +  return [...same].sort((a, b) => otherTake(a, title) - otherTake(b, title)
-+    || (Number(a.year) || 9999) - (Number(b.year) || 9999))[0] || null;
++    || (Number(a.year) || 9999) - (Number(b.year) || 9999) || single(a) - single(b))[0] || null;
 +}
 +
 +export function searchTerms(title, artist) {
@@ -3755,7 +3844,7 @@ index 0000000..cd4efe3
 +  if (!answered && failure) throw failure;
 +  const results = [...found.values()].sort((a, b) => score(b, title, artist) - score(a, title, artist)
 +    || otherTake(a, title) - otherTake(b, title));
-+  return { results, match };
++  return { results, match, failure: match ? "" : failure?.message || "" };
 +}
 +
 +/** A Deezer result's year and genre are fetched once it's chosen. */
@@ -3768,10 +3857,10 @@ index 0000000..cd4efe3
 +  }
 +}
 diff --git a/src/styles.css b/src/styles.css
-index 44f07b5..4acc53d 100644
+index 44f07b5..2533e00 100644
 --- a/src/styles.css
 +++ b/src/styles.css
-@@ -10611,3 +10611,83 @@ html.is-dragging-take * { cursor: grabbing !important; }
+@@ -10611,3 +10611,86 @@ html.is-dragging-take * { cursor: grabbing !important; }
  .rb-missing-foot > button { justify-content: center; }
  .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
  .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
@@ -3787,6 +3876,9 @@ index 44f07b5..4acc53d 100644
 +.batch-hint { font-size: 12px; color: var(--text-faint); }
 +.batch-title { margin: 0; font-size: 20px; }
 +.batch-status { color: var(--text-faint); }
++.batch-found { display: flex; gap: var(--sp-2); }
++.batch-found em { font-style: normal; font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid #e08a5a; white-space: nowrap; }
++.batch-found em.is-ok { border-color: #4fbf7a; }
 +.batch-songs { max-height: 55vh; overflow: auto; }
 +.batch-songs li > span { display: block; color: var(--text-faint); }
 +.batch-song-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: 4px; }

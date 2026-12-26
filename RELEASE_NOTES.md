@@ -1,8 +1,8 @@
-## 0.0.15
+## 0.0.16
 
-- **Song search:** also searches Deezer when Apple's search doesn't have a song, and picks the studio version over live ones.
-- **Separate lists:** missing song details, lyrics not found and other problems each have their own button.
-- **Not complete:** "See what's not complete" shows which songs, what's missing and why.
-- **Already exported:** songs already in the folder show as Exported and aren't exported again.
+- **Quick chart exports only its own songs**, no longer the Batch charting ones.
+- **Get details for your MP3s** without charting them: one button finds details, covers and lyrics, and searches again for anything missed before.
+- **Simpler Quick chart:** each song shows whether details and lyrics were found. No more "songs complete" box or missing-instrument list.
+- **Better album pick:** a song's own single is chosen over a compilation from the same year.
 
 Download the .exe below, close Autochart, then run it.
