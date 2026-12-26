@@ -37,7 +37,14 @@ function chart(title) {
     notes.push(`  ${tick} = N ${i % 5} ${i % 9 === 0 ? 96 : 0}`);
     if (i % 7 === 0) notes.push(`  ${tick} = N ${(i + 2) % 5} 0`);
   }
-  return `[Song]\n{\n  Name = "${title}"\n  Resolution = 192\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n${notes.join("\n")}\n}\n`;
+  const kit = [];
+  for (let i = 0; i < 120; i++) {
+    const tick = 768 + i * 96;
+    kit.push(`  ${tick} = N 2 0`, `  ${tick} = N 66 0`);
+    if (i % 4 === 2) kit.push(`  ${tick} = N 1 0`);
+    if (i % 4 === 0) kit.push(`  ${tick} = N 0 0`);
+  }
+  return `[Song]\n{\n  Name = "${title}"\n  Resolution = 192\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n${notes.join("\n")}\n}\n[ExpertDrums]\n{\n${kit.join("\n")}\n}\n`;
 }
 
 // A notes.mid with an Expert guitar track only: 120 eighth notes at 120 BPM.
@@ -148,7 +155,7 @@ function midi() {
     await answer(finished);
     await page.locator(".batch-card").nth(1).locator("button", { hasText: "Choose folder" }).click({ timeout: 10000 });
     await page.waitForTimeout(2000);
-    for (const part of ["Drums", "Bass", "Vocals"]) await page.locator(".batch-pick button", { hasText: part }).click();
+    for (const part of ["Bass", "Vocals"]) await page.locator(".batch-pick button", { hasText: part }).click();
     note(`next step: ${await page.locator(".next-step p").innerText()}`);
   });
   await step("13-batch-filled", async () => {
@@ -169,7 +176,7 @@ function midi() {
     note(`finished folder: ${files.map((f) => path.relative(finished, f)).join(", ") || "(empty)"}`);
     for (const out of files.filter((f) => /notes\.(chart|mid)$/.test(f))) {
       const text = fs.readFileSync(out, "utf8");
-      const counts = [...text.matchAll(/\[(\w+Single)\]\s*\{([^}]*)\}/g)].map((m) => `${m[1]}=${(m[2].match(/= N [0-4] /g) || []).length}`);
+      const counts = [...text.matchAll(/\[(\w+(?:Single|Drums))\]\s*\{([^}]*)\}/g)].map((m) => `${m[1]}=${(m[2].match(/= N [0-4] /g) || []).length}`);
       note(`exported ${path.relative(finished, out)}: ${counts.join(" ")}`);
     }
     note(`status: ${(await page.locator(".batch-status").allInnerTexts()).filter(Boolean).join(" / ")}`);
