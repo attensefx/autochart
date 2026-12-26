@@ -2,9 +2,13 @@ name: Build my Autochart
 
 on:
   workflow_dispatch:
+  # A new patch starts a build by itself.
+  push:
+    branches: [main]
+    paths: [batch-charting.patch, .github/workflows/build-windows.yml]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows:
@@ -50,3 +54,14 @@ jobs:
           name: Autochart-installer
           path: release/*.exe
           if-no-files-found: error
+
+      - name: Publish to Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh release create "v$version-build.$GITHUB_RUN_NUMBER" release/*.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Autochart Extended $version" \
+            --notes "Download the .exe below, close Autochart, then run it."
