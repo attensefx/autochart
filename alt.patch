@@ -1186,10 +1186,10 @@ index 0000000..f7670fd
 +})().catch((error) => { console.error(error); process.exit(1); });
 diff --git a/scripts/test-reduce.mjs b/scripts/test-reduce.mjs
 new file mode 100644
-index 0000000..42cba5c
+index 0000000..7a67849
 --- /dev/null
 +++ b/scripts/test-reduce.mjs
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,97 @@
 +import assert from "node:assert/strict";
 +import { DENSITY, LEVELS, reduceDrums, reduceTrack } from "../shared/reduce.js";
 +import { checkTrack, readTrack, techniques } from "../shared/chartStyle.js";
@@ -1285,6 +1285,7 @@ index 0000000..42cba5c
 +  assert.ok(lower.length < above.length);
 +  above = lower;
 +}
++assert.ok(hits(reduceDrums(beatBody, "medium"), 2).length < hits(reduceDrums(beatBody, "hard"), 2).length, "Medium takes the cymbal to quarters");
 +console.log("reduce drums: passed");
 diff --git a/scripts/vc-runtime.cjs b/scripts/vc-runtime.cjs
 index e6d1ade..6cd98e7 100644
@@ -1776,7 +1777,7 @@ index 96b122a..b5dac71 100644
  // A part's final chart uses one take's star power and solos for every
 diff --git a/shared/reduce.js b/shared/reduce.js
 new file mode 100644
-index 0000000..a1dc64a
+index 0000000..03b1af7
 --- /dev/null
 +++ b/shared/reduce.js
 @@ -0,0 +1,235 @@
@@ -1933,7 +1934,7 @@ index 0000000..a1dc64a
 +
 +export const DRUM_LEVELS = Object.freeze({
 +  hard: { hands: 0.16, kick: 0.24, pads: 2 },
-+  medium: { hands: 0.24, kick: 0.45, pads: 2 },
++  medium: { hands: 0.3, kick: 0.45, pads: 2 },
 +  easy: { hands: 0.45, kick: 0.9, pads: 1 },
 +});
 +
