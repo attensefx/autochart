@@ -1,11 +1,12 @@
 diff --git a/config/public-source-files.json b/config/public-source-files.json
-index 79166ce..91966ba 100644
+index 79166ce..ac6c815 100644
 --- a/config/public-source-files.json
 +++ b/config/public-source-files.json
-@@ -2,6 +2,30 @@
+@@ -2,6 +2,31 @@
    "schemaVersion": 1,
    "description": "Explicit public Autochart source inventory. Review additions before preparing a new snapshot. Only the listed files are included.",
    "files": [
++    "scripts/test-queue-reduce.cjs",
 +    "shared/reduce.js",
 +    "scripts/test-reduce.mjs",
 +    "src/pages/studio/NextStep.jsx",
@@ -1049,6 +1050,97 @@ index 198d42f..99d7143 100644
        const same = migrateRecord({ ...listed, versions: listed.versions.map((version) => ({ ...version, chart: { ...version.chart, timingKey: "k" } })) });
        assert.equal(finalValidationMessage(buildFinalSlotVersions(finalSlotsFromRecord(same, same.versions), same.versions)), "");
      }
+diff --git a/scripts/test-queue-reduce.cjs b/scripts/test-queue-reduce.cjs
+new file mode 100644
+index 0000000..f7670fd
+--- /dev/null
++++ b/scripts/test-queue-reduce.cjs
+@@ -0,0 +1,85 @@
++// Batch charting's real queue with a stand-in engine and library: only Expert
++// goes to the model, and the lower difficulties are reduced from it.
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const os = require("node:os");
++const path = require("node:path");
++
++const ROOT = path.resolve(__dirname, "..");
++const stubs = {
++  "songLibrary.js": `
++    export const getSongRecord = async (id) => structuredClone(globalThis.db.get(id) || null);
++    export const updateSongRecord = async (id, patch) => { globalThis.db.set(id, { ...globalThis.db.get(id), ...patch }); };
++    export const getAllSongRecords = async () => [...globalThis.db.values()];
++    export const readSongAudioSeconds = async () => 60;
++    export const recordToCard = async () => null, getRecordAudioUrl = async () => "";
++    export const saveLyricsSetToRecord = async () => {};
++    export const getStoredAssetSource = async () => ({ kind: "project-asset", projectId: "mp3", assetId: "audio" });`,
++  "generation.js": `
++    const nothing = async () => null;
++    export const generateQueueChart = async (input) => globalThis.engine(input);
++    export const listGenerators = async () => globalThis.manifest;
++    export const subscribeGenerationEvents = () => () => {};
++    export const subscribeRb3PackProgress = () => () => {};
++    export const keepAwake = () => {}, projectRunsActive = () => false, whenProjectsIdle = async () => {};
++    export const cancelGeneration = nothing, chooseExportFolder = nothing, exportChartToChosenFolder = nothing,
++      exportRb3Pack = nothing, rbFatxWarning = nothing, saveChartToGameLibrary = nothing;`,
++  "runtimeBridge.js": `export const hasElectronEngine = () => false, isWebApp = () => false, getAutochartBridge = () => null, electronSettings = () => null;`,
++};
++
++(async () => {
++  const esbuild = require("esbuild");
++  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "queue-reduce-")), "test.mjs");
++  await esbuild.build({
++    absWorkingDir: ROOT,
++    stdin: { resolveDir: ROOT, contents: `export * from "./src/services/generationQueue.js";` },
++    bundle: true, platform: "node", format: "esm", outfile: out, jsx: "automatic", logLevel: "error",
++    loader: { ".css": "empty" },
++    alias: { "@autochart/chart-writer": path.join(ROOT, "shared/chartWriter.js") },
++    define: { "import.meta.env.DEV": "false" },
++    plugins: [{ name: "stubs", setup(build) {
++      build.onResolve({ filter: /(songLibrary|generation|runtimeBridge)\.js$/ }, (args) => {
++        const name = path.basename(args.path);
++        return stubs[name] && /services|^\.\//.test(args.path) ? { path: name, namespace: "stub" } : undefined;
++      });
++      build.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({ contents: stubs[args.path], loader: "js" }));
++    } }],
++    // Set where packages live outside the project.
++    ...(process.env.NODE_PATH ? { nodePaths: process.env.NODE_PATH.split(path.delimiter) } : {}),
++  });
++  const queue = await import(require("node:url").pathToFileURL(out).href);
++
++  const header = `[Song]\n{\n  Resolution = 192\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n}\n`;
++  const run = Array.from({ length: 64 }, (_, i) => `  ${i * 96} = N ${i % 5} 0`).join("\n");
++  const chart = (section) => `${header}[${section}]\n{\n${run}\n}\n`;
++  globalThis.db = new Map([["mp3", { id: "mp3", source: "audio", meta: { title: "New Tune", durationSec: 60 }, settings: {}, versions: [] }]]);
++  const asked = [];
++  globalThis.engine = async (input) => {
++    const difficulty = input.difficulty || input.generation?.resolved?.difficulty || "expert";
++    const part = input.part || "guitar";
++    asked.push(`${part} ${difficulty}`);
++    const record = globalThis.db.get("mp3");
++    const take = { id: "gen_1", name: "Expert #1", source: "generated", status: "charted", settings: { difficulty }, meta: {}, chart: { text: chart("ExpertSingle") } };
++    record.versions = [...record.versions, take];
++    return { status: "completed", savedVersion: take };
++  };
++
++  queue.getQueue();
++  queue.setQueueManifest({ generators: [{ id: "autochart.fretformer.v2-onnx", part: "guitar", label: "Fretformer 2", availability: "installed", setup: { ready: true }, capabilities: {} }], preferences: {} });
++  queue.setQueuePartSettings("guitar", { enabled: true });
++  const queued = queue.queueMissingSongs([globalThis.db.get("mp3")], { parts: ["guitar"] });
++  assert.equal(queued, 1);
++  assert.deepEqual(queue.getQueue().items[0].runs.map((item) => item.difficulty), ["expert"], "only Expert goes to the model");
++  await queue.startQueue();
++  assert.deepEqual(queue.getQueue().items[0].runs.map((item) => item.error || ""), [""]);
++  assert.deepEqual(asked, ["guitar expert"]);
++  const record = globalThis.db.get("mp3");
++  assert.deepEqual(record.versions.map((v) => v.settings.difficulty), ["expert", "hard", "medium", "easy"]);
++  assert.equal(queue.getQueue().items[0].reduced, 3);
++  const slots = record.arrangements[0].slots;
++  assert.ok(slots.hard && slots.medium && slots.easy, "the reductions fill the final slots");
++  // Nothing left to queue.
++  assert.equal(queue.queueMissingSongs([record], { parts: ["guitar"] }), 0);
++  console.log("queue reduce: passed");
++  process.exit(0);
++})().catch((error) => { console.error(error); process.exit(1); });
 diff --git a/scripts/test-reduce.mjs b/scripts/test-reduce.mjs
 new file mode 100644
 index 0000000..b22dfbb
@@ -2217,7 +2309,7 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..36c1f54
+index 0000000..d679d6d
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
 @@ -0,0 +1,1174 @@
@@ -2482,11 +2574,11 @@ index 0000000..36c1f54
 +  };
 +
 +  // Redraw only the songs the queue has finished more charts for.
-+  const done = queue.items.map((item) => item.runs.filter((run) => run.status === "done").length).join();
++  const done = queue.items.map((item) => `${item.runs.filter((run) => run.status === "done").length}+${item.reduced || 0}`).join();
 +  useEffect(() => {
 +    const keys = new Map([...imported.current].map(([key, songId]) => [songId, key]));
 +    for (const item of queue.items) {
-+      const count = item.runs.filter((run) => run.status === "done").length;
++      const count = item.runs.filter((run) => run.status === "done").length + (item.reduced || 0);
 +      if (!keys.has(item.songId) || doneCounts.current.get(item.songId) === count) continue;
 +      doneCounts.current.set(item.songId, count);
 +      refresh(keys.get(item.songId), item.songId).catch((error) => setStatus(error?.message || String(error)));
@@ -3812,10 +3904,10 @@ index 0000000..e23c2a1
 +}
 diff --git a/src/pages/studio/Studio.jsx b/src/pages/studio/Studio.jsx
 new file mode 100644
-index 0000000..025deeb
+index 0000000..db9deed
 --- /dev/null
 +++ b/src/pages/studio/Studio.jsx
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,361 @@
 +// Chart Studio: restyle a chart's HOPOs, strums, taps, chords and sustains,
 +// compare it with the original, and save it as a new "(ALT)" take.
 +
@@ -3877,7 +3969,12 @@ index 0000000..025deeb
 +    if (opened.current) getSongRecord(opened.current).then((item) => item && setRecord(item)).catch(() => {});
 +  }, [active]);
 +
-+  const takes = useMemo(() => (record ? guitarTakes(record) : []), [record]);
++  // The imported chart is listed through its per-difficulty takes.
++  const takes = useMemo(() => {
++    const all = record ? guitarTakes(record) : [];
++    const split = all.some((item) => item.importedFrom);
++    return all.filter((item) => !(split && item.source === "imported-chart" && !item.importedFrom));
++  }, [record]);
 +  const take = takes.find((item) => item.id === takeId) || takes[0] || null;
 +  const track = useMemo(() => (take ? takeTrack(take) : null), [take]);
 +  const info = useMemo(() => (take ? context(take) : null), [take]);
@@ -5071,7 +5168,7 @@ index 2693f9d..527a0ea 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..56b2f41 100644
+index 2868825..d47126a 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
 @@ -22,6 +22,8 @@ import { engineFailureMessage } from "../lib/engineErrors.js";
@@ -5102,7 +5199,23 @@ index 2868825..56b2f41 100644
  let stopRequested = false;
  // Songs Clear all stopped: they leave once their run has wound down.
  let clearWhenStopped = new Set();
-@@ -345,6 +350,7 @@ function ensureLoaded() {
+@@ -210,6 +215,7 @@ function persist() {
+         separated: item.separated,
+         disabledParts: item.disabledParts,
+         partOverrides: item.partOverrides || {},
++        reduce: item.reduce || null,
+         hardwareMode: item.hardwareMode,
+         saved: item.saved,
+         lyrics: {
+@@ -337,6 +343,7 @@ function ensureLoaded() {
+       saved: Boolean(item.saved),
+       hardwareMode: item.hardwareMode === "cpu" ? "cpu" : "auto",
+       partOverrides: normalizePartOverrides(item.partOverrides),
++      reduce: item.reduce || null,
+       runs: (item.runs || []).map(restoredRun),
+     }));
+     state = {
+@@ -345,6 +352,7 @@ function ensureLoaded() {
        settings: {
          parts,
          saveWhenDone: Boolean(saved.settings?.saveWhenDone),
@@ -5110,7 +5223,7 @@ index 2868825..56b2f41 100644
        },
        open: items.some((item) => item.runs.some((run) => run.status === "waiting")),
      };
-@@ -1132,6 +1138,161 @@ export async function queueMissingDifficulties(songId, missing = {}) {
+@@ -1132,6 +1140,172 @@ export async function queueMissingDifficulties(songId, missing = {}) {
    return queueMissingDifficultiesBatch([{ songId, missing }]);
  }
  
@@ -5168,11 +5281,22 @@ index 2868825..56b2f41 100644
 +        .filter((d) => supported.includes(d) && (part === "vocals" || wanted.includes(d)));
 +      if (difficulties.length) overrides[part] = { difficulties };
 +    }
++    // When lower difficulties follow the Expert chart, only a missing Expert
++    // is written from the audio; the rest are reduced from it afterwards.
++    const reduceParts = !lowerFromExpert() ? [] : ["guitar", "bass"].filter((part) => {
++      const list = overrides[part]?.difficulties || [];
++      return list.includes("expert") && list.length > 1;
++    });
++    const reduce = reduceParts.length
++      ? { parts: reduceParts, difficulties: overrides[reduceParts[0]].difficulties.filter((d) => d !== "expert") }
++      : null;
++    for (const part of reduceParts) overrides[part] = { difficulties: ["expert"] };
 +    state.items = state.items.filter((item) => item.songId !== record.id);
 +    if (!Object.keys(overrides).length) continue;
 +    const item = itemFromRecord(record);
 +    item.partOverrides = overrides;
 +    item.disabledParts = QUEUE_PARTS.filter((part) => !overrides[part]);
++    item.reduce = reduce;
 +    plan(item);
 +    state.items = [...state.items, item];
 +    queued += 1;
@@ -5272,7 +5396,7 @@ index 2868825..56b2f41 100644
  // Turns a part off or on for one waiting song only.
  export function toggleQueueItemPart(songId, part) {
    const item = getQueue().items.find((candidate) => candidate.songId === songId);
-@@ -1186,12 +1347,12 @@ export function togglePauseAfterSong() {
+@@ -1186,12 +1360,12 @@ export function togglePauseAfterSong() {
  const WATCHED_EVENTS = new Set(["stage", "log", "partial_chart", "analysis_audio", "runtime_fallback", "song_map"]);
  
  export function queueJobIdFor(songId) {
@@ -5287,7 +5411,7 @@ index 2868825..56b2f41 100644
    const part = run.part || "guitar";
    const gen = state.generators[part];
    const cfg = state.settings.parts[part];
-@@ -1218,8 +1379,9 @@ export function queueRunByJob(jobId) {
+@@ -1218,8 +1392,9 @@ export function queueRunByJob(jobId) {
  // ---------- execution ----------
  
  function handleEvent(event) {
@@ -5299,7 +5423,7 @@ index 2868825..56b2f41 100644
    if (WATCHED_EVENTS.has(event.type)) {
      const key = event.type === "song_map"
        ? `song_map:${event.kind}:${event.final ? "final" : event.from || 0}`
-@@ -1426,7 +1588,7 @@ async function runPartJob(item, run) {
+@@ -1426,7 +1601,7 @@ async function runPartJob(item, run) {
    item.onCpu = false;
    item.saved = false;
    item.saveError = "";
@@ -5308,7 +5432,7 @@ index 2868825..56b2f41 100644
    emit();
    try {
      if (run.part === "vocals" && state.settings.parts.vocals.mode === "sing") {
-@@ -1465,7 +1627,7 @@ async function runPartJob(item, run) {
+@@ -1465,7 +1640,7 @@ async function runPartJob(item, run) {
        error: run.error,
      });
    } finally {
@@ -5317,7 +5441,7 @@ index 2868825..56b2f41 100644
      item.stage = "";
      plan(item);
      changed();
-@@ -1519,21 +1681,27 @@ export async function startQueue() {
+@@ -1519,21 +1694,36 @@ export async function startQueue() {
    keepAwake(true);
    const unsubscribe = subscribeGenerationEvents(handleEvent);
    try {
@@ -5347,6 +5471,15 @@ index 2868825..56b2f41 100644
 +          if (!nextRun) break;
 +          await runPartJob(item, nextRun);
 +        }
++        if (item.reduce && !item.runs.some((run) => run.status === "waiting")) {
++          try {
++            item.reduced = await fillFromExpert(item.songId, item.reduce);
++          } catch (error) {
++            // The rows still show them as missing, so they can be run again.
++            console.warn("[queue] Couldn't reduce from Expert:", error);
++          }
++          changed();
++        }
 +        await autoSave(item);
 +        claimed.delete(item.songId);
 +        if (state.pauseAfterSong && !stopRequested) break;
@@ -5358,7 +5491,7 @@ index 2868825..56b2f41 100644
    } finally {
      unsubscribe();
      keepAwake(false);
-@@ -1558,7 +1726,7 @@ export function stopQueue() {
+@@ -1558,7 +1748,7 @@ export function stopQueue() {
    state.pauseAfterSong = false;
    emit();
    wakeStop?.();
@@ -5367,7 +5500,7 @@ index 2868825..56b2f41 100644
  }
  
  export function retryQueueItem(songId, { cpu = false } = {}) {
-@@ -1612,6 +1780,85 @@ function rb3PackQueueFormat(formatId) {
+@@ -1612,6 +1802,85 @@ function rb3PackQueueFormat(formatId) {
  
  let exportQueueLock = false;
  
@@ -5453,7 +5586,7 @@ index 2868825..56b2f41 100644
  // Export all queued songs that aren't generating now and have a chart. RB3
  // formats pre-flight missing difficulties first; filling copies them in the
  // exported file only. One batch at a time, including the early returns.
-@@ -1632,6 +1879,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1632,6 +1901,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
    const targets = [];
    for (const item of getQueue().items) {
      if (item.runs.some((run) => run.status === "running")) continue;
@@ -5462,7 +5595,7 @@ index 2868825..56b2f41 100644
      let record = null;
      try {
        record = await getSongRecord(item.songId);
-@@ -1696,6 +1945,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1696,6 +1967,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
    let failed = 0;
    let filledTotal = 0;
    const total = targets.length;
@@ -5470,7 +5603,7 @@ index 2868825..56b2f41 100644
    state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
    emit();
    let unsubscribeProgress = () => {};
-@@ -1743,6 +1993,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1743,6 +2015,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
        done = total;
      } else {
        for (const target of targets) {
