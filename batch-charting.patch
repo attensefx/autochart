@@ -124,7 +124,7 @@ index 0000000..ada43fc
 +module.exports.overlapping = overlapping;
 +module.exports.removeVideos = removeVideos;
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..9d5803d 100644
+index b628015..ade9e46 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
 @@ -42,6 +42,8 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
@@ -155,7 +155,7 @@ index b628015..9d5803d 100644
 +    // Finished songs stay apart from the songs and MP3s they're made from.
 +    const others = kind === "finished" ? ["songs", "mp3"] : ["finished"];
 +    for (const other of others) {
-+      if (overlapping(result.filePaths[0], await batchFolders[other].folder())) return "overlap";
++      if (overlapping(result.filePaths[0], await batchFolders[other].folder())) return `overlap:${other}`;
 +    }
 +    await batchFolder(kind).setFolder(result.filePaths[0]);
 +    return true;
@@ -328,7 +328,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..ea720b8 100644
+index d91adb4..058e747 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -336,7 +336,7 @@ index d91adb4..ea720b8 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.0.7",
++  "version": "0.0.8",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -344,12 +344,12 @@ index d91adb4..ea720b8 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.0.7",
++      "version": "0.0.8",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..cf0375b 100644
+index 81301b9..3c81edc 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -358,7 +358,7 @@ index 81301b9..cf0375b 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.0.7",
++  "version": "0.0.8",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -536,10 +536,10 @@ index cd3ad47..2011e8b 100644
    );
  }
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..33d4d99 100644
+index 449b858..bcaaa6d 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
-@@ -686,6 +686,84 @@ export default {
+@@ -686,6 +686,91 @@ export default {
  
    // Library and queue
    "Add all": "Agregar todas",
@@ -549,6 +549,15 @@ index 449b858..33d4d99 100644
 +  "Background videos: kept": "Videos de fondo: se conservan",
 +  "Remove background videos?": "¿Quitar los videos de fondo?",
 +  "Songs with a background video: {count} ({size} MB). Leaving them out of your finished songs saves space. Your original files aren't changed.": "Canciones con video de fondo: {count} ({size} MB). Omitirlos en las canciones terminadas ahorra espacio. Tus archivos originales no cambian.",
++  "That folder can't be used": "Esa carpeta no se puede usar",
++  "It is, holds, or sits inside your songs folder. Pick a separate folder, such as a new one called Finished songs.": "Es tu carpeta de canciones, la contiene o está dentro de ella. Elige otra carpeta, por ejemplo una nueva llamada Canciones terminadas.",
++  "It is, holds, or sits inside your MP3 folder. Pick a separate folder, such as a new one called Finished songs.": "Es tu carpeta de MP3, la contiene o está dentro de ella. Elige otra carpeta, por ejemplo una nueva llamada Canciones terminadas.",
++  "It is, holds, or sits inside your finished folder. Pick a separate folder.": "Es tu carpeta de terminadas, la contiene o está dentro de ella. Elige otra carpeta.",
++  "album": "álbum",
++  "year": "año",
++  "cover": "portada",
++  "Online lookup failed ({reason}). Missing: {fields}": "La búsqueda en línea falló ({reason}). Falta: {fields}",
++  "Not found online. Missing: {fields}": "No se encontró en línea. Falta: {fields}",
 +  "Keep videos": "Conservar videos",
 +  "Leave them out": "Omitirlos",
 +  "Fills in the missing instruments and difficulties for songs you already have charted files for.": "Completa los instrumentos y dificultades que faltan en canciones que ya tienen partituras.",
@@ -567,10 +576,8 @@ index 449b858..33d4d99 100644
 +  "MP3 folder": "Carpeta de MP3",
 +  "Finished folder": "Carpeta de terminadas",
 +  "Chart MP3 files": "Crear partituras de MP3",
-+  "The finished folder must be separate from your songs and MP3 folders.": "La carpeta de terminadas debe estar separada de las de canciones y MP3.",
 +  "Couldn't save to the finished folder: {reason}": "No se pudo guardar en la carpeta de terminadas: {reason}",
 +  "Skipped: this song is already in your songs folder": "Omitida: esta canción ya está en tu carpeta de canciones",
-+  "No certain online match, so check its details and cover": "No hay una coincidencia segura en línea; revisa sus datos y portada",
 +  "Resume": "Reanudar",
 +  "Pausing after this song…": "Se pausará tras esta canción…",
 +  "Export finished songs…": "Exportar canciones listas…",
@@ -625,10 +632,10 @@ index 449b858..33d4d99 100644
    "Add to favorites": "Agregar a favoritos",
    "Add to the queue": "Agregar a la fila",
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..8ff1eb4 100644
+index 612180e..a92bc55 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
-@@ -686,6 +686,84 @@ export default {
+@@ -686,6 +686,91 @@ export default {
  
    // Library and queue
    "Add all": "Adicionar todas",
@@ -638,6 +645,15 @@ index 612180e..8ff1eb4 100644
 +  "Background videos: kept": "Vídeos de fundo: mantidos",
 +  "Remove background videos?": "Remover os vídeos de fundo?",
 +  "Songs with a background video: {count} ({size} MB). Leaving them out of your finished songs saves space. Your original files aren't changed.": "Músicas com vídeo de fundo: {count} ({size} MB). Deixá-los fora das músicas prontas economiza espaço. Seus arquivos originais não são alterados.",
++  "That folder can't be used": "Essa pasta não pode ser usada",
++  "It is, holds, or sits inside your songs folder. Pick a separate folder, such as a new one called Finished songs.": "Ela é, contém ou está dentro da sua pasta de músicas. Escolha outra pasta, como uma nova chamada Músicas prontas.",
++  "It is, holds, or sits inside your MP3 folder. Pick a separate folder, such as a new one called Finished songs.": "Ela é, contém ou está dentro da sua pasta de MP3. Escolha outra pasta, como uma nova chamada Músicas prontas.",
++  "It is, holds, or sits inside your finished folder. Pick a separate folder.": "Ela é, contém ou está dentro da sua pasta de prontas. Escolha outra pasta.",
++  "album": "álbum",
++  "year": "ano",
++  "cover": "capa",
++  "Online lookup failed ({reason}). Missing: {fields}": "A busca online falhou ({reason}). Falta: {fields}",
++  "Not found online. Missing: {fields}": "Não encontrado online. Falta: {fields}",
 +  "Keep videos": "Manter vídeos",
 +  "Leave them out": "Deixar de fora",
 +  "Fills in the missing instruments and difficulties for songs you already have charted files for.": "Completa os instrumentos e dificuldades que faltam em músicas que já têm charts.",
@@ -656,10 +672,8 @@ index 612180e..8ff1eb4 100644
 +  "MP3 folder": "Pasta de MP3",
 +  "Finished folder": "Pasta de prontas",
 +  "Chart MP3 files": "Criar charts dos MP3",
-+  "The finished folder must be separate from your songs and MP3 folders.": "A pasta de prontas precisa ser separada das pastas de músicas e MP3.",
 +  "Couldn't save to the finished folder: {reason}": "Não foi possível salvar na pasta de prontas: {reason}",
 +  "Skipped: this song is already in your songs folder": "Ignorada: esta música já está na sua pasta de músicas",
-+  "No certain online match, so check its details and cover": "Sem correspondência certa online; confira os dados e a capa",
 +  "Resume": "Retomar",
 +  "Pausing after this song…": "Pausando após esta música…",
 +  "Export finished songs…": "Exportar músicas prontas…",
@@ -715,10 +729,10 @@ index 612180e..8ff1eb4 100644
    "Add to the queue": "Colocar na fila",
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..51832db
+index 0000000..01ab8e8
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,864 @@
+@@ -0,0 +1,901 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
@@ -839,6 +853,14 @@ index 0000000..51832db
 +    if (details && active && !detailsDialog.current?.open) detailsDialog.current?.showModal();
 +  }, [details, active]);
 +  const scanning = useRef(false);
++  const scanAgain = useRef(false);
++  const rescan = useRef(() => {});
++  // Which folder a rejected choice ran into.
++  const [clash, setClash] = useState("");
++  const clashDialog = useRef(null);
++  useEffect(() => {
++    if (clash && !clashDialog.current?.open) clashDialog.current?.showModal();
++  }, [clash]);
 +  const [preparing, setPreparing] = useState(false);
 +  const stopPreparing = useRef(false);
 +  const rowsRef = useRef(rows);
@@ -968,7 +990,11 @@ index 0000000..51832db
 +  // Reads what's new or changed in the folder; the rest keeps its row.
 +  const scan = async () => {
 +    const bridge = getAutochartBridge()?.batch;
-+    if (!bridge || scanning.current) return;
++    if (!bridge) return;
++    if (scanning.current) {
++      scanAgain.current = true;
++      return;
++    }
 +    scanning.current = true;
 +    setBusy(true);
 +    try {
@@ -1003,6 +1029,10 @@ index 0000000..51832db
 +    } finally {
 +      scanning.current = false;
 +      setBusy(false);
++      if (scanAgain.current) {
++        scanAgain.current = false;
++        setTimeout(() => rescan.current(), 0);
++      }
 +    }
 +  };
 +
@@ -1052,10 +1082,14 @@ index 0000000..51832db
 +    try {
 +      const chosen = await getAutochartBridge()?.batch?.choose({ title: t("Choose folder"), buttonLabel: t("Choose folder") }, kind);
 +      if (!chosen) return;
-+      if (chosen === "overlap") {
-+        setStatus(t("The finished folder must be separate from your songs and MP3 folders."));
++      if (String(chosen).startsWith("overlap")) {
++        setClash(kind === "finished" ? chosen.split(":")[1] : "finished");
 +        return;
 +      }
++      // Shown at once: a scan already running may have read the old choice.
++      const value = (await getAutochartBridge().batch.folder(kind)) || "";
++      if (kind === "finished") setFinishedFolder(value);
++      else setSourceFolders((folders) => ({ ...folders, [kind]: value }));
 +      if (kind === "finished") sent.current.clear();
 +      rowsRef.current = [];
 +      setRows([]);
@@ -1066,7 +1100,6 @@ index 0000000..51832db
 +  };
 +
 +  // Looks again on opening the page and on coming back to the app.
-+  const rescan = useRef(scan);
 +  rescan.current = busy ? () => {} : scan;
 +  useEffect(() => {
 +    if (!active) return undefined;
@@ -1199,7 +1232,12 @@ index 0000000..51832db
 +              record = await getSongRecord(result.id);
 +              row.artist = result.artist;
 +              row.title = result.title;
-+              if (!result.matched) note(row.key, t("No certain online match, so check its details and cover"));
++              if (result.missing.length) {
++                const fields = result.missing.map((field) => ({ album: t("album"), year: t("year"), cover: t("cover") })[field]).join(", ");
++                note(row.key, result.lookupError
++                  ? t("Online lookup failed ({reason}). Missing: {fields}", { reason: result.lookupError, fields })
++                  : t("Not found online. Missing: {fields}", { fields }));
++              }
 +              row.matched = result.matched;
 +            } else {
 +              const folder = await row.load();
@@ -1482,6 +1520,19 @@ index 0000000..51832db
 +        ))}
 +      </ul>
 +      </div>
++        <dialog ref={clashDialog} className="lib-prompt confirm-dialog" aria-labelledby="batch-clash-title" onClose={() => setClash("")}>
++          <div className="lib-prompt-panel">
++            <h2 id="batch-clash-title" className="lib-prompt-title">{t("That folder can't be used")}</h2>
++            <p className="lib-prompt-body">
++              {clash === "songs" && t("It is, holds, or sits inside your songs folder. Pick a separate folder, such as a new one called Finished songs.")}
++              {clash === "mp3" && t("It is, holds, or sits inside your MP3 folder. Pick a separate folder, such as a new one called Finished songs.")}
++              {clash === "finished" && t("It is, holds, or sits inside your finished folder. Pick a separate folder.")}
++            </p>
++            <div className="lib-prompt-actions">
++              <button type="button" className="btn-primary" onClick={() => clashDialog.current?.close()}>{t("Done")}</button>
++            </div>
++          </div>
++        </dialog>
 +      {askVideo && (
 +        <dialog ref={videoDialog} className="lib-prompt confirm-dialog" aria-labelledby="batch-video-title"
 +          onCancel={(event) => { event.preventDefault(); videoDialog.current?.close(); setVideoLater(true); }}>
@@ -2052,10 +2103,10 @@ index 2868825..994a554 100644
        record = await getSongRecord(item.songId);
 diff --git a/src/services/mp3Import.js b/src/services/mp3Import.js
 new file mode 100644
-index 0000000..0748f25
+index 0000000..21e8291
 --- /dev/null
 +++ b/src/services/mp3Import.js
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,60 @@
 +// Saves an MP3 as a project, filling its details and cover from an online
 +// match. Only a match on title and artist is trusted; otherwise the file's own
 +// tags and name stand.
@@ -2065,9 +2116,14 @@ index 0000000..0748f25
 +const plain = (text) => String(text || "").toLowerCase()
 +  .replace(/\([^)]*\)|\[[^\]]*\]/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
 +
++const song = (title) => plain(String(title || "").replace(/\s(feat\.?|ft\.?|featuring)\s.*$/i, ""));
++// "A & B", "A feat. B" and plain "A" all name A.
++const names = (artist) => String(artist || "").split(/\s*(?:&|,|;|\/|\+|\sx\s|\sand\s|\swith\s|\sfeat\.?\s|\sft\.?\s|\sfeaturing\s)\s*/i).map(plain).filter(Boolean);
++const sameArtist = (a, b) => plain(a) === plain(b) || names(a).some((name) => names(b).includes(name));
++
 +export function matchSong(results, title, artist, fileName = "") {
-+  let same = results.filter((result) => plain(result.title) === plain(title)
-+    && (!artist || plain(result.artist) === plain(artist)));
++  let same = results.filter((result) => song(result.title) === song(title)
++    && (!artist || sameArtist(result.artist, artist)));
 +  // A file name like "Title Artist": both have to be in it.
 +  if (!same.length && !artist) {
 +    same = results.filter((result) => plain(result.title) && plain(result.artist)
@@ -2079,17 +2135,23 @@ index 0000000..0748f25
 +  return [...same].sort((a, b) => (Number(a.year) || 9999) - (Number(b.year) || 9999))[0] || null;
 +}
 +
-+/** Returns { id, matched, title, artist }. */
++/** Returns { id, matched, missing, lookupError, title, artist }. */
 +export async function importMp3(row, bridge) {
 +  const file = await row.load();
 +  const { meta, albumBlob, raw } = await readMediaFileMetadata(file, { skipVideoThumbnail: true });
 +  let match = null;
 +  let cover = null;
++  let lookupError = "";
 +  try {
-+    const term = `${row.artist} ${row.title}`.replace(/\([^)]*\)|\[[^\]]*\]|_/g, " ").replace(/\s+/g, " ").trim();
-+    match = matchSong(await bridge.searchSong(term), row.title, row.artist, file.name);
++    const clean = (text) => text.replace(/\([^)]*\)|\[[^\]]*\]|_/g, " ").replace(/\s+/g, " ").trim();
++    // The title alone finds songs the store files under one of several artists.
++    for (const term of new Set([clean(`${row.artist} ${row.title}`), clean(row.title)])) {
++      match = matchSong(await bridge.searchSong(term), row.title, row.artist, file.name);
++      if (match) break;
++    }
 +    if (match?.artUrl && !albumBlob) cover = new Blob([await bridge.coverArt(match.artUrl)], { type: "image/jpeg" });
 +  } catch (error) {
++    lookupError = error?.message || String(error);
 +    console.warn("[batch] Couldn't look the song up:", error);
 +  }
 +  // The file's own tags win; the match fills what they leave out.
@@ -2102,7 +2164,8 @@ index 0000000..0748f25
 +    genre: meta.genre || match?.genre || "",
 +  };
 +  const saved = await saveMediaSong(file, { meta: details, albumBlob: cover });
-+  return { id: saved.id, matched: Boolean(match), title: details.title, artist: details.artist };
++  const missing = [!details.album && "album", !details.year && "year", !albumBlob && !cover && "cover"].filter(Boolean);
++  return { id: saved.id, matched: Boolean(match), missing, lookupError, title: details.title, artist: details.artist };
 +}
 diff --git a/src/services/sngStrip.js b/src/services/sngStrip.js
 new file mode 100644
