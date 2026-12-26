@@ -537,7 +537,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..d82adae 100644
+index d91adb4..4ea7b7a 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -545,7 +545,7 @@ index d91adb4..d82adae 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.0.11",
++  "version": "0.0.12",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -553,12 +553,12 @@ index d91adb4..d82adae 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.0.11",
++      "version": "0.0.12",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..6c5f728 100644
+index 81301b9..4ec7826 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -567,7 +567,7 @@ index 81301b9..6c5f728 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.0.11",
++  "version": "0.0.12",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -694,7 +694,7 @@ index 0000000..7725f47
 +  return { ...vocals, slots };
 +}
 diff --git a/src/App.jsx b/src/App.jsx
-index c7b4ae7..5fe6ae4 100644
+index c7b4ae7..64402ff 100644
 --- a/src/App.jsx
 +++ b/src/App.jsx
 @@ -11,6 +11,7 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
@@ -709,7 +709,7 @@ index c7b4ae7..5fe6ae4 100644
                onVideoRequestHandled={() => setVideoRequest(null)}
              />
            ))}
-+          {!isWebApp() && <BatchChart active={page === "batch" || page === "quick"} view={page} onOpenQueue={() => setPage("library")} />}
++          {!isWebApp() && <BatchChart active={page === "batch" || page === "quick"} view={page} />}
            {page === "settings" && <Settings setPage={setPage} />}
            {page === "setup" && <Setup onDone={handleSetupDone} />}
          </div>
@@ -753,10 +753,10 @@ index cd3ad47..2011e8b 100644
    );
  }
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..ba40834 100644
+index 449b858..7bd361f 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
-@@ -686,6 +686,106 @@ export default {
+@@ -686,6 +686,112 @@ export default {
  
    // Library and queue
    "Add all": "Agregar todas",
@@ -790,6 +790,13 @@ index 449b858..ba40834 100644
 +  "Replace my files": "Reemplazar mis archivos",
 +  "Replace all existing files": "Reemplazar los archivos existentes",
 +  "Change folder": "Cambiar carpeta",
++  "Cancelling…": "Cancelando…",
++  "Export paused at {done} of {total}": "Exportación en pausa en {done} de {total}",
++  "Resume export": "Reanudar exportación",
++  "Pause export": "Pausar exportación",
++  "Cancel export": "Cancelar exportación",
++  "Saving to the finished folder was cancelled.": "Se canceló el guardado en la carpeta de terminadas.",
++  "Save the rest": "Guardar el resto",
 +  "Keep videos": "Conservar videos",
 +  "Leave them out": "Omitirlos",
 +  "Fills in the missing instruments and difficulties for songs you already have charted files for.": "Completa los instrumentos y dificultades que faltan en canciones que ya tienen partituras.",
@@ -844,7 +851,6 @@ index 449b858..ba40834 100644
 +  "{count} left to check|{count} left to check": ["queda {count} por revisar", "quedan {count} por revisar"],
 +  "Batch charting": "Creación por lotes",
 +  "Choose folder": "Elegir carpeta",
-+  "Open queue": "Abrir la cola",
 +  "Fill in missing difficulty charts": "Completar las dificultades que faltan",
 +  "Reading {number} of {total}…": "Leyendo {number} de {total}…",
 +  "No songs found in this folder.": "No se encontraron canciones en esta carpeta.",
@@ -864,10 +870,10 @@ index 449b858..ba40834 100644
    "Add to favorites": "Agregar a favoritos",
    "Add to the queue": "Agregar a la fila",
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..469d712 100644
+index 612180e..3a026eb 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
-@@ -686,6 +686,106 @@ export default {
+@@ -686,6 +686,112 @@ export default {
  
    // Library and queue
    "Add all": "Adicionar todas",
@@ -901,6 +907,13 @@ index 612180e..469d712 100644
 +  "Replace my files": "Substituir meus arquivos",
 +  "Replace all existing files": "Substituir os arquivos existentes",
 +  "Change folder": "Mudar pasta",
++  "Cancelling…": "Cancelando…",
++  "Export paused at {done} of {total}": "Exportação pausada em {done} de {total}",
++  "Resume export": "Retomar exportação",
++  "Pause export": "Pausar exportação",
++  "Cancel export": "Cancelar exportação",
++  "Saving to the finished folder was cancelled.": "O salvamento na pasta de prontas foi cancelado.",
++  "Save the rest": "Salvar o restante",
 +  "Keep videos": "Manter vídeos",
 +  "Leave them out": "Deixar de fora",
 +  "Fills in the missing instruments and difficulties for songs you already have charted files for.": "Completa os instrumentos e dificuldades que faltam em músicas que já têm charts.",
@@ -955,7 +968,6 @@ index 612180e..469d712 100644
 +  "{count} left to check|{count} left to check": ["falta {count} para conferir", "faltam {count} para conferir"],
 +  "Batch charting": "Criação em lote",
 +  "Choose folder": "Escolher pasta",
-+  "Open queue": "Abrir a fila",
 +  "Fill in missing difficulty charts": "Completar as dificuldades que faltam",
 +  "Reading {number} of {total}…": "Lendo {number} de {total}…",
 +  "No songs found in this folder.": "Nenhuma música encontrada nesta pasta.",
@@ -976,10 +988,10 @@ index 612180e..469d712 100644
    "Add to the queue": "Colocar na fila",
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..5e8e616
+index 0000000..b43d4d8
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1031 @@
+@@ -0,0 +1,1079 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import { askConfirm } from "../components/ConfirmDialog.jsx";
 +import { I } from "../icons.jsx";
@@ -996,8 +1008,8 @@ index 0000000..5e8e616
 +import { rbMissingForRecord } from "../services/rbExportCheck.js";
 +import { findSongLyrics, lookupSong } from "../services/lyricsLookup.js";
 +import {
-+  QUEUE_PARTS, exportQueue, exportSongsTo, getQueue, itemPercent, setQueueSettings, stopQueue, togglePauseAfterSong, queueApprovedVocals, queueMissingSongs, queuePartAvailable, queueSummary, replaceSong,
-+  saveBatchLyrics, setQueueManifest, setQueueOpen, setQueuePartSettings, startQueue, subscribeQueue,
++  QUEUE_PARTS, exportQueue, exportSongsTo, getQueue, itemPercent, setQueueSettings, stopQueue, togglePauseAfterSong, queueApprovedVocals, queueMissingSongs, queuePartAvailable, queueSummary, replaceSong, runExport, toggleExportPause, cancelExport,
++  saveBatchLyrics, setQueueManifest, setQueuePartSettings, startQueue, subscribeQueue,
 +} from "../services/generationQueue.js";
 +import { repairedVocals } from "../../shared/vocalsRepair.js";
 +import { fillMissingOverrides } from "../../shared/fillMissing.js";
@@ -1075,7 +1087,7 @@ index 0000000..5e8e616
 +
 +// Two tabs, one component, so they share the queue bookkeeping: `view` is
 +// "batch" (the songs folder) or "quick" (the MP3 folder).
-+export default function BatchChart({ active, view, onOpenQueue }) {
++export default function BatchChart({ active, view }) {
 +  const quick = view === "quick";
 +  const queue = useSyncExternalStore(subscribeQueue, getQueue);
 +  const [rows, setRows] = useState([]);
@@ -1115,6 +1127,13 @@ index 0000000..5e8e616
 +    if (replaceStep && !replaceDialog.current?.open) replaceDialog.current?.showModal();
 +    if (!replaceStep) replaceDialog.current?.close();
 +  }, [replaceStep]);
++  // After a cancel nothing more is saved until it's asked for.
++  const [halted, setHalted] = useState(false);
++  const haltedRef = useRef(false);
++  const halt = (value) => {
++    haltedRef.current = value;
++    setHalted(value);
++  };
 +  // Which folder a rejected choice ran into.
 +  const [clash, setClash] = useState("");
 +  const clashDialog = useRef(null);
@@ -1354,7 +1373,10 @@ index 0000000..5e8e616
 +      const value = (await getAutochartBridge().batch.folder(kind)) || "";
 +      if (kind === "finished") setFinishedFolder(value);
 +      else setSourceFolders((folders) => ({ ...folders, [kind]: value }));
-+      if (kind === "finished") sent.current.clear();
++      if (kind === "finished") {
++        sent.current.clear();
++        halt(false);
++      }
 +      rowsRef.current = [];
 +      setRows([]);
 +      await scan();
@@ -1385,12 +1407,18 @@ index 0000000..5e8e616
 +  const send = async () => {
 +    const bridge = getAutochartBridge()?.batch;
 +    if (!finishedFolder || !bridge?.grantFinished) return;
++    // Another export holds the folder permission; this runs again after it.
++    if (haltedRef.current || getQueue().saving) return;
 +    const duplicated = new Set(duplicateGroups(rowsRef.current).flatMap((group) => group.slice(1)).map((row) => row.key));
++    const copies = [];
 +    for (const row of rowsRef.current) {
 +      if (replacing || row.mp3 || !row.path || !settled(row) || duplicated.has(row.key)) continue;
 +      if (imported.current.has(row.key) || sent.current.get(row.key) === row.signature) continue;
 +      // Songs with a video wait until it's been decided.
 +      if (row.videoBytes && !video) continue;
++      copies.push(row);
++    }
++    if (await runExport(copies, async (row) => {
 +      const dropVideo = video === "drop" && Boolean(row.videoBytes);
 +      if (dropVideo && /\.sng$/i.test(row.path)) {
 +        await bridge.writeFinished(row.name, sngWithoutVideo(await bridge.read(row.path)));
@@ -1398,6 +1426,10 @@ index 0000000..5e8e616
 +        await bridge.copyFinished(row.path, { dropVideo });
 +      }
 +      sent.current.set(row.key, row.signature);
++    })) {
++      halt(true);
++      persist();
++      return;
 +    }
 +    const waiting = new Set(reviewRef.current.map((entry) => entry.songId));
 +    // Each song with the number of charts it holds, so one that gains some
@@ -1411,9 +1443,9 @@ index 0000000..5e8e616
 +      .map((row) => [imported.current.get(row.key), filledCount(row)]));
 +    let todo = [...ready.keys()].filter((id) => sent.current.get(id) !== ready.get(id));
 +    if (replacing) {
-+      for (const row of rowsRef.current) {
++      const originals = rowsRef.current.filter((row) => !row.mp3 && row.path && todo.includes(imported.current.get(row.key)));
++      if (await runExport(originals, async (row) => {
 +        const id = imported.current.get(row.key);
-+        if (row.mp3 || !row.path || !todo.includes(id)) continue;
 +        setStatus(t("Replacing {title}…", { title: row.title }));
 +        try {
 +          await replaceSong(bridge, row.path, id, { dropVideo: video === "drop" });
@@ -1426,13 +1458,18 @@ index 0000000..5e8e616
 +        // Tried once: a failure waits until the song changes, not on every redraw.
 +        sent.current.set(id, ready.get(id));
 +        todo = todo.filter((other) => other !== id);
++      })) {
++        halt(true);
++        persist();
++        return;
 +      }
 +      // Charted MP3s have no original chart: they're added as new songs.
 +      todo = todo.filter((id) => rowsRef.current.some((row) => row.mp3 && imported.current.get(row.key) === id));
 +    }
 +    if (todo.length) {
-+      const { exported, error } = await exportSongsTo(await bridge.grantFinished({ dropVideo: video === "drop" }), todo);
++      const { exported, error, cancelled } = await exportSongsTo(await bridge.grantFinished({ dropVideo: video === "drop" }), todo);
 +      for (const id of exported) sent.current.set(id, ready.get(id));
++      if (cancelled) halt(true);
 +      if (error) setStatus(t("Couldn't save to the finished folder: {reason}", { reason: error }));
 +    }
 +    persist();
@@ -1441,7 +1478,7 @@ index 0000000..5e8e616
 +  useEffect(() => {
 +    sending.current = sending.current.then(send)
 +      .catch((error) => setStatus(t("Couldn't save to the finished folder: {reason}", { reason: error?.message || String(error) })));
-+  }, [finishedFolder, readyKey, rows.length, rows.reduce((sum, row) => sum + filledCount(row), 0), review.length, problems, video]);
++  }, [finishedFolder, readyKey, rows.length, rows.reduce((sum, row) => sum + filledCount(row), 0), review.length, problems, video, halted, Boolean(queue.saving)]);
 +
 +  // For a song the search found nothing for, or whose vocals were skipped.
 +  const pasteFor = (row) => {
@@ -1776,11 +1813,6 @@ index 0000000..5e8e616
 +            </button>
 +          )}
 +          <div className="batch-actions-end">
-+            {queue.items.length > 0 && (
-+              <button type="button" className="btn-quiet" onClick={() => { setQueueOpen(true); onOpenQueue(); }}>
-+                {t("Open queue")}
-+              </button>
-+            )}
 +            <div className="batch-speed" role="group" aria-label={t("Speed")}>
 +              {SPEEDS.map(([value, label]) => (
 +                <button key={label} type="button" className="batch-chip" aria-pressed={(queue.settings.turbo || false) === value}
@@ -1821,8 +1853,36 @@ index 0000000..5e8e616
 +          )}
 +        </div>
 +        <div className="batch-status" role="status">{status || (shown.length ? "" : quick ? t("Where are your MP3 files?") : t("Where are your .sng files?"))}</div>
-+        {charting && <div className="batch-status">{charting}</div>}
-+        {queue.saving && <div className="batch-status">{t("Exporting {number} of {total}…", { number: Math.min(queue.saving.done + 1, queue.saving.total), total: queue.saving.total })}</div>}
++        {charting && (
++          <div className="batch-export">
++            <div className="batch-status">{charting}</div>
++            <progress className="batch-bar" max={summary.charts || 1} value={summary.done} />
++          </div>
++        )}
++        {queue.saving && (
++          <div className="batch-export">
++            <div className="batch-status">
++              {queue.saving.cancelling ? t("Cancelling…")
++                : queue.saving.paused ? t("Export paused at {done} of {total}", { done: queue.saving.done, total: queue.saving.total })
++                  : t("Exporting {number} of {total}…", { number: Math.min(queue.saving.done + 1, queue.saving.total), total: queue.saving.total })}
++            </div>
++            <progress className="batch-bar" max={queue.saving.total || 1} value={queue.saving.done} />
++            {queue.saving.mode !== "pack" && queue.saving.kind === "export" && (
++              <div className="batch-actions">
++                <button type="button" className="btn-quiet" disabled={queue.saving.cancelling} onClick={toggleExportPause}>
++                  {queue.saving.paused ? t("Resume export") : t("Pause export")}
++                </button>
++                <button type="button" className="btn-quiet" disabled={queue.saving.cancelling} onClick={cancelExport}>{t("Cancel export")}</button>
++              </div>
++            )}
++          </div>
++        )}
++        {halted && !queue.saving && finishedFolder && (
++          <div className="batch-actions">
++            <span className="batch-status">{t("Saving to the finished folder was cancelled.")}</span>
++            <button type="button" className="btn-quiet" onClick={() => halt(false)}>{t("Save the rest")}</button>
++          </div>
++        )}
 +        {queue.note && <div className="batch-status">{queue.note}</div>}
 +      <ul className="batch-list">
 +        {shown.map((row) => (
@@ -2223,7 +2283,7 @@ index 2693f9d..1350ccb 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..b364276 100644
+index 2868825..ea17f20 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
 @@ -38,6 +38,7 @@ import {
@@ -2331,18 +2391,18 @@ index 2868825..b364276 100644
 +export async function exportSongsTo(grant, songIds) {
 +  const exported = [];
 +  let error = "";
-+  for (const songId of songIds) {
++  const cancelled = await runExport(songIds, async (songId) => {
 +    try {
 +      const record = await getSongRecord(songId);
-+      if (!record) continue;
++      if (!record) return;
 +      const version = await ensureFinalVersionSaved(record);
 +      await exportChartToChosenFolder(songId, version?.id || null, grant);
 +      exported.push(songId);
 +    } catch (failure) {
 +      error ||= `${failure?.message || failure}`;
 +    }
-+  }
-+  return { exported, error };
++  });
++  return { exported, error, cancelled };
 +}
 +
 +// Puts a charted project back where its original file is.
@@ -2477,7 +2537,66 @@ index 2868825..b364276 100644
  }
  
  export function retryQueueItem(songId, { cpu = false } = {}) {
-@@ -1632,6 +1765,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1612,6 +1745,58 @@ function rb3PackQueueFormat(formatId) {
+ 
+ let exportQueueLock = false;
+ 
++// Pause and cancel for an export; each takes effect between songs.
++const exportControl = { paused: false, cancelled: false, wake: null };
++
++function resetExportControl() {
++  Object.assign(exportControl, { paused: false, cancelled: false, wake: null });
++}
++
++export function toggleExportPause() {
++  if (!state.saving || exportControl.cancelled) return;
++  exportControl.paused = !exportControl.paused;
++  state.saving = { ...state.saving, paused: exportControl.paused };
++  if (!exportControl.paused) exportControl.wake?.();
++  emit();
++}
++
++export function cancelExport() {
++  if (!state.saving) return;
++  exportControl.cancelled = true;
++  state.saving = { ...state.saving, paused: false, cancelling: true };
++  exportControl.wake?.();
++  emit();
++}
++
++// Waits while paused; false once cancelled.
++async function exportMayGoOn() {
++  while (exportControl.paused && !exportControl.cancelled) {
++    await new Promise((resolve) => { exportControl.wake = resolve; });
++  }
++  return !exportControl.cancelled;
++}
++
++// Batch charting's own saving, shown and controlled like any other export.
++// `write` handles one of `todo`; resolves true when cancelled.
++export async function runExport(todo, write) {
++  if (!todo.length) return false;
++  resetExportControl();
++  state.saving = { kind: "export", mode: "folder", done: 0, total: todo.length };
++  emit();
++  try {
++    for (const [index, entry] of todo.entries()) {
++      if (!(await exportMayGoOn())) return true;
++      await write(entry);
++      state.saving = { ...state.saving, done: index + 1 };
++      emit();
++    }
++    return false;
++  } finally {
++    state.saving = null;
++    changed();
++  }
++}
++
+ // Export all queued songs that aren't generating now and have a chart. RB3
+ // formats pre-flight missing difficulties first; filling copies them in the
+ // exported file only. One batch at a time, including the early returns.
+@@ -1632,6 +1817,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
    const targets = [];
    for (const item of getQueue().items) {
      if (item.runs.some((run) => run.status === "running")) continue;
@@ -2486,6 +2605,22 @@ index 2868825..b364276 100644
      let record = null;
      try {
        record = await getSongRecord(item.songId);
+@@ -1696,6 +1883,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+   let failed = 0;
+   let filledTotal = 0;
+   const total = targets.length;
++  resetExportControl();
+   state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
+   emit();
+   let unsubscribeProgress = () => {};
+@@ -1743,6 +1931,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+       done = total;
+     } else {
+       for (const target of targets) {
++        if (!(await exportMayGoOn())) break;
+         try {
+           if (target.resolveError) throw target.resolveError;
+           if (!target.versionId) {
 diff --git a/src/services/lyricsLookup.js b/src/services/lyricsLookup.js
 index f4097cc..c620d66 100644
 --- a/src/services/lyricsLookup.js
@@ -2623,10 +2758,10 @@ index 3659790..03c099d 100644
  
  async function blobToPayload(blob, fallbackName, fallbackMime, role) {
 diff --git a/src/styles.css b/src/styles.css
-index 44f07b5..49a5be0 100644
+index 44f07b5..41829df 100644
 --- a/src/styles.css
 +++ b/src/styles.css
-@@ -10611,3 +10611,62 @@ html.is-dragging-take * { cursor: grabbing !important; }
+@@ -10611,3 +10611,64 @@ html.is-dragging-take * { cursor: grabbing !important; }
  .rb-missing-foot > button { justify-content: center; }
  .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
  .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
@@ -2661,6 +2796,8 @@ index 44f07b5..49a5be0 100644
 +.batch-part .part-dots.single { grid-template-columns: repeat(1, 8px); }
 +.batch-choice { width: 100%; }
 +.batch-paste { width: 100%; box-sizing: border-box; resize: vertical; margin: 0 0 8px; padding: 8px 10px; font: inherit; color: inherit; background: transparent; border: 1px solid var(--text-faint); border-radius: 8px; }
++.batch-export { margin: 0 0 var(--sp-3); }
++.batch-export .batch-bar { margin: 6px 0; }
 +.batch-new { margin-left: 8px; font-style: normal; color: var(--purple); }
 +.batch-details { max-height: 50vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
 +.batch-details li { padding: 6px 0; overflow-wrap: anywhere; }
