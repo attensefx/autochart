@@ -1,0 +1,608 @@
+diff --git a/shared/fillMissing.js b/shared/fillMissing.js
+new file mode 100644
+index 0000000..d344a31
+--- /dev/null
++++ b/shared/fillMissing.js
+@@ -0,0 +1,24 @@
++// Which parts and difficulties a song still lacks, for the queue's
++// "Fill missing only" button. Errs towards "already there": a difficulty any
++// version of the song has is never generated again, so a charter's own notes
++// are never replaced.
++import { rbPartDifficulties } from "./rbMidi.js";
++
++const PARTS = ["guitar", "bass", "drums"];
++const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
++
++/**
++ * `assembled` is rbMissingForRecord(record).parts (null for a song with no
++ * chart). Returns { part: { difficulties } } for what needs generating.
++ */
++export function fillMissingOverrides(record, assembled = null) {
++  const texts = [record?.chart?.text, ...(record?.versions || []).map((version) => version?.chart?.text)];
++  const maps = [assembled, ...texts.filter(Boolean).map((text) => rbPartDifficulties(text))].filter(Boolean);
++  const out = {};
++  for (const part of PARTS) {
++    const difficulties = DIFFICULTIES.filter((difficulty) => !maps.some((map) => map[part]?.filled?.[difficulty]));
++    if (difficulties.length) out[part] = { difficulties };
++  }
++  if (!assembled?.vocals?.present) out.vocals = { difficulties: ["expert"] };
++  return out;
++}
+diff --git a/shared/lyricsMatch.js b/shared/lyricsMatch.js
+new file mode 100644
+index 0000000..7d7d7c5
+--- /dev/null
++++ b/shared/lyricsMatch.js
+@@ -0,0 +1,10 @@
++// Whether a lyrics lookup is safe to apply without asking: the same title,
++// the same artist and a length within 3 seconds.
++const norm = (text) => String(text || "").toLowerCase().normalize("NFD").replace(/[^\p{L}\p{N}]+/gu, "");
++
++export function sureLyricsMatch(match, { title, artist, durationSec }) {
++  if (!match?.text || match.instrumental) return false;
++  if (!norm(title) || !norm(artist)) return false;
++  if (norm(match.title) !== norm(title) || norm(match.artist) !== norm(artist)) return false;
++  return durationSec > 0 && match.durationSec > 0 && Math.abs(match.durationSec - durationSec) <= 3;
++}
+diff --git a/src/App.jsx b/src/App.jsx
+index c7b4ae7..2a0670a 100644
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -11,6 +11,7 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
+ import { importRbSongEntry } from "./services/rbImport.js";
+ import Generate from "./pages/generate/GeneratePage.jsx";
+ import Library from "./pages/Library.jsx";
++import BatchChart from "./pages/BatchChart.jsx";
+ import Start from "./pages/Start.jsx";
+ import Setup from "./pages/Setup.jsx";
+ import Settings from "./pages/Settings.jsx";
+@@ -506,6 +507,7 @@ export default function App() {
+               onVideoRequestHandled={() => setVideoRequest(null)}
+             />
+           ))}
++          {!isWebApp() && <BatchChart active={page === "batch"} onOpenQueue={() => setPage("library")} />}
+           {page === "settings" && <Settings setPage={setPage} />}
+           {page === "setup" && <Setup onDone={handleSetupDone} />}
+         </div>
+diff --git a/src/components/index.jsx b/src/components/index.jsx
+index cd3ad47..f03908f 100644
+--- a/src/components/index.jsx
++++ b/src/components/index.jsx
+@@ -79,6 +79,7 @@ export function Rail({
+   const pages = [
+     home,
+     ...(web ? [] : [{ id: "generate", name: t("Project"), icon: <I.bolt /> }]),
++    ...(web ? [] : [{ id: "batch", name: t("Batch charting"), icon: <I.queue /> }]),
+     { id: "settings", name: t("Settings"), icon: <I.gear /> },
+   ];
+   const themeLabel = theme === "system" ? t("System theme") : theme === "light" ? t("Light mode") : t("Dark mode");
+diff --git a/src/i18n/es.js b/src/i18n/es.js
+index 449b858..d55b1ae 100644
+--- a/src/i18n/es.js
++++ b/src/i18n/es.js
+@@ -686,6 +686,27 @@ export default {
+ 
+   // Library and queue
+   "Add all": "Agregar todas",
++  "Batch charting": "Creación por lotes",
++  "Where are your .sng files?": "¿Dónde están tus archivos .sng?",
++  "Choose folder": "Elegir carpeta",
++  "Open queue": "Abrir la cola",
++  "Fill in missing difficulty charts": "Completar las dificultades que faltan",
++  "Reading {number} of {total}…": "Leyendo {number} de {total}…",
++  "No songs found in this folder.": "No se encontraron canciones en esta carpeta.",
++  "Some models aren't downloaded": "Faltan modelos por descargar",
++  "Download them from a project's Generate page first, or carry on without: {parts}": "Descárgalos primero en la página Generar de un proyecto, o continúa sin: {parts}",
++  "Do you want to apply these lyrics?": "¿Quieres aplicar esta letra?",
++  "Your song": "Tu canción",
++  "Found": "Encontrada",
++  "Skip vocals": "Omitir la voz",
++  "Apply": "Aplicar",
++  "Waiting": "En espera",
++  "Queued {count} song|Queued {count} songs": ["{count} canción en cola", "{count} canciones en cola"],
++  "{count} without vocals|{count} without vocals": ["{count} sin voz", "{count} sin voz"],
++  "{count} couldn't be imported|{count} couldn't be imported": ["{count} no se pudo importar", "{count} no se pudieron importar"],
++  "Fill missing only": "Completar solo lo que falta",
++  "Make only the parts and difficulties each song lacks": "Crear solo las partes y dificultades que le faltan a cada canción",
++  "Removed {count} song with nothing missing|Removed {count} songs with nothing missing": ["Se quitó {count} canción a la que no le faltaba nada", "Se quitaron {count} canciones a las que no les faltaba nada"],
+   "Add {title} to favorites": "Agregar {title} a favoritos",
+   "Add to favorites": "Agregar a favoritos",
+   "Add to the queue": "Agregar a la fila",
+diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
+index 612180e..b07da0b 100644
+--- a/src/i18n/pt-BR.js
++++ b/src/i18n/pt-BR.js
+@@ -686,6 +686,27 @@ export default {
+ 
+   // Library and queue
+   "Add all": "Adicionar todas",
++  "Batch charting": "Criação em lote",
++  "Where are your .sng files?": "Onde estão seus arquivos .sng?",
++  "Choose folder": "Escolher pasta",
++  "Open queue": "Abrir a fila",
++  "Fill in missing difficulty charts": "Completar as dificuldades que faltam",
++  "Reading {number} of {total}…": "Lendo {number} de {total}…",
++  "No songs found in this folder.": "Nenhuma música encontrada nesta pasta.",
++  "Some models aren't downloaded": "Há modelos não baixados",
++  "Download them from a project's Generate page first, or carry on without: {parts}": "Baixe-os primeiro na página Gerar de um projeto, ou continue sem: {parts}",
++  "Do you want to apply these lyrics?": "Quer aplicar esta letra?",
++  "Your song": "Sua música",
++  "Found": "Encontrada",
++  "Skip vocals": "Pular os vocais",
++  "Apply": "Aplicar",
++  "Waiting": "Na fila",
++  "Queued {count} song|Queued {count} songs": ["{count} música na fila", "{count} músicas na fila"],
++  "{count} without vocals|{count} without vocals": ["{count} sem vocais", "{count} sem vocais"],
++  "{count} couldn't be imported|{count} couldn't be imported": ["{count} não pôde ser importada", "{count} não puderam ser importadas"],
++  "Fill missing only": "Completar só o que falta",
++  "Make only the parts and difficulties each song lacks": "Criar só as partes e dificuldades que faltam em cada música",
++  "Removed {count} song with nothing missing|Removed {count} songs with nothing missing": ["{count} música sem nada faltando foi removida", "{count} músicas sem nada faltando foram removidas"],
+   "Add {title} to favorites": "Adicionar {title} aos favoritos",
+   "Add to favorites": "Adicionar aos favoritos",
+   "Add to the queue": "Colocar na fila",
+diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
+new file mode 100644
+index 0000000..107bf26
+--- /dev/null
++++ b/src/pages/BatchChart.jsx
+@@ -0,0 +1,243 @@
++import { useEffect, useRef, useState, useSyncExternalStore } from "react";
++import { askConfirm } from "../components/ConfirmDialog.jsx";
++import { I } from "../icons.jsx";
++import { t, tn } from "../i18n/index.js";
++import { PartIcon, PartSlotDots } from "./generate/parts.jsx";
++import { scanSongs } from "../services/batchScan.js";
++import { importSongFolders } from "../services/songImport.js";
++import { listGenerators } from "../services/generation.js";
++import { getSongRecord, readSongAudioSeconds } from "../services/songLibrary.js";
++import { rbMissingForRecord } from "../services/rbExportCheck.js";
++import { findSongLyrics, lookupSong } from "../services/lyricsLookup.js";
++import {
++  QUEUE_PARTS, getQueue, itemPercent, queueMissingSongs, queuePartAvailable, saveBatchLyrics,
++  setQueueManifest, setQueueOpen, setQueuePartSettings, startQueue, subscribeQueue,
++} from "../services/generationQueue.js";
++import { fillMissingOverrides } from "../../shared/fillMissing.js";
++import { sureLyricsMatch } from "../../shared/lyricsMatch.js";
++
++const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
++const PARTS = [["guitar", "Guitar"], ["drums", "Drums"], ["bass", "Bass"], ["vocals", "Vocals"]];
++const needs = (row) => Boolean(row.filled) && QUEUE_PARTS.some((part) => DIFFICULTIES.some((d) => !row.filled[part][d]));
++
++// A lookup that waits out LRCLIB's "busy" answer.
++async function lookUp(query) {
++  for (let attempt = 0; ; attempt += 1) {
++    try {
++      return await findSongLyrics(query);
++    } catch (error) {
++      if (error?.code !== "busy" || attempt >= 3) throw error;
++      await new Promise((resolve) => setTimeout(resolve, (error.retryAfter || 30) * 1000));
++    }
++  }
++}
++
++export default function BatchChart({ active, onOpenQueue }) {
++  const queue = useSyncExternalStore(subscribeQueue, getQueue);
++  const [rows, setRows] = useState([]);
++  const [status, setStatus] = useState("");
++  const [busy, setBusy] = useState(false);
++  const [ask, setAsk] = useState(null);
++  const input = useRef(null);
++  const dialog = useRef(null);
++  // Row key -> library project, so a second run doesn't import a song twice.
++  const imported = useRef(new Map());
++
++  useEffect(() => {
++    if (ask && active && !dialog.current?.open) dialog.current?.showModal();
++  }, [ask, active]);
++
++  // Redraw a song's dots when the queue finishes its charts.
++  const done = queue.items.map((item) => item.runs.filter((run) => run.status === "done").length).join();
++  useEffect(() => {
++    (async () => {
++      for (const [key, songId] of imported.current) {
++        const record = await getSongRecord(songId);
++        if (!record) continue;
++        const missing = fillMissingOverrides(record, rbMissingForRecord(record).parts);
++        const filled = Object.fromEntries(QUEUE_PARTS.map((part) => [part, Object.fromEntries(
++          DIFFICULTIES.map((d) => [d, !missing[part] || (part !== "vocals" && !missing[part].difficulties.includes(d))])
++        )]));
++        setRows((list) => list.map((row) => (row.key === key ? { ...row, filled } : row)));
++      }
++    })().catch((error) => setStatus(error?.message || String(error)));
++  }, [done]);
++
++  const pickFolder = async (event) => {
++    const files = Array.from(event.target.files || []);
++    event.target.value = "";
++    if (!files.length) return;
++    setBusy(true);
++    setRows([]);
++    imported.current = new Map();
++    try {
++      const total = await scanSongs(files, {
++        onRow: (row) => setRows((list) => [...list, row]),
++        onProgress: (number, count) => setStatus(t("Reading {number} of {total}…", { number, total: count })),
++      });
++      setStatus(total ? tn(total, "{count} song", "{count} songs") : t("No songs found in this folder."));
++    } catch (error) {
++      setStatus(error?.message || String(error));
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  const askAboutLyrics = (row, match, durationSec) => new Promise((resolve) => {
++    setAsk({ row, match, durationSec, resolve });
++  });
++  const answer = (value) => {
++    dialog.current?.close();
++    ask?.resolve(value);
++    setAsk(null);
++  };
++
++  const fill = async () => {
++    setBusy(true);
++    try {
++      setQueueManifest(await listGenerators());
++      for (const part of QUEUE_PARTS) {
++        setQueuePartSettings(part, { enabled: true, ...(part === "vocals" ? { mode: "sing" } : {}) });
++      }
++      const unready = PARTS.filter(([part]) => !queuePartAvailable(part, getQueue())
++        || !getQueue().settings.parts[part].enabled);
++      if (unready.length) {
++        const go = await askConfirm({
++          title: t("Some models aren't downloaded"),
++          body: t("Download them from a project's Generate page first, or carry on without: {parts}", {
++            parts: unready.map(([, name]) => t(name)).join(", "),
++          }),
++          confirmLabel: "OK",
++        });
++        if (!go) return;
++      }
++      const wantsVocals = !unready.some(([part]) => part === "vocals");
++      const todo = rows.filter(needs);
++      const records = [];
++      const skipVocals = new Set();
++      let failed = 0;
++      // Import and lyrics first, so every question comes before the long wait.
++      for (const [index, row] of todo.entries()) {
++        setStatus(t("Preparing {number} of {total}…", { number: index + 1, total: todo.length }));
++        let record = imported.current.has(row.key) ? await getSongRecord(imported.current.get(row.key)) : null;
++        if (!record) {
++          try {
++            const result = await importSongFolders([await row.load()]);
++            record = result.imported[0] ? await getSongRecord(result.imported[0].id) : null;
++          } catch {
++            record = null;
++          }
++        }
++        if (!record) {
++          failed += 1;
++          continue;
++        }
++        imported.current.set(row.key, record.id);
++        records.push(record);
++        const vocals = record.parts?.vocals;
++        if (!wantsVocals || row.filled.vocals.expert || vocals?.lyricsPick) continue;
++        try {
++          const durationSec = await readSongAudioSeconds(record).catch(() => 0);
++          const query = lookupSong({ title: row.title, artist: row.artist });
++          const { results, match } = await lookUp({ ...query, durationSec });
++          const best = match?.text ? match : results.find((result) => result.text && !result.instrumental);
++          const use = best && (sureLyricsMatch(match, { ...query, durationSec })
++            || await askAboutLyrics(row, best, durationSec));
++          if (use) await saveBatchLyrics(record.id, best.text);
++          else skipVocals.add(record.id);
++        } catch {
++          skipVocals.add(record.id);
++        }
++      }
++      const queued = queueMissingSongs(records, { skipVocals });
++      if (queued) void startQueue();
++      setStatus([
++        tn(queued, "Queued {count} song", "Queued {count} songs"),
++        skipVocals.size ? tn(skipVocals.size, "{count} without vocals", "{count} without vocals") : "",
++        failed ? tn(failed, "{count} couldn't be imported", "{count} couldn't be imported") : "",
++      ].filter(Boolean).join(" · "));
++    } catch (error) {
++      setStatus(error?.message || String(error));
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  if (!active) return null;
++
++  const progress = (row) => {
++    const item = queue.items.find((candidate) => candidate.songId === imported.current.get(row.key));
++    if (!item) return "";
++    if (item.runs.some((run) => run.status === "running")) return `${itemPercent(item)}%`;
++    if (item.runs.some((run) => run.status === "waiting")) return t("Waiting");
++    return item.runs.some((run) => run.status === "failed") ? t("Failed") : t("Done");
++  };
++
++  return (
++    <div className="batch-page">
++      <div className="batch-head">
++        <div>
++          <h1 className="batch-title">{t("Batch charting")}</h1>
++          <div className="batch-status" role="status">{status || t("Where are your .sng files?")}</div>
++        </div>
++        <div className="batch-actions">
++          <input ref={input} type="file" webkitdirectory="" multiple hidden onChange={pickFolder} />
++          <button type="button" className="btn-quiet" disabled={busy || queue.running} onClick={() => input.current?.click()}>
++            {t("Choose folder")}
++          </button>
++          {queue.items.length > 0 && (
++            <button type="button" className="btn-quiet" onClick={() => { setQueueOpen(true); onOpenQueue(); }}>
++              {t("Open queue")}
++            </button>
++          )}
++          <button type="button" className="btn-primary" disabled={busy || queue.running || !rows.some(needs)} onClick={fill}>
++            <I.boltFill aria-hidden="true" />
++            <span>{t("Fill in missing difficulty charts")}</span>
++          </button>
++        </div>
++      </div>
++      <ul className="batch-list">
++        {rows.map((row) => (
++          <li key={row.key} className="batch-row">
++            <div className="batch-song">
++              <b>{row.title}</b>
++              <span>{row.error || row.artist}</span>
++            </div>
++            {row.filled && PARTS.map(([part, name]) => (
++              <span
++                key={part}
++                className="batch-part"
++                title={`${t(name)}: ${DIFFICULTIES.filter((d) => row.filled[part][d]).length}/4`}
++              >
++                <PartIcon part={part} />
++                <PartSlotDots filled={row.filled[part]} />
++              </span>
++            ))}
++            <span className="batch-progress">{progress(row)}</span>
++          </li>
++        ))}
++      </ul>
++      {ask && (
++        <dialog
++          ref={dialog}
++          className="lib-prompt confirm-dialog"
++          aria-labelledby="batch-lyrics-title"
++          onCancel={(event) => { event.preventDefault(); answer(false); }}
++        >
++          <div className="lib-prompt-panel">
++            <h2 id="batch-lyrics-title" className="lib-prompt-title">{t("Do you want to apply these lyrics?")}</h2>
++            <p className="lib-prompt-body">
++              {t("Your song")}: {ask.row.title} · {ask.row.artist} ({Math.round(ask.durationSec)} s)<br />
++              {t("Found")}: {ask.match.title} · {ask.match.artist} ({Math.round(ask.match.durationSec)} s)
++            </p>
++            <pre className="batch-lyrics">{ask.match.plain.split("\n").slice(0, 8).join("\n")}</pre>
++            <div className="lib-prompt-actions">
++              <button type="button" className="btn-quiet" onClick={() => answer(false)}>{t("Skip vocals")}</button>
++              <button type="button" className="btn-primary" onClick={() => answer(true)}>{t("Apply")}</button>
++            </div>
++          </div>
++        </dialog>
++      )}
++    </div>
++  );
++}
+diff --git a/src/pages/QueuePanel.jsx b/src/pages/QueuePanel.jsx
+index 57fe7a1..cdad82b 100644
+--- a/src/pages/QueuePanel.jsx
++++ b/src/pages/QueuePanel.jsx
+@@ -21,6 +21,7 @@ import {
+   retryQueueItem,
+   runPercent,
+   saveQueueToGame,
++  fillMissingInQueue,
+   setQueueManifest,
+   setQueueOpen,
+   setQueuePartSettings,
+@@ -684,6 +685,15 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
+         <button type="button" className="act slim purple" onClick={onAddAll} disabled={!canAddAll}>
+           <I.plus aria-hidden="true" /> <span>{t("Add all")}</span>
+         </button>
++        <button
++          type="button"
++          className="act slim ghost"
++          onClick={() => fillMissingInQueue().catch((error) => setProblem(error?.message || String(error)))}
++          disabled={!items.length || running || modelsLoading || !anyPartEnabled}
++          title={t("Make only the parts and difficulties each song lacks")}
++        >
++          <span>{t("Fill missing only")}</span>
++        </button>
+         <div className="queue-action-row">
+           <button
+             type="button"
+diff --git a/src/services/batchScan.js b/src/services/batchScan.js
+new file mode 100644
+index 0000000..0df49ca
+--- /dev/null
++++ b/src/services/batchScan.js
+@@ -0,0 +1,65 @@
++// Reads a folder of songs for Batch charting: what each one has charted,
++// without saving anything. One song is read at a time, so a large folder's
++// audio isn't all held in memory.
++import { parseSongIni } from "./songImport.js";
++import { songFoldersFromArchive } from "./songArchives.js";
++import { songFoldersFromFileList } from "./droppedItems.js";
++import { midiToChart } from "../lib/chart/midiChart.js";
++import { readMidiVocals } from "../lib/chart/vocals.js";
++import { rbPartDifficulties } from "../../shared/rbMidi.js";
++
++const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
++
++async function chartedParts(folder) {
++  const find = (...names) => folder.files.find((file) => names.includes(file.name.toLowerCase()));
++  const iniFile = find("song.ini");
++  const chartFile = find("notes.chart");
++  const midFile = find("notes.mid", "notes.midi");
++  const ini = iniFile ? parseSongIni(await iniFile.text()) : {};
++  if (!chartFile && !midFile) throw new Error("No notes.chart or notes.mid");
++  let chartText = chartFile ? await chartFile.text() : "";
++  let vocals = false;
++  // As on import (and in the games), a notes.mid wins over a notes.chart.
++  if (midFile) {
++    const bytes = new Uint8Array(await midFile.arrayBuffer());
++    try {
++      vocals = Boolean(readMidiVocals(bytes, { offset: 0 })?.lines?.some((line) => line.notes?.length));
++    } catch {
++      vocals = false;
++    }
++    try {
++      chartText = midiToChart(bytes, { ini }).chartText || chartText;
++    } catch {
++      if (!chartText) throw new Error("The notes.mid can't be read");
++    }
++  }
++  const parts = rbPartDifficulties(chartText);
++  const filled = Object.fromEntries(["guitar", "bass", "drums"].map((part) => [part, parts[part].filled]));
++  filled.vocals = Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, vocals]));
++  return { title: ini.name || folder.name, artist: ini.artist || "", filled };
++}
++
++/** Calls onRow for each .sng or song folder in a folder pick, in turn. */
++export async function scanSongs(fileList, { onRow, onProgress } = {}) {
++  const files = Array.from(fileList || []);
++  const sngs = files.filter((file) => /\.sng$/i.test(file.name));
++  const entries = [
++    ...sngs.map((file) => ({
++      key: file.webkitRelativePath || file.name,
++      name: file.name,
++      load: async () => (await songFoldersFromArchive(file))[0],
++    })),
++    ...songFoldersFromFileList(files.filter((file) => !/\.sng$/i.test(file.name)))
++      .filter((folder) => folder.files.some((file) => /^(notes\.(chart|mid|midi)|song\.ini)$/i.test(file.name)))
++      .map((folder) => ({ key: folder.files[0].webkitRelativePath || folder.name, name: folder.name, load: async () => folder })),
++  ].sort((a, b) => a.key.localeCompare(b.key));
++  for (const [index, entry] of entries.entries()) {
++    onProgress?.(index + 1, entries.length);
++    try {
++      onRow({ ...entry, ...(await chartedParts(await entry.load())) });
++    } catch (error) {
++      onRow({ ...entry, title: entry.name, artist: "", filled: null, error: error?.message || String(error) });
++    }
++  }
++  return entries.length;
++}
+diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
+index 2868825..b4c7df8 100644
+--- a/src/services/generationQueue.js
++++ b/src/services/generationQueue.js
+@@ -38,6 +38,7 @@ import {
+   whenProjectsIdle,
+ } from "./generation.js";
+ import { rbMissingForRecord } from "./rbExportCheck.js";
++import { fillMissingOverrides } from "../../shared/fillMissing.js";
+ import { toRomajiLyrics } from "./jaReadings.js";
+ import { findSongLyrics, lookupSong, searchLyrics } from "./lyricsLookup.js";
+ import { generatorDifficultyIds, generatorStemSetId, readsStems } from "./projectRun.js";
+@@ -1132,6 +1133,77 @@ export async function queueMissingDifficulties(songId, missing = {}) {
+   return queueMissingDifficultiesBatch([{ songId, missing }]);
+ }
+ 
++// Sets every queued song to make only the parts and difficulties it lacks.
++// Parts switched on or off under "What to make" are respected.
++export async function fillMissingInQueue() {
++  getQueue();
++  if (state.running || !state.manifestLoaded) return;
++  let complete = 0;
++  for (const item of [...state.items]) {
++    const record = await getSongRecord(item.songId);
++    if (!record) continue;
++    const missing = fillMissingOverrides(record, rbMissingForRecord(record).parts);
++    const overrides = {};
++    for (const part of QUEUE_PARTS) {
++      if (!state.settings.parts[part]?.enabled || !queuePartAvailable(part, state)) continue;
++      const generator = state.generators[part];
++      const supported = generator ? generatorDifficultyIds(generator) : FINAL_SLOT_ORDER;
++      const difficulties = (missing[part]?.difficulties || []).filter((d) => supported.includes(d));
++      if (difficulties.length) overrides[part] = { difficulties };
++    }
++    item.partOverrides = overrides;
++    item.disabledParts = QUEUE_PARTS.filter((part) => !overrides[part]);
++    item.runs = item.runs.filter((run) => run.status !== "waiting");
++    plan(item);
++    if (!item.runs.length) {
++      state.items = state.items.filter((other) => other !== item);
++      complete += 1;
++    }
++  }
++  state.note = complete
++    ? tn(complete, "Removed {count} song with nothing missing", "Removed {count} songs with nothing missing")
++    : "";
++  changed();
++}
++
++// Batch charting: queues songs to make only what `missingFor(record)` says
++// they lack. `skipVocals` holds the ids of songs to leave without vocals,
++// set before any lyrics lookup can start for them.
++export function queueMissingSongs(records, { skipVocals = new Set() } = {}) {
++  getQueue();
++  let queued = 0;
++  for (const record of records) {
++    const existing = state.items.find((item) => item.songId === record.id);
++    if (existing && isRunning(existing)) continue;
++    const missing = fillMissingOverrides(record, rbMissingForRecord(record).parts);
++    const overrides = {};
++    for (const part of QUEUE_PARTS) {
++      if (part === "vocals" && skipVocals.has(record.id)) continue;
++      if (!state.settings.parts[part]?.enabled || !queuePartAvailable(part, state)) continue;
++      const generator = state.generators[part];
++      const supported = generator ? generatorDifficultyIds(generator) : FINAL_SLOT_ORDER;
++      const difficulties = (missing[part]?.difficulties || []).filter((d) => supported.includes(d));
++      if (difficulties.length) overrides[part] = { difficulties };
++    }
++    state.items = state.items.filter((item) => item.songId !== record.id);
++    if (!Object.keys(overrides).length) continue;
++    const item = itemFromRecord(record);
++    item.partOverrides = overrides;
++    item.disabledParts = QUEUE_PARTS.filter((part) => !overrides[part]);
++    plan(item);
++    state.items = [...state.items, item];
++    queued += 1;
++  }
++  changed();
++  readLengths();
++  scheduleLyricsLookup();
++  return queued;
++}
++
++export async function saveBatchLyrics(songId, text) {
++  await saveLyricsSetToRecord(songId, text, "LRCLIB");
++}
++
+ // Turns a part off or on for one waiting song only.
+ export function toggleQueueItemPart(songId, part) {
+   const item = getQueue().items.find((candidate) => candidate.songId === songId);
+diff --git a/src/styles.css b/src/styles.css
+index 44f07b5..a2167e8 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -10611,3 +10611,23 @@ html.is-dragging-take * { cursor: grabbing !important; }
+ .rb-missing-foot > button { justify-content: center; }
+ .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
+ .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
++
++/* Batch charting */
++.batch-page { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; padding: var(--sp-6); color: var(--text); }
++.batch-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3); }
++.batch-title { margin: 0; font-size: 20px; }
++.batch-status { color: var(--text-faint); }
++.batch-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
++.batch-list { flex: 1; min-height: 0; overflow: auto; margin: var(--sp-3) 0 0; padding: 0; list-style: none; }
++.batch-row { display: flex; align-items: center; gap: var(--sp-3); padding: 8px 10px; border-radius: 8px; }
++.batch-row:nth-child(odd) { background: var(--surface-2); }
++.batch-song { flex: 1; min-width: 0; display: flex; flex-direction: column; }
++.batch-song b, .batch-song span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.batch-song span { color: var(--text-faint); }
++.batch-part { display: inline-flex; align-items: center; gap: 4px; }
++.batch-part .part-icon { width: 16px; height: 16px; }
++.batch-part .part-dots i { width: 8px; height: 8px; }
++.batch-part .part-dots { grid-template-columns: repeat(4, 8px); }
++.batch-part .part-dots i:not(.on) { box-shadow: inset 0 0 0 1.5px var(--text); }
++.batch-progress { width: 64px; text-align: right; color: var(--text-faint); }
++.batch-lyrics { max-height: 200px; overflow: auto; white-space: pre-wrap; font-family: inherit; }
