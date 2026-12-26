@@ -1,8 +1,7 @@
-## 0.2.2
+## 0.2.3
 
-- **Quick chart exports only its own songs**, no longer the Batch charting ones.
-- **Get details for your MP3s** without charting them: details, covers and lyrics.
-- **Simpler Quick chart:** each song shows whether details and lyrics were found.
-- **Better album pick:** a song's own single over a compilation from the same year.
+- **Videos become songs:** put your own video files in the MP3 folder and Quick chart takes out the audio, with title and artist.
+- **Find free music:** search Creative Commons music inside Quick chart and add a track with one click.
+- Includes everything in 0.2.2.
 
 Installs beside Autochart Extended, with its own library. Download the .exe below and run it.
