@@ -123,8 +123,34 @@ index 0000000..ada43fc
 +
 +module.exports.overlapping = overlapping;
 +module.exports.removeVideos = removeVideos;
+diff --git a/electron/hostContext.cjs b/electron/hostContext.cjs
+index 965f53b..aaba5a6 100644
+--- a/electron/hostContext.cjs
++++ b/electron/hostContext.cjs
+@@ -32,7 +32,8 @@ function createHostContext({
+   // The Windows default since the LocalAppData move: outside the folders
+   // Controlled folder access protects.
+   function localProjectsFolder() {
+-    return path.join(localAppDataRoot(), "Autochart", "Projects");
++    // The ALT app keeps its own library, so the main app's songs are never touched.
++    return path.join(localAppDataRoot(), "Autochart ALT", "Projects");
+   }
+ 
+   // An existing install keeps its library: while the old Documents projects
+@@ -60,9 +61,9 @@ function createHostContext({
+     const home = resolveValue(homePath);
+     const localAppData = localAppDataRoot();
+     if (platform === "win32") {
+-      const cacheParentFolder = path.join(localAppData, "Autochart", "Cache");
++      const cacheParentFolder = path.join(localAppData, "Autochart ALT", "Cache");
+       return {
+-        projectsFolder: legacyProjectsFolder() || localProjectsFolder(),
++        projectsFolder: localProjectsFolder(),
+         modelsFolder: path.join(localAppData, "Autochart", "Models"),
+         cacheParentFolder,
+         cacheFolder: path.join(cacheParentFolder, settingsStore.CACHE_DIR_NAME),
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..13f2bcc 100644
+index b628015..3781281 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
 @@ -42,6 +42,10 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
@@ -138,6 +164,15 @@ index b628015..13f2bcc 100644
  const { createLyricsLookup } = require("./lyricsLookup.cjs");
  const { registerVideoExportIpc } = require("./videoExport.cjs");
  const fileCapabilities = new FileCapabilityRegistry();
+@@ -90,7 +94,7 @@ function enableNativeWayland() {
+ 
+ enableNativeWayland();
+ 
+-app.setName("Autochart");
++app.setName("Autochart ALT");
+ const userDataOverride = releaseSmokePaths?.userData || process.env.AUTOCHART_USER_DATA;
+ if (userDataOverride) {
+   const override = path.resolve(userDataOverride);
 @@ -840,6 +844,75 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
@@ -265,7 +300,7 @@ index b628015..13f2bcc 100644
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
 -    title: "Autochart",
-+    title: "Autochart Extended",
++    title: "Autochart Extended ALT",
      ...(iconPath ? { icon: iconPath } : {}),
      // Match the app's dark window plane so there's no white flash before the
      // renderer paints; reveal the window only once it has content.
@@ -675,43 +710,43 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..df56892 100644
+index d91adb4..c6742f3 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
  {
 -  "name": "autochart",
 -  "version": "0.3.2",
-+  "name": "autochart-extended",
-+  "version": "0.0.14",
++  "name": "autochart-extended-alt",
++  "version": "0.1.0",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
      "": {
 -      "name": "autochart",
 -      "version": "0.3.2",
-+      "name": "autochart-extended",
-+      "version": "0.0.14",
++      "name": "autochart-extended-alt",
++      "version": "0.1.0",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..d6a178c 100644
+index 81301b9..32d3158 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
  {
 -  "name": "autochart",
-+  "name": "autochart-extended",
++  "name": "autochart-extended-alt",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.0.14",
++  "version": "0.1.0",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
 -  "productName": "Autochart",
 -  "desktopName": "Autochart",
-+  "productName": "Autochart Extended",
++  "productName": "Autochart Extended ALT",
 +  "desktopName": "Autochart Extended",
    "type": "module",
    "main": "electron/main.cjs",
@@ -722,8 +757,8 @@ index 81301b9..d6a178c 100644
    "build": {
 -    "appId": "app.autochart.desktop",
 -    "productName": "Autochart",
-+    "appId": "app.autochart.extended",
-+    "productName": "Autochart Extended",
++    "appId": "app.autochart.extended.alt",
++    "productName": "Autochart Extended ALT",
      "publish": null,
      "icon": "public/app-icon.png",
      "asar": false,
@@ -747,6 +782,61 @@ index affc85f..dee6a13 100644
      "shared/generatedVersion.js",
      "shared/chartProvenance.js",
      "shared/finalSlots.js",
+diff --git a/scripts/test-chart-style.mjs b/scripts/test-chart-style.mjs
+new file mode 100644
+index 0000000..9572c2d
+--- /dev/null
++++ b/scripts/test-chart-style.mjs
+@@ -0,0 +1,49 @@
++import assert from "node:assert/strict";
++import { styleTrack, readTrack, techniques, trackStats, checkTrack, fixAll } from "../shared/chartStyle.js";
++const res=192;
++const tr=(arr)=>arr.map(([t,f,l=0])=>`  ${t} = N ${f} ${l}`);
++const how=(b)=>{const n=readTrack(b).notes; return techniques(n,res);};
++// natural hopo: close, different fret
++const base=tr([[0,0],[48,1],[96,1],[144,2],[384,3,192],[576,0],[576,1],[576,2],[768,4],[816,7]]);
++assert.deepEqual(how(base).slice(0,4),["strum","hopo","strum","hopo"]);
++// keep = same notes
++assert.deepEqual(styleTrack(base,{},{resolution:res}), styleTrack(styleTrack(base,{},{resolution:res}),{},{resolution:res}));
++assert.equal(styleTrack(base,{},{resolution:res}).length, base.length);
++assert.ok(how(styleTrack(base,{hopo:"strum"},{resolution:res})).every(k=>k==="strum"));
++const h8=styleTrack(tr([[0,0],[96,1],[192,1],[288,3]]),{hopo:"8"},{resolution:res});
++assert.deepEqual(how(h8),["strum","hopo","strum","hopo"]);
++assert.deepEqual(how(styleTrack(h8,{hopo:"natural"},{resolution:res})),["strum","strum","strum","strum"]);
++let n=readTrack(styleTrack(base,{chords:"singles"},{resolution:res})).notes; assert.ok(n.every(x=>x.frets.size===1));
++n=readTrack(styleTrack(base,{chords:"two"},{resolution:res})).notes; assert.deepEqual([...n[5].frets.keys()],[0,2]);
++n=readTrack(styleTrack(base,{lanes:"3",opens:"green"},{resolution:res})).notes; assert.ok(n.every(x=>[...x.frets.keys()].every(f=>f<=2)));
++n=readTrack(styleTrack(base,{speed:"4"},{resolution:res})).notes; for(let i=1;i<n.length;i++) assert.ok(n[i].tick-n[i-1].tick>=191, "speed "+n.map(x=>x.tick));
++n=readTrack(styleTrack(tr([[2,0],[95,1],[100,2]]),{grid:"8"},{resolution:res})).notes; assert.deepEqual(n.map(x=>x.tick),[0,96]); assert.ok(n[1].frets.has(1));
++// sustains
++n=readTrack(styleTrack(tr([[0,0,384],[384,1,20],[768,2,190],[960,3]]),{gap:"16",minSustain:"8"},{resolution:res})).notes;
++assert.deepEqual(n.map(x=>[...x.frets.values()][0]),[336,0,144,0]);
++// extended sustain over a later note is left alone
++n=readTrack(styleTrack(tr([[0,0,768],[192,1]]),{gap:"16"},{resolution:res})).notes; assert.equal(n[0].frets.get(0),768);
++const run=tr(Array.from({length:10},(_,i)=>[i*48,i%3]));
++assert.ok(how(styleTrack(run,{taps:"runs"},{resolution:res})).every(k=>k==="tap"));
++assert.ok(how(styleTrack(styleTrack(run,{taps:"runs"},{resolution:res}),{taps:"none"},{resolution:res})).every(k=>k!=="tap"));
++const solo=['  0 = E solo',...run,'  200 = E soloend','  0 = S 2 96'];
++let out=styleTrack(solo,{taps:"solos",starPower:"none"},{resolution:res});
++assert.equal(how(out).filter(k=>k==="tap").length,5); assert.ok(!out.some(l=>/S 2/.test(l))); assert.ok(out.some(l=>/E solo$/.test(l)));
++out=styleTrack(run,{starPower:"auto"},{resolution:res,starPower:()=>[[0,96]]}); assert.equal(out[0],"  0 = S 2 96");
++// accents
++n=readTrack(styleTrack(tr([[0,0],[384,2],[768,4]]),{chords:"accents"},{resolution:res})).notes; assert.deepEqual(n.map(x=>x.frets.size),[2,1,2]);
++// HOPOs preserved as played when shape changes
++const forced=[...tr([[0,0],[384,1]]),'  384 = N 5 0','  384 = N 4 0'].slice(0,3);
++assert.deepEqual(how(styleTrack(forced,{lanes:"3"},{resolution:res})),["strum","hopo"]);
++assert.ok(trackStats(base,{resolution:res}).notes === 8);
++// fuzz: fixes actually clear their checks, and output is stable
++let seed=7; const rnd=(k)=>{seed=(seed*16807)%2147483647; return seed%k;};
++for(let r=0;r<400;r++){ let t=0; const a=[]; for(let i=0;i<60;i++){t+=[24,48,64,96,192,197,384][rnd(7)]; const c=1+(rnd(5)===0?rnd(3):0); const f0=rnd(5); for(let j=0;j<c;j++) a.push([t,(f0+j)%5,rnd(3)?0:[10,96,400][rnd(3)]]); if(rnd(9)===0)a.push([t,5,0]); }
++ const b=tr(a);
++ for(const d of ["easy","medium","hard","expert"]){ const cur=fixAll(b,{resolution:res,difficulty:d,starPower:()=>[[0,96]]}).body;
++  const left=checkTrack(cur,{resolution:res,difficulty:d}).filter(c=>c.id!=="noStarPower").map(c=>c.id);
++  assert.deepEqual(left,[],`seed ${r} ${d} ${left}`);
++  for (const l of cur) assert.match(l,/^  \d+ = (N \d \d+|S \d+ \d+|E .+)$/);
++  const nn=readTrack(cur).notes; for(let i=1;i<nn.length;i++) assert.ok(nn[i].tick>nn[i-1].tick);
++ }}
++console.log("ALL OK");
 diff --git a/scripts/test-imported-final-chart.cjs b/scripts/test-imported-final-chart.cjs
 index 198d42f..99d7143 100644
 --- a/scripts/test-imported-final-chart.cjs
@@ -801,6 +891,375 @@ index e6d1ade..6cd98e7 100644
    for (const [label, executable] of [["Bundled Node", nodeExe], ["Electron-as-node", electronExe]]) {
      if (!fs.existsSync(executable)) throw new Error(`${label} executable is missing: ${executable}`);
    }
+diff --git a/shared/chartStyle.js b/shared/chartStyle.js
+new file mode 100644
+index 0000000..7b45050
+--- /dev/null
++++ b/shared/chartStyle.js
+@@ -0,0 +1,363 @@
++// Chart Studio: rewrites a five-fret track in a chosen charting style. Pure and
++// deterministic: the same chart and choices always give the same result, and a
++// choice left at "keep" leaves that side of the chart alone.
++//
++// .chart note lines: 0-4 = green..orange, 5 = force (flips strum/HOPO),
++// 6 = tap, 7 = open.
++
++const FORCE = 5;
++const TAP = 6;
++const OPEN = 7;
++
++export const DEFAULT_STYLE = Object.freeze({
++  grid: "keep", // keep | 8 | 12 | 16 | 24 | 32 (notes per whole note)
++  speed: "keep", // keep | 4 | 8 | 12 | 16: nothing closer than this
++  chords: "keep", // keep | two | singles | accents
++  opens: "keep", // keep | green
++  lanes: "5", // 5 | 4 | 3
++  hopo: "keep", // keep | natural | strum | 16 | 12 | 8
++  taps: "keep", // keep | none | runs | solos
++  minSustain: "keep", // keep | 8 | 4 | none
++  gap: "keep", // keep | 32 | 16 | 12
++  starPower: "keep", // keep | auto | none
++});
++
++// A whole note is four quarter notes; `resolution` ticks make one quarter.
++const ticksFor = (division, resolution) => (resolution * 4) / Number(division);
++export const hopoThreshold = (resolution) => Math.floor((resolution * 65) / 192);
++
++/** A track body as notes (one per tick) and every other line. */
++export function readTrack(body) {
++  const byTick = new Map();
++  const others = [];
++  for (const line of body) {
++    const note = line.match(/^\s*(\d+)\s*=\s*N\s+(\d+)\s+(\d+)\s*$/);
++    if (!note) {
++      const event = line.match(/^\s*(\d+)\s*=\s*(.+?)\s*$/);
++      if (event) others.push({ tick: Number(event[1]), text: event[2] });
++      continue;
++    }
++    const tick = Number(note[1]);
++    const fret = Number(note[2]);
++    const length = Number(note[3]);
++    const entry = byTick.get(tick) || { tick, frets: new Map(), force: false, tap: false };
++    byTick.set(tick, entry);
++    if (fret === FORCE) entry.force = true;
++    else if (fret === TAP) entry.tap = true;
++    else if (fret <= 4 || fret === OPEN) entry.frets.set(fret, length);
++  }
++  const notes = [...byTick.values()].filter((note) => note.frets.size).sort((a, b) => a.tick - b.tick);
++  // An open note is played alone.
++  for (const note of notes) {
++    if (note.frets.has(OPEN) && note.frets.size > 1) note.frets = new Map([[OPEN, note.frets.get(OPEN)]]);
++  }
++  return { notes, others };
++}
++
++const sameFrets = (a, b) => a.frets.size === b.frets.size && [...a.frets.keys()].every((fret) => b.frets.has(fret));
++
++/** Whether the game makes `note` a HOPO on its own, coming after `previous`. */
++export function naturalHopo(note, previous, resolution) {
++  if (!previous || note.frets.size !== 1) return false;
++  if (note.tick - previous.tick > hopoThreshold(resolution)) return false;
++  // A repeat, or a note that was part of the chord before it, is strummed.
++  return !previous.frets.has([...note.frets.keys()][0]);
++}
++
++/** How each note is played: "tap", "hopo" or "strum". */
++export function techniques(notes, resolution) {
++  return notes.map((note, i) => {
++    if (note.tap) return "tap";
++    const natural = naturalHopo(note, notes[i - 1], resolution);
++    return natural !== note.force ? "hopo" : "strum";
++  });
++}
++
++function writeTrack(notes, others) {
++  const lines = [];
++  for (const note of notes) {
++    for (const [fret, length] of [...note.frets].sort((a, b) => a[0] - b[0])) {
++      lines.push({ tick: note.tick, order: 1, text: `N ${fret} ${length}` });
++    }
++    if (note.force) lines.push({ tick: note.tick, order: 1, text: `N ${FORCE} 0` });
++    if (note.tap) lines.push({ tick: note.tick, order: 1, text: `N ${TAP} 0` });
++  }
++  for (const other of others) {
++    lines.push({ tick: other.tick, order: /soloend/i.test(other.text) ? 2 : 0, text: other.text });
++  }
++  lines.sort((a, b) => a.tick - b.tick || a.order - b.order);
++  return lines.map((line) => `  ${line.tick} = ${line.text}`);
++}
++
++function snapToGrid(notes, step) {
++  const byTick = new Map();
++  for (const note of notes) {
++    const tick = Math.round(Math.round(note.tick / step) * step);
++    const off = Math.abs(note.tick - tick);
++    const there = byTick.get(tick);
++    // Two notes landing together: the one that was nearer the line stays.
++    if (!there || off < there.off) byTick.set(tick, { note: { ...note, tick }, off });
++  }
++  return [...byTick.values()].map((item) => item.note).sort((a, b) => a.tick - b.tick);
++}
++
++// Drops notes that come too soon after the last one kept, keeping the one on
++// the stronger beat.
++function thinSpeed(notes, step, resolution) {
++  const strength = (tick) => (tick % resolution === 0 ? 3 : tick % (resolution / 2) === 0 ? 2 : tick % (resolution / 4) === 0 ? 1 : 0);
++  const kept = [];
++  for (const note of notes) {
++    const last = kept[kept.length - 1];
++    if (!last || note.tick - last.tick >= step - 1) kept.push(note);
++    else if (strength(note.tick) > strength(last.tick)
++      && (kept.length < 2 || note.tick - kept[kept.length - 2].tick >= step - 1)) kept[kept.length - 1] = note;
++  }
++  return kept;
++}
++
++function styleChords(notes, mode, resolution) {
++  return notes.map((note, i) => {
++    const frets = [...note.frets.keys()].sort((a, b) => a - b);
++    if (mode === "singles" && frets.length > 1) return { ...note, frets: new Map([[frets[0], note.frets.get(frets[0])]]) };
++    if (mode === "two" && frets.length > 2) {
++      const pair = [frets[0], frets[frets.length - 1]];
++      return { ...note, frets: new Map(pair.map((fret) => [fret, note.frets.get(fret)])) };
++    }
++    if (mode === "accents" && frets.length === 1 && frets[0] !== OPEN) {
++      // A chord on the first beat of a 4/4 bar, when there is room around it.
++      const before = i ? note.tick - notes[i - 1].tick : Infinity;
++      const after = i < notes.length - 1 ? notes[i + 1].tick - note.tick : Infinity;
++      if (note.tick % (resolution * 4) === 0 && Math.min(before, after) >= resolution / 2) {
++        const fret = frets[0];
++        const partner = fret < 4 ? fret + 1 : fret - 1;
++        return { ...note, tap: false, frets: new Map([[fret, note.frets.get(fret)], [partner, note.frets.get(fret)]]) };
++      }
++    }
++    return note;
++  });
++}
++
++// Where each fret goes when fewer are used: spread across them, so a run up
++// the neck still moves instead of piling onto the highest fret left.
++const SPREAD = { 4: [0, 1, 2, 3, 3], 3: [0, 1, 1, 2, 2] };
++
++function limitLanes(notes, lanes) {
++  const top = lanes - 1;
++  return notes.map((note) => {
++    if (note.frets.has(OPEN)) return note;
++    const frets = [...note.frets.keys()];
++    const high = Math.max(...frets);
++    if (frets.length === 1) return { ...note, frets: new Map([[SPREAD[lanes][high], note.frets.get(high)]]) };
++    if (high <= top) return note;
++    // The shape slides down as a whole, so a chord stays a chord.
++    const shift = high - top;
++    const moved = new Map();
++    for (const fret of frets) moved.set(Math.max(0, fret - shift), note.frets.get(fret));
++    return { ...note, frets: moved };
++  });
++}
++
++// Sets how each note is played by adding or removing its force flag.
++function setHopos(notes, mode, resolution) {
++  return notes.map((note, i) => {
++    if (note.tap) return note;
++    const previous = notes[i - 1];
++    const natural = naturalHopo(note, previous, resolution);
++    let want = natural;
++    if (mode === "strum") want = false;
++    else if (mode !== "natural") {
++      want = Boolean(previous) && note.frets.size === 1 && !note.frets.has(OPEN)
++        && note.tick - previous.tick <= ticksFor(mode, resolution) + 1 && !previous.frets.has([...note.frets.keys()][0]);
++    }
++    return { ...note, force: want !== natural };
++  });
++}
++
++function soloRanges(others) {
++  const ranges = [];
++  let start = null;
++  for (const { tick, text } of [...others].sort((a, b) => a.tick - b.tick)) {
++    if (/^E\s+"?solo"?$/i.test(text)) start = tick;
++    else if (/^E\s+"?solo_?end"?$/i.test(text) && start !== null) {
++      ranges.push([start, tick]);
++      start = null;
++    }
++  }
++  return ranges;
++}
++
++function setTaps(notes, mode, resolution, others) {
++  if (mode === "none") return notes.map((note) => ({ ...note, tap: false }));
++  const tapped = new Set();
++  if (mode === "solos") {
++    for (const [from, to] of soloRanges(others)) {
++      notes.forEach((note, i) => {
++        if (note.tick >= from && note.tick <= to && note.frets.size === 1 && !note.frets.has(OPEN)) tapped.add(i);
++      });
++    }
++  } else {
++    // Runs: eight or more single notes, a sixteenth apart or closer.
++    const step = ticksFor(16, resolution) + 1;
++    let run = [];
++    const close = () => {
++      if (run.length >= 8) run.forEach((i) => tapped.add(i));
++      run = [];
++    };
++    notes.forEach((note, i) => {
++      const single = note.frets.size === 1 && !note.frets.has(OPEN);
++      const previous = notes[i - 1];
++      if (!single || (run.length && note.tick - previous.tick > step)) close();
++      if (single) run.push(i);
++    });
++    close();
++  }
++  return notes.map((note, i) => (tapped.has(i) ? { ...note, tap: true, force: false } : note));
++}
++
++// Sustains: the shortest worth holding, and the gap left before the next note.
++function styleSustains(notes, { minSustain, gap }, resolution) {
++  const minimum = minSustain === "keep" ? 0 : minSustain === "none" ? Infinity : ticksFor(minSustain, resolution);
++  const space = gap === "keep" ? 0 : ticksFor(gap, resolution);
++  return notes.map((note, i) => {
++    const next = notes[i + 1];
++    const frets = new Map();
++    for (const [fret, length] of note.frets) {
++      let kept = length;
++      // Only a tail that runs into the next note is cut; one that rings on
++      // past it on purpose (an extended sustain) is left.
++      if (space && next && kept > 0) {
++        const end = note.tick + kept;
++        if (end > next.tick - space && end <= next.tick + space) kept = Math.max(0, Math.floor(next.tick - space - note.tick));
++      }
++      if (kept < minimum) kept = 0;
++      frets.set(fret, kept);
++    }
++    return { ...note, frets };
++  });
++}
++
++/**
++ * One track body restyled. `starPower(notes)` returns [[tick, length]] for
++ * "auto" (the app passes its own placement rules).
++ */
++export function styleTrack(body, style = {}, { resolution = 192, starPower = null } = {}) {
++  const options = { ...DEFAULT_STYLE, ...style };
++  let { notes, others } = readTrack(body);
++  // How the chart plays now, to hold "keep" notes to it after others move.
++  const before = techniques(notes, resolution);
++  const played = new Map(notes.map((note, i) => [note.tick, before[i]]));
++
++  if (options.grid !== "keep") notes = snapToGrid(notes, ticksFor(options.grid, resolution));
++  if (options.speed !== "keep") notes = thinSpeed(notes, ticksFor(options.speed, resolution), resolution);
++  if (options.opens === "green") {
++    notes = notes.map((note) => (note.frets.has(OPEN) ? { ...note, frets: new Map([[0, note.frets.get(OPEN)]]) } : note));
++  }
++  if (options.chords !== "keep") notes = styleChords(notes, options.chords, resolution);
++  if (Number(options.lanes) < 5) notes = limitLanes(notes, Number(options.lanes));
++
++  const changedShape = ["grid", "speed", "opens", "chords"].some((key) => options[key] !== "keep") || Number(options.lanes) < 5;
++  if (options.hopo !== "keep") notes = setHopos(notes, options.hopo, resolution);
++  else if (changedShape) {
++    // Force flags flip what the game would do, which depends on the notes
++    // around: reset them so each note is played as it was.
++    notes = notes.map((note, i) => {
++      if (note.tap) return note;
++      const was = played.get(note.tick);
++      const natural = naturalHopo(note, notes[i - 1], resolution);
++      const want = was === "hopo" ? note.frets.size === 1 : was === "strum" ? false : natural;
++      return { ...note, force: want !== natural };
++    });
++  }
++  if (options.taps !== "keep") notes = setTaps(notes, options.taps, resolution, others);
++  if (options.minSustain !== "keep" || options.gap !== "keep") notes = styleSustains(notes, options, resolution);
++
++  if (options.starPower !== "keep") {
++    others = others.filter((other) => !/^S\s+2\s/.test(other.text));
++    if (options.starPower === "auto" && starPower) {
++      const list = notes.map((note) => [note.tick, Math.max(0, ...note.frets.values())]);
++      for (const [tick, length] of starPower(list)) others.push({ tick, text: `S 2 ${length}` });
++    }
++  }
++  return writeTrack(notes, others);
++}
++
++/**
++ * Numbers about a track. `secondsAt(tick)` turns a tick into seconds.
++ */
++export function trackStats(body, { resolution = 192, secondsAt } = {}) {
++  const { notes, others } = readTrack(body);
++  const how = techniques(notes, resolution);
++  const times = notes.map((note) => (secondsAt ? secondsAt(note.tick) : (note.tick / resolution) * 0.5));
++  let peak = 0;
++  for (let i = 0, j = 0; i < times.length; i++) {
++    while (times[i] - times[j] >= 1) j++;
++    peak = Math.max(peak, i - j + 1);
++  }
++  const span = times.length > 1 ? times[times.length - 1] - times[0] : 0;
++  return {
++    notes: notes.length,
++    average: span > 0 ? Math.round((notes.length / span) * 10) / 10 : 0,
++    peak,
++    strums: how.filter((kind) => kind === "strum").length,
++    hopos: how.filter((kind) => kind === "hopo").length,
++    taps: how.filter((kind) => kind === "tap").length,
++    chords: notes.filter((note) => note.frets.size > 1).length,
++    opens: notes.filter((note) => note.frets.has(OPEN)).length,
++    sustains: notes.filter((note) => Math.max(...note.frets.values()) > 0).length,
++    starPower: others.filter((other) => /^S\s+2\s/.test(other.text)).length,
++  };
++}
++
++/**
++ * Things a charter would look at again. Each gives the ticks it happens at and
++ * the choice that fixes it.
++ */
++export function checkTrack(body, { resolution = 192, difficulty = "expert" } = {}) {
++  const { notes, others } = readTrack(body);
++  const found = { noGap: [], nubs: [], offGrid: [], bigChords: [], highFrets: [], tooFast: [] };
++  const grids = [ticksFor(32, resolution), ticksFor(24, resolution)];
++  const fastest = { easy: 4, medium: 8, hard: 12 }[difficulty];
++  const highest = { easy: 2, medium: 3 }[difficulty];
++  notes.forEach((note, i) => {
++    const next = notes[i + 1];
++    const lengths = [...note.frets.values()];
++    const longest = Math.max(...lengths);
++    if (next && longest > 0) {
++      const end = note.tick + longest;
++      if (end > next.tick - ticksFor(32, resolution) + 1 && end <= next.tick) found.noGap.push(note.tick);
++    }
++    if (longest > 0 && longest < ticksFor(16, resolution)) found.nubs.push(note.tick);
++    if (grids.every((grid) => Math.abs(note.tick - Math.round(note.tick / grid) * grid) > 1)) found.offGrid.push(note.tick);
++    if (note.frets.size > (difficulty === "easy" ? 1 : difficulty === "medium" ? 2 : 3)) found.bigChords.push(note.tick);
++    if (highest !== undefined && [...note.frets.keys()].some((fret) => fret !== OPEN && fret > highest)) found.highFrets.push(note.tick);
++    if (fastest && next && next.tick - note.tick < ticksFor(fastest, resolution) - 1) found.tooFast.push(next.tick);
++  });
++  const checks = [
++    { id: "noGap", ticks: found.noGap, fix: { gap: "32" } },
++    { id: "nubs", ticks: found.nubs, fix: { minSustain: "8" } },
++    { id: "offGrid", ticks: found.offGrid, fix: { grid: "32" } },
++    { id: "bigChords", ticks: found.bigChords, fix: { chords: difficulty === "easy" ? "singles" : "two" } },
++    { id: "highFrets", ticks: found.highFrets, fix: { lanes: difficulty === "easy" ? "3" : "4" } },
++    { id: "tooFast", ticks: found.tooFast, fix: { speed: String(fastest || "keep") } },
++  ].filter((check) => check.ticks.length);
++  if (notes.length > 80 && !others.some((other) => /^S\s+2\s/.test(other.text))) {
++    checks.push({ id: "noStarPower", ticks: [], fix: { starPower: "auto" } });
++  }
++  return checks;
++}
++
++/**
++ * Applies every check's fix until none are left: one fix can leave something
++ * for another (snapping notes can close a sustain's gap).
++ */
++export function fixAll(body, context = {}) {
++  let style = {};
++  let lines = body;
++  for (let pass = 0; pass < 4; pass++) {
++    const fixes = Object.assign({}, ...checkTrack(lines, context).map((check) => check.fix));
++    if (!Object.keys(fixes).length) break;
++    style = { ...style, ...fixes };
++    lines = styleTrack(lines, fixes, context);
++  }
++  return { body: lines, style };
++}
 diff --git a/shared/fillMissing.js b/shared/fillMissing.js
 new file mode 100644
 index 0000000..d344a31
@@ -926,57 +1385,87 @@ index 0000000..7725f47
 +  return { ...vocals, slots };
 +}
 diff --git a/src/App.jsx b/src/App.jsx
-index c7b4ae7..64402ff 100644
+index c7b4ae7..1035d04 100644
 --- a/src/App.jsx
 +++ b/src/App.jsx
-@@ -11,6 +11,7 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
+@@ -11,7 +11,10 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
  import { importRbSongEntry } from "./services/rbImport.js";
  import Generate from "./pages/generate/GeneratePage.jsx";
  import Library from "./pages/Library.jsx";
 +import BatchChart from "./pages/BatchChart.jsx";
  import Start from "./pages/Start.jsx";
++import Studio from "./pages/studio/Studio.jsx";
++import Home from "./pages/studio/Home.jsx";
  import Setup from "./pages/Setup.jsx";
  import Settings from "./pages/Settings.jsx";
-@@ -506,6 +507,7 @@ export default function App() {
+ import useResolvedTheme from "./hooks/useResolvedTheme.js";
+@@ -38,7 +41,7 @@ export default function App() {
+   const [themePreference, setThemePreference] = useState("system");
+   const theme = useResolvedTheme(themePreference);
+   // The browser version has no library: it opens on Start, where a project begins.
+-  const [page, setPage] = useState(isWebApp() ? "start" : "library");
++  const [page, setPage] = useState(isWebApp() ? "start" : "home");
+   // Stable workspace keys keep in-flight jobs attached to their project even
+   // when a new project's saved song id arrives, or another song is opened.
+   const [workspace, setWorkspace] = useState({
+@@ -440,7 +443,7 @@ export default function App() {
+   };
+ 
+   const handleSetupDone = () => {
+-    setPage("generate");
++    setPage(isWebApp() ? "generate" : "home");
+   };
+ 
+   return (
+@@ -506,6 +509,12 @@ export default function App() {
                onVideoRequestHandled={() => setVideoRequest(null)}
              />
            ))}
 +          {!isWebApp() && <BatchChart active={page === "batch" || page === "quick"} view={page} />}
++          {page === "home" && <Home onNav={setPage} />}
++          {!isWebApp() && <Studio active={page === "studio"} onOpenProject={async (songId) => {
++            const record = await getSongRecord(songId);
++            if (record) handleImport(await recordToImported(record));
++          }} />}
            {page === "settings" && <Settings setPage={setPage} />}
            {page === "setup" && <Setup onDone={handleSetupDone} />}
          </div>
 diff --git a/src/components/index.jsx b/src/components/index.jsx
-index cd3ad47..2011e8b 100644
+index cd3ad47..9fef0fd 100644
 --- a/src/components/index.jsx
 +++ b/src/components/index.jsx
-@@ -79,6 +79,8 @@ export function Rail({
+@@ -77,8 +77,12 @@ export function Rail({
+     ? { id: "start", name: t("Start"), icon: <I.home /> }
+     : { id: "library", name: t("Library"), icon: <I.music /> };
    const pages = [
++    ...(web ? [] : [{ id: "home", name: "Start here", icon: <I.home /> }]),
      home,
      ...(web ? [] : [{ id: "generate", name: t("Project"), icon: <I.bolt /> }]),
 +    ...(web ? [] : [{ id: "batch", name: t("Batch charting"), icon: <I.queue /> }]),
 +    ...(web ? [] : [{ id: "quick", name: t("Quick chart"), icon: <I.boltFill /> }]),
++    ...(web ? [] : [{ id: "studio", name: "Chart Studio", icon: <I.star /> }]),
      { id: "settings", name: t("Settings"), icon: <I.gear /> },
    ];
    const themeLabel = theme === "system" ? t("System theme") : theme === "light" ? t("Light mode") : t("Dark mode");
-@@ -91,7 +93,7 @@ export function Rail({
+@@ -91,7 +95,7 @@ export function Rail({
              <span className="logo-star">
                <I.star />
              </span>
 -            <span className="wordmark">AUTOCHART</span>
-+            <span className="wordmark">AUTOCHART<small className="wordmark-extended">EXTENDED</small></span>
++            <span className="wordmark">AUTOCHART<small className="wordmark-extended">EXTENDED ALT</small></span>
            </a>
          ) : (
            <button
-@@ -104,7 +106,7 @@ export function Rail({
+@@ -104,7 +108,7 @@ export function Rail({
              <span className="logo-star">
                <I.star />
              </span>
 -            <span className="wordmark">AUTOCHART</span>
-+            <span className="wordmark">AUTOCHART<small className="wordmark-extended">EXTENDED</small></span>
++            <span className="wordmark">AUTOCHART<small className="wordmark-extended">EXTENDED ALT</small></span>
            </button>
          )}
          {/* the signature fret strip doubles as the collapse handle */}
-@@ -219,6 +221,7 @@ export function Rail({
+@@ -219,6 +223,7 @@ export function Rail({
            </span>
          </button>
        )}
@@ -2726,6 +3215,718 @@ index 57fe7a1..cdad82b 100644
          <div className="queue-action-row">
            <button
              type="button"
+diff --git a/src/pages/studio/Home.jsx b/src/pages/studio/Home.jsx
+new file mode 100644
+index 0000000..a46243c
+--- /dev/null
++++ b/src/pages/studio/Home.jsx
+@@ -0,0 +1,46 @@
++// Start here: what the app does, as tasks, with the words explained.
++import { WORDS } from "./words.js";
++import "./studio.css";
++
++const TASKS = [
++  ["batch", "Fill in a whole folder", "You have a folder of Clone Hero songs with only some difficulties. Make the rest for all of them.", "Batch charting"],
++  ["quick", "Chart from MP3s", "You have music files and no charts. Get charts with the title, artist and cover filled in.", "Quick chart"],
++  ["library", "Work on one song", "Open or add a song, generate takes, edit notes and play it on the highway.", "Library"],
++  ["studio", "Change how a chart plays", "HOPOs, strums, taps, chords, sustains and Star Power, compared side by side.", "Chart Studio"],
++];
++
++const STEPS = [
++  ["Add a song", "An audio file or a Clone Hero song folder."],
++  ["Make the chart", "Generate a take for each difficulty you want."],
++  ["Pick the takes to use", "The E M H X buttons choose what gets exported."],
++  ["Polish it", "Chart Studio for style; the Edit tab for single notes."],
++  ["Play or export", "Play it on the highway, then save it to your game folder."],
++];
++
++export default function Home({ onNav }) {
++  return (
++    <div className="ac-body">
++      <main className="settings-main home">
++        <header className="page-head">
++          <h1 className="page-title">What do you want to do?</h1>
++          <p className="studio-dim">Autochart Extended ALT keeps its own library, so your other app and songs stay as they are.</p>
++        </header>
++        <div className="home-tasks">
++          {TASKS.map(([page, title, blurb, where]) => (
++            <button key={page} type="button" onClick={() => onNav(page)}>
++              <b>{title}</b><span>{blurb}</span><em>{where} →</em>
++            </button>
++          ))}
++        </div>
++        <section>
++          <h2>From song to game</h2>
++          <ol className="home-steps">{STEPS.map(([title, blurb]) => <li key={title}><b>{title}</b><span>{blurb}</span></li>)}</ol>
++        </section>
++        <details className="studio-words">
++          <summary>Charting words</summary>
++          <dl>{WORDS.map(([word, meaning]) => <div key={word}><dt>{word}</dt><dd>{meaning}</dd></div>)}</dl>
++        </details>
++      </main>
++    </div>
++  );
++}
+diff --git a/src/pages/studio/Preview.jsx b/src/pages/studio/Preview.jsx
+new file mode 100644
+index 0000000..e23c2a1
+--- /dev/null
++++ b/src/pages/studio/Preview.jsx
+@@ -0,0 +1,128 @@
++import { useEffect, useRef } from "react";
++import { readTrack, techniques } from "../../../shared/chartStyle.js";
++
++const COLORS = ["#21d07a", "#e2464a", "#f2c531", "#3a8ee6", "#f08a3c"];
++const OPEN_COLOR = "#a36be0";
++export const WINDOW_SECONDS = 4;
++const HEIGHT = 420;
++
++/** Notes ready to draw: seconds, frets, tail end and how each is hit. */
++export function drawable(body, resolution, secondsAt) {
++  const { notes, others } = readTrack(body);
++  const how = techniques(notes, resolution);
++  const power = others
++    .map((other) => [other.tick, other.text.match(/^S\s+2\s+(\d+)/)?.[1]])
++    .filter(([, length]) => length !== undefined)
++    .map(([tick, length]) => [secondsAt(tick), secondsAt(tick + Number(length))]);
++  return {
++    power,
++    notes: notes.map((note, i) => ({
++      at: secondsAt(note.tick),
++      how: how[i],
++      frets: [...note.frets].map(([fret, length]) => ({ fret, end: length ? secondsAt(note.tick + length) : 0 })),
++    })),
++  };
++}
++
++// One highway seen from above: time runs upward from the strike line.
++export function Highway({ chart, from, label }) {
++  const canvas = useRef(null);
++  useEffect(() => {
++    const node = canvas.current;
++    const context = node?.getContext("2d");
++    if (!context) return;
++    const width = node.clientWidth || 260;
++    const ratio = window.devicePixelRatio || 1;
++    node.width = width * ratio;
++    node.height = HEIGHT * ratio;
++    context.setTransform(ratio, 0, 0, ratio, 0, 0);
++    context.fillStyle = "#14161f";
++    context.fillRect(0, 0, width, HEIGHT);
++    const lane = width / 5;
++    const x = (fret) => lane * fret + lane / 2;
++    const strike = HEIGHT - 34;
++    const y = (at) => strike - ((at - from) / WINDOW_SECONDS) * (strike - 10);
++    for (const [a, b] of chart.power) {
++      if (b < from || a > from + WINDOW_SECONDS) continue;
++      context.fillStyle = "rgba(90,200,255,.16)";
++      context.fillRect(0, y(b), width, Math.max(2, y(a) - y(b)));
++    }
++    context.strokeStyle = "rgba(255,255,255,.12)";
++    context.lineWidth = 1;
++    for (let fret = 0; fret < 5; fret++) {
++      context.beginPath();
++      context.moveTo(x(fret), 0);
++      context.lineTo(x(fret), HEIGHT);
++      context.stroke();
++      context.beginPath();
++      context.arc(x(fret), strike, 13, 0, Math.PI * 2);
++      context.strokeStyle = COLORS[fret];
++      context.stroke();
++      context.strokeStyle = "rgba(255,255,255,.12)";
++    }
++    const visible = chart.notes.filter((note) => note.at <= from + WINDOW_SECONDS
++      && Math.max(note.at, ...note.frets.map((item) => item.end)) >= from - 0.15);
++    for (const note of visible) {
++      for (const { fret, end } of note.frets) {
++        if (!end) continue;
++        context.fillStyle = fret === 7 ? OPEN_COLOR : COLORS[fret];
++        const top = y(end);
++        const bottom = Math.min(strike, y(note.at));
++        if (bottom > top) context.fillRect(fret === 7 ? width / 2 - 4 : x(fret) - 4, top, 8, bottom - top);
++      }
++      const py = y(note.at);
++      if (py > HEIGHT + 12) continue;
++      for (const { fret } of note.frets) {
++        if (fret === 7) {
++          context.fillStyle = OPEN_COLOR;
++          context.fillRect(6, py - 5, width - 12, 10);
++          if (note.how !== "strum") {
++            context.fillStyle = "#fff";
++            context.fillRect(6, py - 1.5, width - 12, 3);
++          }
++          continue;
++        }
++        context.beginPath();
++        context.ellipse(x(fret), py, 15, 10, 0, 0, Math.PI * 2);
++        context.fillStyle = note.how === "tap" ? "#14161f" : COLORS[fret];
++        context.fill();
++        if (note.how === "tap") {
++          context.lineWidth = 4;
++          context.strokeStyle = COLORS[fret];
++          context.stroke();
++          context.lineWidth = 1;
++        }
++        if (note.how !== "strum") {
++          context.beginPath();
++          context.ellipse(x(fret), py, 6, 4, 0, 0, Math.PI * 2);
++          context.fillStyle = "#fff";
++          context.fill();
++        }
++      }
++    }
++  }, [chart, from]);
++  return (
++    <figure className="studio-highway">
++      <figcaption>{label}</figcaption>
++      <canvas ref={canvas} style={{ height: HEIGHT }} role="img" aria-label={`${label} chart preview`} />
++    </figure>
++  );
++}
++
++// Notes per second over the whole song; click to jump there.
++export function Density({ chart, length, from, onSeek }) {
++  const bins = 120;
++  const counts = new Array(bins).fill(0);
++  for (const note of chart.notes) counts[Math.min(bins - 1, Math.floor((note.at / length) * bins))] += 1;
++  const most = Math.max(1, ...counts);
++  return (
++    <button type="button" className="studio-density" title="Click to jump to that part of the song"
++      onClick={(event) => {
++        const box = event.currentTarget.getBoundingClientRect();
++        onSeek(Math.max(0, ((event.clientX - box.left) / box.width) * length - WINDOW_SECONDS / 2));
++      }}>
++      {counts.map((count, i) => <i key={i} style={{ height: `${(count / most) * 100}%` }} />)}
++      <span style={{ left: `${(from / length) * 100}%`, width: `${(WINDOW_SECONDS / length) * 100}%` }} />
++    </button>
++  );
++}
+diff --git a/src/pages/studio/Studio.jsx b/src/pages/studio/Studio.jsx
+new file mode 100644
+index 0000000..6bcaa0a
+--- /dev/null
++++ b/src/pages/studio/Studio.jsx
+@@ -0,0 +1,325 @@
++// Chart Studio: restyle a chart's HOPOs, strums, taps, chords and sustains,
++// compare it with the original, and save it as a new "(ALT)" take.
++
++import { useEffect, useMemo, useRef, useState } from "react";
++import { DEFAULT_STYLE, fixAll, styleTrack, checkTrack, trackStats } from "../../../shared/chartStyle.js";
++import { barTicksFromSyncLines, placeInstrumentStarPower } from "../../../shared/starPowerRules.js";
++import { chartTiming, tickToMs } from "../../../shared/partTracks.js";
++import { versionLeadInMs } from "../../../shared/projectFile.js";
++import { getAllSongRecords, getRecordAudioUrl, getSongRecord, updateSongRecord } from "../../services/songLibrary.js";
++import { buildFinalArrangementList, finalSlotsFromRecord } from "../../services/finalChart.js";
++import { newVersionId } from "../../services/songSchema.js";
++import { CHECKS, CONTROLS, PRESETS } from "./presets.js";
++import { altName, guitarTakes, replaceTrack, takeTrack } from "./chartData.js";
++import { Density, Highway, WINDOW_SECONDS, drawable } from "./Preview.jsx";
++import { WORDS } from "./words.js";
++import "./studio.css";
++
++const NAMES = { expert: "Expert", hard: "Hard", medium: "Medium", easy: "Easy" };
++const same = (a, b) => Object.keys(DEFAULT_STYLE).every((key) => a[key] === b[key]);
++const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
++
++// What styling needs to know about a take's chart.
++function context(take) {
++  const text = take.chart.text;
++  const timing = chartTiming(text);
++  const resolution = timing.resolution;
++  const secondsAt = (tick) => Math.max(0, (tickToMs(timing, tick) + timing.offsetMs) / 1000);
++  const syncLines = text.split(/\r?\n/).filter((line) => /^\s*\d+\s*=\s*TS\s/.test(line));
++  const starPower = (notes) => placeInstrumentStarPower(notes,
++    barTicksFromSyncLines(syncLines, resolution, notes.length ? notes[notes.length - 1][0] : 0), resolution);
++  return { resolution, secondsAt, starPower, difficulty: take.settings?.difficulty || "expert" };
++}
++
++export default function Studio({ active, onOpenProject }) {
++  const [songs, setSongs] = useState(null);
++  const [query, setQuery] = useState("");
++  const [record, setRecord] = useState(null);
++  const [takeId, setTakeId] = useState("");
++  const [style, setStyle] = useState(DEFAULT_STYLE);
++  const [from, setFrom] = useState(0);
++  const fromRef = useRef(0);
++  fromRef.current = from;
++  const [assign, setAssign] = useState(true);
++  const [message, setMessage] = useState("");
++  const [saving, setSaving] = useState(false);
++  const [playing, setPlaying] = useState(false);
++  const opened = useRef("");
++  const audio = useRef(null);
++  const [audioUrl, setAudioUrl] = useState("");
++
++  useEffect(() => {
++    let live = true;
++    setAudioUrl("");
++    if (record?.id) {
++      Promise.resolve(getRecordAudioUrl(record)).then((found) => {
++        if (live) setAudioUrl(found || "");
++      }).catch(() => {});
++    }
++    return () => {
++      live = false;
++    };
++  }, [record?.id]);
++
++  useEffect(() => {
++    if (!active) { setPlaying(false); return; }
++    getAllSongRecords().then((list) => setSongs(list
++      .map((item) => ({ id: item.id, title: item.meta?.title || "Untitled", artist: item.meta?.artist || "" }))
++      .sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title))))
++      .catch((error) => { setSongs([]); setMessage(`Couldn't list your songs: ${error.message}`); });
++    // Takes made elsewhere since it was opened.
++    if (opened.current) getSongRecord(opened.current).then((item) => item && setRecord(item)).catch(() => {});
++  }, [active]);
++
++  const takes = useMemo(() => (record ? guitarTakes(record) : []), [record]);
++  const take = takes.find((item) => item.id === takeId) || takes[0] || null;
++  const track = useMemo(() => (take ? takeTrack(take) : null), [take]);
++  const info = useMemo(() => (take ? context(take) : null), [take]);
++  const styled = useMemo(() => (track ? styleTrack(track.body, style, info) : null), [track, style, info]);
++  const before = useMemo(() => (track ? drawable(track.body, info.resolution, info.secondsAt) : null), [track, info]);
++  const after = useMemo(() => (styled ? drawable(styled, info.resolution, info.secondsAt) : null), [styled, info]);
++  const stats = useMemo(() => (styled ? [trackStats(track.body, info), trackStats(styled, info)] : null), [track, styled, info]);
++  const checks = useMemo(() => (styled ? checkTrack(styled, info) : []), [styled, info]);
++  const length = Math.max(WINDOW_SECONDS, (before?.notes.at(-1)?.at || 0) + 2);
++  const changed = Boolean(styled && !same(style, DEFAULT_STYLE));
++
++  // A take made with lead-in silence starts that much later than the song's audio.
++  const leadIn = take ? versionLeadInMs(take) / 1000 : 0;
++
++  // Playing: the highways follow the song's audio, or the clock without any.
++  useEffect(() => {
++    if (!playing) return undefined;
++    const player = audioUrl ? audio.current : null;
++    let heard = false;
++    let lost = false;
++    if (player) {
++      player.currentTime = Math.max(0, fromRef.current - leadIn);
++      player.play().then(() => { heard = true; }).catch(() => { lost = true; });
++    }
++    let last = performance.now();
++    let frame = requestAnimationFrame(function step(now) {
++      const passed = (now - last) / 1000;
++      last = now;
++      if (player && !lost) {
++        if (heard) setFrom(player.currentTime + leadIn);
++        if (player.ended) setPlaying(false);
++      } else {
++        setFrom((value) => (value + passed >= length - WINDOW_SECONDS ? 0 : value + passed));
++      }
++      frame = requestAnimationFrame(step);
++    });
++    return () => {
++      cancelAnimationFrame(frame);
++      player?.pause();
++    };
++  }, [playing, length, leadIn, audioUrl]);
++
++  const open = async (id) => {
++    setMessage("");
++    opened.current = id;
++    const item = await getSongRecord(id);
++    setRecord(item);
++    setTakeId("");
++    setPlaying(false);
++    const first = item && guitarTakes(item)[0];
++    const start = first ? drawable(takeTrack(first).body, context(first).resolution, context(first).secondsAt).notes[0]?.at || 0 : 0;
++    setFrom(Math.max(0, start - 1));
++  };
++
++  // Saves the style as new takes: of the open take, or of the newest take of
++  // every difficulty.
++  const save = async (every) => {
++    setSaving(true);
++    setMessage("");
++    try {
++      const fresh = await getSongRecord(record.id);
++      const all = guitarTakes(fresh);
++      const chosen = every
++        ? Object.keys(NAMES).map((difficulty) => {
++          const slotted = finalSlotsFromRecord(fresh, fresh.versions)[difficulty];
++          return all.find((item) => item.id === slotted) || all.find((item) => item.settings?.difficulty === difficulty);
++        }).filter(Boolean)
++        : [all.find((item) => item.id === take.id)].filter(Boolean);
++      if (!chosen.length) throw new Error("That take isn't there any more. Pick it again.");
++      const taken = new Set((fresh.versions || []).map((item) => item.name));
++      const now = Date.now();
++      const made = chosen.map((source, index) => {
++        const part = takeTrack(source);
++        const settings = context(source);
++        const body = styleTrack(part.body, style, settings);
++        const name = altName(source, taken);
++        taken.add(name);
++        const { customName, ...meta } = source.meta || {};
++        return {
++          id: newVersionId("alt"),
++          name,
++          source: "generated",
++          status: "charted",
++          parentId: source.id,
++          createdAt: now + index,
++          updatedAt: now + index,
++          settings: { ...(source.settings || {}), difficulty: source.settings?.difficulty || "expert" },
++          meta: { ...meta, edited: true, editedFromId: source.id, noteCount: trackStats(body, settings).notes },
++          chart: { text: replaceTrack(source.chart.text, part.section, body) },
++        };
++      });
++      const versions = [...(fresh.versions || []), ...made];
++      const patch = { versions };
++      if (assign) {
++        const slots = { ...finalSlotsFromRecord(fresh, fresh.versions) };
++        for (const item of made) slots[item.settings.difficulty] = item.id;
++        patch.arrangements = buildFinalArrangementList(fresh, slots, versions);
++      }
++      await updateSongRecord(fresh.id, patch);
++      setRecord(await getSongRecord(fresh.id));
++      setTakeId(take.id);
++      setStyle(DEFAULT_STYLE);
++      setMessage(`Saved ${made.map((item) => `${item.name} (${NAMES[item.settings.difficulty]})`).join(", ")}.`
++        + `${assign ? " It's now the chart that gets exported." : ""} Your original is unchanged.`);
++    } catch (error) {
++      setMessage(`Couldn't save: ${error.message}`);
++    } finally {
++      setSaving(false);
++    }
++  };
++
++  if (!active) return null;
++  const shown = (songs || []).filter((song) => `${song.title} ${song.artist}`.toLowerCase().includes(query.trim().toLowerCase()));
++  const preset = PRESETS.find((item) => same(item.style, style));
++  const rows = [["notes", "Notes"], ["average", "Notes per second"], ["peak", "Busiest second"], ["strums", "Strums"],
++    ["hopos", "HOPOs"], ["taps", "Taps"], ["chords", "Chords"], ["opens", "Open notes"], ["sustains", "Sustains"], ["starPower", "Star Power phrases"]];
++
++  return (
++    <div className="ac-body studio">
++      <aside className="studio-songs" aria-label="Songs">
++        <h2>1. Pick a song</h2>
++        <input type="search" placeholder="Search your library" value={query} onChange={(event) => setQuery(event.target.value)} />
++        <ul>
++          {shown.map((song) => (
++            <li key={song.id}>
++              <button type="button" aria-pressed={record?.id === song.id} onClick={() => open(song.id)}>
++                <b>{song.title}</b><span>{song.artist}</span>
++              </button>
++            </li>
++          ))}
++        </ul>
++        {songs && !shown.length && <p className="studio-dim">{songs.length ? "Nothing matches." : "Your library is empty. Add a song on the Library page first."}</p>}
++      </aside>
++
++      <main className="studio-main">
++        <header>
++          <h1 className="page-title">Chart Studio</h1>
++          <p className="studio-dim">Change how a chart plays, see it side by side, and save it as an ALT copy. Originals are never changed.</p>
++        </header>
++        {message && <p className="studio-message" role="status">{message}{message.startsWith("Saved") && onOpenProject && (
++          <button type="button" className="btn-quiet" onClick={() => onOpenProject(record.id)}>Open the song and play it</button>)}</p>}
++        {!record ? <p className="studio-empty">Pick a song on the left to begin.</p>
++          : !take ? <p className="studio-empty">This song has no guitar chart yet. Make one on the Project page first.</p>
++            : (
++              <>
++                <section>
++                  <h2>2. Pick a chart from {record.meta?.title}</h2>
++                  <div className="studio-chips">
++                    {takes.map((item) => (
++                      <button key={item.id} type="button" className="batch-chip" aria-pressed={take.id === item.id} onClick={() => setTakeId(item.id)}>
++                        <b>{NAMES[item.settings?.difficulty] || "Expert"}</b> {item.meta?.customName || item.name}
++                      </button>
++                    ))}
++                  </div>
++                </section>
++
++                <section>
++                  <h2>3. Choose a style</h2>
++                  <div className="studio-presets">
++                    {PRESETS.map((item) => (
++                      <button key={item.id} type="button" aria-pressed={preset?.id === item.id} onClick={() => setStyle(item.style)}>
++                        <b>{item.name}</b><span>{item.blurb}</span>
++                      </button>
++                    ))}
++                  </div>
++                  <details className="studio-fine">
++                    <summary>Fine tune {preset ? "" : "(your own mix)"}</summary>
++                    {CONTROLS.map((group) => (
++                      <fieldset key={group.group}>
++                        <legend>{group.group}</legend>
++                        {group.items.map((control) => (
++                          <div key={control.id} className="studio-control">
++                            <div><b>{control.name}</b><span>{control.help}</span></div>
++                            <div className="studio-chips" role="group" aria-label={control.name}>
++                              {control.options.map(([value, label]) => (
++                                <button key={value} type="button" className="batch-chip" aria-pressed={style[control.id] === value}
++                                  onClick={() => setStyle({ ...style, [control.id]: value })}>{label}</button>
++                              ))}
++                            </div>
++                          </div>
++                        ))}
++                      </fieldset>
++                    ))}
++                  </details>
++                </section>
++
++                <section>
++                  <h2>4. Compare</h2>
++                  <div className="studio-transport">
++                    <button type="button" className="btn-quiet" onClick={() => setPlaying(!playing)}>{playing ? "Pause" : "Play"}</button>
++                    <input type="range" min="0" max={Math.max(0, length - WINDOW_SECONDS)} step="0.05" value={from} aria-label="Position in the song"
++                      onChange={(event) => { setPlaying(false); setFrom(Number(event.target.value)); }} />
++                    <span>{clock(from)} / {clock(length)}</span>
++                    <audio ref={audio} src={audioUrl || undefined} preload="auto" />
++                  </div>
++                  <Density chart={after} length={length} from={from} onSeek={(value) => { setPlaying(false); setFrom(value); }} />
++                  <div className="studio-compare">
++                    <Highway chart={before} from={from} label="Original" />
++                    <Highway chart={after} from={from} label={changed ? "New" : "New (no changes yet)"} />
++                    <table>
++                      <thead><tr><th /><th>Original</th><th>New</th></tr></thead>
++                      <tbody>
++                        {rows.map(([key, label]) => (
++                          <tr key={key} className={stats[0][key] !== stats[1][key] ? "is-changed" : ""}>
++                            <th scope="row">{label}</th><td>{stats[0][key]}</td><td>{stats[1][key]}</td>
++                          </tr>
++                        ))}
++                      </tbody>
++                    </table>
++                  </div>
++                  <p className="studio-dim">White centre = HOPO. Hollow note = tap. Purple bar = open note. Blue band = Star Power.</p>
++                </section>
++
++                <section>
++                  <h2>Chart check</h2>
++                  {!checks.length ? <p className="studio-ok">Nothing to flag.</p> : (
++                    <>
++                      <ul className="studio-checks">
++                        {checks.map((check) => (
++                          <li key={check.id}>
++                            <div><b>{CHECKS[check.id][0]}{check.ticks.length ? ` · ${check.ticks.length}` : ""}</b><span>{CHECKS[check.id][1]}</span></div>
++                            {check.ticks.length > 0 && <button type="button" className="btn-quiet" onClick={() => { setPlaying(false); setFrom(Math.max(0, info.secondsAt(check.ticks[0]) - 1)); }}>Show me</button>}
++                            <button type="button" className="btn-quiet" onClick={() => setStyle({ ...style, ...check.fix })}>Fix</button>
++                          </li>
++                        ))}
++                      </ul>
++                      <button type="button" className="btn-quiet" onClick={() => setStyle({ ...style, ...fixAll(styled, info).style })}>Fix all</button>
++                    </>
++                  )}
++                </section>
++
++                <section className="studio-save">
++                  <h2>5. Save</h2>
++                  <label><input type="checkbox" checked={assign} onChange={(event) => setAssign(event.target.checked)} /> Use the new copy when this song is exported</label>
++                  <div className="studio-chips">
++                    <button type="button" className="btn-primary" disabled={!changed || saving} onClick={() => save(false)}>Save this difficulty as ALT</button>
++                    <button type="button" className="btn-quiet" disabled={!changed || saving} onClick={() => save(true)}>Apply to every difficulty</button>
++                  </div>
++                  {!changed && <p className="studio-dim">Choose a style or a setting first.</p>}
++                </section>
++
++                <details className="studio-words">
++                  <summary>Charting words</summary>
++                  <dl>{WORDS.map(([word, meaning]) => <div key={word}><dt>{word}</dt><dd>{meaning}</dd></div>)}</dl>
++                </details>
++              </>
++            )}
++      </main>
++    </div>
++  );
++}
+diff --git a/src/pages/studio/chartData.js b/src/pages/studio/chartData.js
+new file mode 100644
+index 0000000..3cbd965
+--- /dev/null
++++ b/src/pages/studio/chartData.js
+@@ -0,0 +1,43 @@
++import { findSection, sectionNameForDifficulty, withImportedGuitarTakes } from "./deps.js";
++
++const DIFFICULTIES = ["expert", "hard", "medium", "easy"];
++
++function sectionBody(chartText, name) {
++  const lines = String(chartText || "").split(/\r?\n/);
++  const section = findSection(lines, name);
++  return section ? lines.slice(section.bodyStart, section.bodyEnd) : null;
++}
++
++/** A take's guitar track: { difficulty, section, body }, or null. */
++export function takeTrack(take) {
++  const own = take?.settings?.difficulty || "expert";
++  for (const difficulty of [own, ...DIFFICULTIES]) {
++    const section = sectionNameForDifficulty(difficulty);
++    const body = sectionBody(take?.chart?.text, section);
++    if (body?.some((line) => /=\s*N\s/.test(line))) return { difficulty: own, section, body };
++  }
++  return null;
++}
++
++/** The song's guitar takes a style can be applied to, hardest first. */
++export function guitarTakes(record) {
++  return withImportedGuitarTakes(record?.versions || [])
++    .filter((take) => take.id !== "final_chart" && takeTrack(take))
++    .sort((a, b) => DIFFICULTIES.indexOf(a.settings?.difficulty) - DIFFICULTIES.indexOf(b.settings?.difficulty)
++      || (b.createdAt || 0) - (a.createdAt || 0));
++}
++
++/** The chart text with one track replaced. */
++export function replaceTrack(chartText, section, body) {
++  const lines = chartText.split(/\r?\n/);
++  const found = findSection(lines, section);
++  if (!found) return chartText;
++  return [...lines.slice(0, found.bodyStart), ...body, ...lines.slice(found.bodyEnd)].join("\n");
++}
++
++export function altName(take, taken) {
++  const base = String(take.meta?.customName || take.name || "Chart").replace(/ \(ALT(?: \d+)?\)$/, "");
++  let name = `${base} (ALT)`;
++  for (let i = 2; taken.has(name); i++) name = `${base} (ALT ${i})`;
++  return name;
++}
+diff --git a/src/pages/studio/deps.js b/src/pages/studio/deps.js
+new file mode 100644
+index 0000000..7836927
+--- /dev/null
++++ b/src/pages/studio/deps.js
+@@ -0,0 +1,2 @@
++export { findSection, sectionNameForDifficulty } from "../../../shared/partTracks.js";
++export { withImportedGuitarTakes } from "../../../shared/finalSlots.js";
+diff --git a/src/pages/studio/presets.js b/src/pages/studio/presets.js
+new file mode 100644
+index 0000000..27ce07f
+--- /dev/null
++++ b/src/pages/studio/presets.js
+@@ -0,0 +1,43 @@
++import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
++
++export const PRESETS = [
++  { id: "asis", name: "As charted", blurb: "No changes. Start here and pick your own below.", style: {} },
++  { id: "tidy", name: "Tidy up", blurb: "Adds sustain gaps, removes tiny tails and snaps stray notes. Keeps how it plays.", style: { grid: "32", gap: "32", minSustain: "8" } },
++  { id: "modern", name: "Flowing", blurb: "HOPOs for 1/12 and closer, clean sustain gaps, chords of two at most.", style: { hopo: "12", gap: "16", minSustain: "8", chords: "two" } },
++  { id: "shred", name: "Shred", blurb: "HOPOs from 1/8, long fast runs become taps.", style: { hopo: "8", taps: "runs", gap: "16" } },
++  { id: "strum", name: "All strums", blurb: "No HOPOs or taps. Good for practising your strumming hand.", style: { hopo: "strum", taps: "none", gap: "16" } },
++  { id: "classic", name: "Classic console", blurb: "Natural HOPOs, no taps or open notes, fresh Star Power.", style: { hopo: "natural", taps: "none", opens: "green", gap: "16", starPower: "auto" } },
++  { id: "chill", name: "Relaxed", blurb: "Nothing faster than eighth notes, two-note chords at most, four frets.", style: { speed: "8", chords: "two", lanes: "4", taps: "none", gap: "16" } },
++  { id: "first", name: "First timer", blurb: "Quarter notes, three frets, no chords.", style: { speed: "4", chords: "singles", lanes: "3", hopo: "strum", taps: "none", opens: "green", gap: "8" } },
++].map((preset) => ({ ...preset, style: { ...DEFAULT_STYLE, ...preset.style } }));
++
++export const CONTROLS = [
++  { group: "How notes are hit", items: [
++    { id: "hopo", name: "HOPOs", help: "Which notes can be hammered on or pulled off.", options: [["keep", "Keep"], ["natural", "Natural"], ["16", "1/16 and closer"], ["12", "1/12 and closer"], ["8", "1/8 and closer"], ["strum", "All strums"]] },
++    { id: "taps", name: "Taps", help: "Tap notes need no strum, even after a miss.", options: [["keep", "Keep"], ["solos", "Tap the solos"], ["runs", "Tap long fast runs"], ["none", "No taps"]] },
++  ] },
++  { group: "Shapes", items: [
++    { id: "chords", name: "Chords", help: "Two or more frets at once.", options: [["keep", "Keep"], ["two", "Two at most"], ["singles", "Single notes only"], ["accents", "Accent beat 1"]] },
++    { id: "lanes", name: "Frets used", help: "Fewer frets means less hand movement.", options: [["5", "All five"], ["4", "No orange"], ["3", "Green, red, yellow"]] },
++    { id: "opens", name: "Open notes", help: "Strummed with no fret held.", options: [["keep", "Keep"], ["green", "Make them green"]] },
++  ] },
++  { group: "Sustains", items: [
++    { id: "minSustain", name: "Shortest tail", help: "Shorter tails become plain notes.", options: [["keep", "Keep"], ["8", "1/8"], ["4", "1/4"], ["none", "No tails"]] },
++    { id: "gap", name: "Sustain gap", help: "Space between a tail and the next note.", options: [["keep", "Keep"], ["32", "1/32"], ["16", "1/16"], ["12", "1/12"]] },
++  ] },
++  { group: "Rhythm", items: [
++    { id: "grid", name: "Snap to", help: "Moves notes onto the beat grid.", options: [["keep", "Keep"], ["32", "1/32"], ["24", "1/24"], ["16", "1/16"], ["12", "1/12"], ["8", "1/8"]] },
++    { id: "speed", name: "Fastest notes", help: "Removes notes that come sooner than this.", options: [["keep", "Keep all"], ["16", "1/16"], ["12", "1/12"], ["8", "1/8"], ["4", "1/4"]] },
++    { id: "starPower", name: "Star Power", help: "Place phrases again, or remove them.", options: [["keep", "Keep"], ["auto", "Place for me"], ["none", "None"]] },
++  ] },
++];
++
++export const CHECKS = {
++  noGap: ["Tails with no gap", "The next note starts the moment a sustain ends."],
++  nubs: ["Tiny tails", "Sustains too short to hold."],
++  offGrid: ["Off the grid", "Notes that don't sit on a 1/32 or 1/24 line."],
++  bigChords: ["Big chords", "More frets at once than this difficulty usually asks for."],
++  highFrets: ["High frets", "Frets this difficulty doesn't usually use."],
++  tooFast: ["Very fast notes", "Quicker than usual for this difficulty."],
++  noStarPower: ["No Star Power", "This chart has no Star Power phrases."],
++};
+diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
+new file mode 100644
+index 0000000..6810e3c
+--- /dev/null
++++ b/src/pages/studio/studio.css
+@@ -0,0 +1,59 @@
++.studio { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 0; height: 100%; color: var(--text); }
++.studio h2 { font-size: var(--fs-lg); margin: 0 0 var(--sp-3); }
++.studio-dim { color: var(--text-dim); font-size: var(--fs-sm); margin: var(--sp-2) 0 0; }
++.studio-songs { display: flex; flex-direction: column; min-height: 0; padding: 22px var(--sp-4); border-right: 1px solid var(--border-soft); }
++.studio-songs input { padding: 9px 10px; border-radius: var(--r-box); border: var(--bw) solid var(--border-soft); background: var(--surface); color: var(--text); }
++.studio-songs ul { list-style: none; margin: var(--sp-3) 0 0; padding: 0; overflow: auto; }
++.studio-songs li button { display: block; width: 100%; text-align: left; border: 0; background: none; color: inherit; padding: 8px 10px; border-radius: var(--r-box); cursor: pointer; }
++.studio-songs li button[aria-pressed="true"] { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--orange); }
++.studio-songs li span { display: block; color: var(--text-dim); font-size: var(--fs-sm); }
++.studio-main { overflow: auto; min-height: 0; padding: 22px var(--gutter) 60px; display: flex; flex-direction: column; gap: var(--sp-6); }
++.studio-main > * { flex: none; }
++.studio-empty { padding: var(--sp-8); border: 2px dashed var(--border-soft); border-radius: var(--r-card); text-align: center; color: var(--text-dim); }
++.studio-message { background: var(--surface-2); border-radius: var(--r-card); padding: var(--sp-3) var(--sp-4); margin: 0; display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: center; }
++.studio-chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
++.studio-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--sp-2); }
++.studio-presets button { text-align: left; display: flex; flex-direction: column; gap: 4px; padding: var(--sp-3); border-radius: var(--r-card); border: var(--bw) solid var(--border-soft); background: var(--surface); color: var(--text); cursor: pointer; }
++.studio-presets button[aria-pressed="true"] { border-color: var(--orange); }
++.studio-presets span { font-size: var(--fs-sm); color: var(--text-dim); }
++.studio-fine, .studio-words { margin-top: var(--sp-3); }
++.studio-fine summary, .studio-words summary { cursor: pointer; font-weight: 600; }
++.studio-fine fieldset { border: 0; padding: 0; margin: var(--sp-4) 0 0; }
++.studio-fine legend { font-weight: 700; color: var(--text-dim); font-size: var(--fs-sm); text-transform: uppercase; }
++.studio-control { display: grid; grid-template-columns: 220px 1fr; gap: var(--sp-3); align-items: center; padding: var(--sp-2) 0; }
++.studio-control span, .studio-checks span { display: block; font-size: var(--fs-sm); color: var(--text-dim); }
++.studio-transport { display: flex; gap: var(--sp-3); align-items: center; }
++.studio-transport input { flex: 1; }
++.studio-transport .btn-quiet { min-width: 80px; justify-content: center; }
++.studio-density { position: relative; display: flex; align-items: flex-end; gap: 1px; width: 100%; height: 46px; margin: var(--sp-3) 0; padding: 0; border: 0; background: var(--surface-2); border-radius: var(--r-box); cursor: pointer; overflow: hidden; }
++.studio-density i { flex: 1; background: var(--text-faint); }
++.studio-density span { position: absolute; top: 0; bottom: 0; min-width: 3px; background: rgba(240, 138, 60, .45); }
++.studio-compare { display: flex; flex-wrap: wrap; gap: var(--sp-4); align-items: flex-start; }
++.studio-highway { margin: 0; width: 240px; }
++.studio-highway figcaption { font-weight: 700; margin-bottom: 6px; }
++.studio-highway canvas { display: block; width: 100%; border-radius: var(--r-card); }
++.studio-compare table { border-collapse: collapse; font-size: var(--fs-md); margin-top: 24px; }
++.studio-compare th, .studio-compare td { padding: 5px 12px; text-align: right; border-bottom: 1px solid var(--border-soft); }
++.studio-compare th[scope="row"] { text-align: left; font-weight: 500; }
++.studio-compare tr.is-changed td:last-child { font-weight: 700; color: var(--orange); }
++.studio-checks { list-style: none; padding: 0; margin: 0 0 var(--sp-3); }
++.studio-checks li { display: flex; gap: var(--sp-3); align-items: center; padding: var(--sp-2) 0; border-bottom: 1px solid var(--border-soft); }
++.studio-checks li > div { flex: 1; }
++.studio-ok { color: var(--fret-g); font-weight: 600; margin: 0; }
++.studio-save label { display: block; margin-bottom: var(--sp-3); }
++.studio-words dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--sp-3); }
++.studio-words dt { font-weight: 700; }
++.studio-words dd { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); }
++@media (max-width: 900px) { .studio { grid-template-columns: 200px minmax(0, 1fr); } .studio-control { grid-template-columns: 1fr; } }
++.home { gap: var(--sp-6); color: var(--text); overflow: auto; }
++.home-tasks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--sp-4); }
++.home-tasks button { display: flex; flex-direction: column; gap: var(--sp-2); text-align: left; padding: var(--sp-5); border-radius: var(--r-card); border: var(--bw) solid var(--border-soft); background: var(--surface); color: var(--text); cursor: pointer; }
++.home-tasks button:hover { border-color: var(--orange); }
++.home-tasks b { font-family: var(--font-display); font-size: var(--fs-xl); }
++.home-tasks span { color: var(--text-dim); flex: 1; }
++.home-tasks em { font-style: normal; font-weight: 700; color: var(--orange); }
++.home h2 { font-size: var(--fs-lg); }
++.home-steps { display: flex; flex-wrap: wrap; gap: var(--sp-3); padding: 0; list-style: none; counter-reset: step; }
++.home-steps li { counter-increment: step; flex: 1 1 180px; background: var(--surface-2); border-radius: var(--r-card); padding: var(--sp-3); }
++.home-steps li::before { content: counter(step); display: block; font-family: var(--font-display); font-size: var(--fs-2xl); color: var(--orange); }
++.home-steps span { display: block; font-size: var(--fs-sm); color: var(--text-dim); }
+diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
+new file mode 100644
+index 0000000..1a55aac
+--- /dev/null
++++ b/src/pages/studio/words.js
+@@ -0,0 +1,18 @@
++// The words charters use, in plain language. Shown beside the choices and on
++// the Start here page.
++export const WORDS = [
++  ["Strum", "A normal note: hold the fret and flick the strum bar."],
++  ["HOPO", "Hammer-on / pull-off. Played by fretting alone while your streak is going. Drawn with a white centre."],
++  ["HOPO frequency", "How close two notes must be before the second one becomes a HOPO."],
++  ["Forced note", "A note the charter flipped from what the game would choose: a strum made into a HOPO, or the reverse."],
++  ["Tap", "Played by fretting alone, even after a miss. Common in fast solos."],
++  ["Open note", "Strum with no fret held. Drawn as a bar across the highway."],
++  ["Chord", "Two or more frets played at once."],
++  ["Sustain", "A held note, drawn with a tail."],
++  ["Sustain gap", "The small space between a tail ending and the next note, so your hand has time to move."],
++  ["Extended sustain", "A tail that keeps ringing while you play other notes."],
++  ["Snapping", "Lining notes up to the beat grid: 1/8, 1/12 (triplets), 1/16 and so on."],
++  ["NPS", "Notes per second. The usual measure of how hard a part is."],
++  ["Star Power", "Marked phrases that fill the meter when you hit every note in them."],
++  ["Solo", "A marked section that scores a bonus for accuracy."],
++];
 diff --git a/src/services/batchScan.js b/src/services/batchScan.js
 new file mode 100644
 index 0000000..87cb441

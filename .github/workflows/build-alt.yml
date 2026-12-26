@@ -1,11 +1,11 @@
-name: Build my Autochart
+name: Build Autochart Extended ALT
 
 on:
   workflow_dispatch:
   # A new patch starts a build by itself.
   push:
-    branches: [main]
-    paths: [batch-charting.patch, .github/workflows/build-windows.yml]
+    branches: [alt]
+    paths: [alt.patch, .github/workflows/build-alt.yml]
 
 permissions:
   contents: write
@@ -20,13 +20,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Add Batch charting
+      - name: Apply the ALT changes
         shell: bash
         run: |
-          cp batch-charting.patch "$RUNNER_TEMP/batch-charting.patch"
+          cp alt.patch "$RUNNER_TEMP/alt.patch"
           # The version of Autochart the patch was written for
           git checkout ced7d2aa2e259afe7066792d9693fb4859a5e28e
-          git apply "$RUNNER_TEMP/batch-charting.patch"
+          git apply "$RUNNER_TEMP/alt.patch"
 
       - uses: actions/setup-node@v4
         with:
@@ -45,13 +45,14 @@ jobs:
           AUTOCHART_MSYS2_BASH: ${{ steps.msys2.outputs.msys2-location }}\usr\bin\bash.exe
         run: |
           npm ci
+          node scripts/test-chart-style.mjs
           npm run ffmpeg:prepare
           npm run dist:win
 
       - name: Save the installer
         uses: actions/upload-artifact@v4
         with:
-          name: Autochart-installer
+          name: Autochart-ALT-installer
           path: release/*.exe
           if-no-files-found: error
 
@@ -61,7 +62,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(node -p "require('./package.json').version")
-          gh release create "v$version-build.$GITHUB_RUN_NUMBER" release/*.exe \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "Autochart Extended $version" \
-            --notes "Download the .exe below, close Autochart, then run it."
+          gh release create "alt-v$version-build.$GITHUB_RUN_NUMBER" release/*.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Autochart Extended ALT $version" \
+            --notes "Installs beside Autochart Extended, with its own library. Download the .exe below and run it."
