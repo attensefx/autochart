@@ -87,6 +87,12 @@ function chart(title) {
   await step("05-quick", () => nav("Quick chart"));
   await step("06-studio", () => nav("Chart Studio"));
   await step("07-studio-song", () => page.locator(".studio-songs li button", { hasText: "Something Real" }).click({ timeout: 10000 }));
+  await step("07b-studio-reduce", async () => {
+    await page.locator("button", { hasText: "missing from Expert" }).click({ timeout: 10000 });
+    await page.waitForTimeout(2000);
+    note(`reduce message: ${await page.locator(".studio-message").innerText()}`);
+    note(`chips: ${(await page.locator(".studio-main .studio-chips").first().innerText()).replace(/\n/g, " | ")}`);
+  });
   await step("08-studio-shred", async () => {
     await page.locator(".studio-presets button", { hasText: "Shred" }).click({ timeout: 10000 });
     await page.locator(".studio-transport button").click();

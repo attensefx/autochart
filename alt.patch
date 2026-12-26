@@ -3812,10 +3812,10 @@ index 0000000..e23c2a1
 +}
 diff --git a/src/pages/studio/Studio.jsx b/src/pages/studio/Studio.jsx
 new file mode 100644
-index 0000000..025deeb
+index 0000000..db9deed
 --- /dev/null
 +++ b/src/pages/studio/Studio.jsx
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,361 @@
 +// Chart Studio: restyle a chart's HOPOs, strums, taps, chords and sustains,
 +// compare it with the original, and save it as a new "(ALT)" take.
 +
@@ -3877,7 +3877,12 @@ index 0000000..025deeb
 +    if (opened.current) getSongRecord(opened.current).then((item) => item && setRecord(item)).catch(() => {});
 +  }, [active]);
 +
-+  const takes = useMemo(() => (record ? guitarTakes(record) : []), [record]);
++  // The imported chart is listed through its per-difficulty takes.
++  const takes = useMemo(() => {
++    const all = record ? guitarTakes(record) : [];
++    const split = all.some((item) => item.importedFrom);
++    return all.filter((item) => !(split && item.source === "imported-chart" && !item.importedFrom));
++  }, [record]);
 +  const take = takes.find((item) => item.id === takeId) || takes[0] || null;
 +  const track = useMemo(() => (take ? takeTrack(take) : null), [take]);
 +  const info = useMemo(() => (take ? context(take) : null), [take]);
