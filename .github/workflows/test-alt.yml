@@ -1,0 +1,53 @@
+name: Test ALT on Windows
+
+on:
+  push:
+    branches: [alt-test]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply the ALT changes
+        shell: bash
+        run: |
+          cp alt.patch e2e.cjs "$RUNNER_TEMP/"
+          git checkout ced7d2aa2e259afe7066792d9693fb4859a5e28e
+          git apply "$RUNNER_TEMP/alt.patch"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+      - name: Install and run the app
+        shell: bash
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+        run: |
+          npm ci
+          npm i --no-save playwright-core
+          mkdir -p "$SHOTS"
+          : > "$SHOTS/tests.txt"
+          for t in test-chart-style.mjs test-i18n.cjs test-imported-final-chart.cjs test-generation-queue.cjs test-package-allowlist.cjs test-v010-backend.cjs test-v010-frontend.cjs test-chart-metadata.cjs test-clone-hero-export.cjs test-drum-edit.mjs test-star-power-rules.mjs test-highway.cjs test-play-session.mjs; do
+            runner=node
+            if [ "$t" = test-generation-queue.cjs ]; then runner="npx electron"; fi
+            if timeout 300 $runner "scripts/$t" > "$t.log" 2>&1; then echo "PASS $t" >> "$SHOTS/tests.txt"; else echo "FAIL $t" >> "$SHOTS/tests.txt"; tail -25 "$t.log" >> "$SHOTS/tests.txt"; fi
+          done
+          npx esbuild scripts/test-chart-studio.mjs --bundle --platform=node --format=esm --outfile=studio-test.mjs && node studio-test.mjs >> "$SHOTS/tests.txt" 2>&1 || echo "FAIL test-chart-studio" >> "$SHOTS/tests.txt"
+          npm run build
+          cp "$RUNNER_TEMP/e2e.cjs" ./e2e-alt.cjs
+          timeout 600 node e2e-alt.cjs
+      - name: Keep the results
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          git init -q && git checkout -q -b alt-shots
+          git config user.name ci && git config user.email ci@users.noreply.github.com
+          git add -A && git commit -qm "Test results for $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" alt-shots

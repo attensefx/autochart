@@ -1,0 +1,105 @@
+// Runs the built ALT app on Windows with a seeded library, screenshots each
+// page and checks the XInput reader. Run from the app's folder.
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { _electron } = require("playwright-core");
+
+const root = process.cwd();
+const out = process.env.SHOTS;
+const log = [];
+const note = (line) => { log.push(line); console.log(line); };
+
+async function xinput() {
+  const { watchXInput } = require(path.join(root, "electron/xinputReader.cjs"));
+  let messages = 0;
+  const stop = watchXInput(os.tmpdir(), () => { messages += 1; });
+  await new Promise((done) => setTimeout(done, 15000));
+  stop();
+  note(`xinput reader: ${messages ? "ran" : "NO OUTPUT"} (${messages} lines)`);
+}
+
+function wav(seconds, rate = 22050) {
+  const n = seconds * rate;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
+  b.write("data", 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin(i / 12) * 3000 * ((i % (rate / 2)) < 2000 ? 1 : 0.1)), 44 + i * 2);
+  return b;
+}
+
+function chart(title) {
+  const notes = [];
+  for (let i = 0; i < 120; i++) {
+    const tick = 768 + i * 96;
+    notes.push(`  ${tick} = N ${i % 5} ${i % 9 === 0 ? 96 : 0}`);
+    if (i % 7 === 0) notes.push(`  ${tick} = N ${(i + 2) % 5} 0`);
+  }
+  return `[Song]\n{\n  Name = "${title}"\n  Resolution = 192\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n${notes.join("\n")}\n}\n`;
+}
+
+(async () => {
+  fs.mkdirSync(out, { recursive: true });
+  try { await xinput(); } catch (error) { note(`xinput reader FAILED: ${error.message}`); }
+
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "alt-e2e-"));
+  const userData = path.join(temp, "userData");
+  const projectsFolder = path.join(temp, "projects");
+  fs.mkdirSync(userData, { recursive: true });
+  fs.mkdirSync(projectsFolder, { recursive: true });
+  fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ setupComplete: true, usageNoticeSeen: true, shareUsageCounts: false, projectsFolder, theme: "dark" }));
+  const library = require(path.join(root, "electron/libraryStore.cjs"));
+  const context = { userDataPath: userData, projectsFolder };
+  for (const [id, title, artist] of [["song_a", "Something Real", "KIDPUNK"], ["song_b", "Impulse", "An Endless Sporadic"]]) {
+    const text = chart(title);
+    await library.saveSong(context, { record: { id, source: "imported-chart", meta: { title, artist }, settings: {}, chart: { text },
+      versions: [{ id: "imported", name: "Imported Clone Hero", source: "imported-chart", status: "charted", chart: { text }, settings: { difficulty: "expert" } }] },
+      assets: { audio: { bytes: wav(70), fileName: "song.wav", type: "audio/wav" } } }).catch(async (error) => {
+      note(`seed with audio failed: ${error.message}`);
+      await library.saveSong(context, { record: { id, source: "imported-chart", meta: { title, artist }, settings: {}, chart: { text }, versions: [] } });
+    });
+  }
+
+  const app = await _electron.launch({ args: ["."], cwd: root, env: { ...process.env, AUTOCHART_USER_DATA: userData, LOCALAPPDATA: path.join(temp, "local") }, timeout: 120000 });
+  const page = await app.firstWindow({ timeout: 120000 });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+  page.on("console", (message) => message.type() === "error" && errors.push(`console: ${message.text().slice(0, 300)}`));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 840));
+  await page.waitForTimeout(6000);
+  const shot = async (name) => { await page.screenshot({ path: path.join(out, `${name}.png`) }); note(`shot ${name}`); };
+  const step = async (name, run) => {
+    try { await run(); await page.waitForTimeout(1500); await shot(name); } catch (error) { note(`${name} FAILED: ${error.message.split("\n")[0]}`); await shot(`${name}-failed`).catch(() => {}); }
+  };
+  const nav = (label) => page.locator(".rail-nav button", { hasText: label }).first().click({ timeout: 10000 });
+  await step("01-first-screen", async () => {});
+  await step("02-home", () => nav("Start here"));
+  await step("03-library", () => nav("Library"));
+  await step("04-batch", () => nav("Batch charting"));
+  await step("05-quick", () => nav("Quick chart"));
+  await step("06-studio", () => nav("Chart Studio"));
+  await step("07-studio-song", () => page.locator(".studio-songs li button", { hasText: "Something Real" }).click({ timeout: 10000 }));
+  await step("08-studio-shred", async () => {
+    await page.locator(".studio-presets button", { hasText: "Shred" }).click({ timeout: 10000 });
+    await page.locator(".studio-transport button").click();
+    await page.waitForTimeout(3000);
+    note(`audio position after play: ${await page.locator(".studio-transport span").innerText()}`);
+    await page.locator(".studio-transport button").click();
+    await page.locator(".studio-compare").scrollIntoViewIfNeeded();
+  });
+  await step("09-studio-save", async () => {
+    await page.locator("button", { hasText: "Save this difficulty as ALT" }).click({ timeout: 10000 });
+    await page.waitForTimeout(2000);
+    note(`save message: ${await page.locator(".studio-message").innerText()}`);
+    await page.locator(".studio-main").evaluate((node) => { node.scrollTop = 0; });
+  });
+  await step("10-project", () => page.locator(".studio-message button").click({ timeout: 10000 }));
+  await step("11-settings", () => nav("Settings"));
+  errors.slice(0, 30).forEach(note);
+  await app.close();
+})().catch((error) => note(`FAILED: ${error.stack}`)).finally(() => {
+  fs.writeFileSync(path.join(out, "results.txt"), log.join("\n") + "\n");
+  process.exit(0);
+});
