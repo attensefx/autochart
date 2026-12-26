@@ -5310,7 +5310,7 @@ index 2693f9d..527a0ea 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..d47126a 100644
+index 2868825..79ddee1 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
 @@ -22,6 +22,8 @@ import { engineFailureMessage } from "../lib/engineErrors.js";
@@ -5583,7 +5583,27 @@ index 2868825..d47126a 100644
      item.stage = "";
      plan(item);
      changed();
-@@ -1519,21 +1694,36 @@ export async function startQueue() {
+@@ -1481,8 +1656,18 @@ async function saveItem(item) {
+   item.saveError = "";
+ }
+ 
+-// Each song saves after its last part ends, with every part it got.
++// Each song saves after its last part ends, with every part it got. Lower
++// difficulties that follow the Expert chart are reduced from it first.
+ async function autoSave(item) {
++  if (item.reduce && !item.runs.some((run) => run.status === "waiting" || run.status === "running")) {
++    try {
++      item.reduced = await fillFromExpert(item.songId, item.reduce);
++    } catch (error) {
++      // The rows still show them as missing, so they can be run again.
++      console.warn("[queue] Couldn't reduce from Expert:", error);
++    }
++    changed();
++  }
+   if (!state.settings.saveWhenDone || item.saved) return;
+   if (item.runs.some((run) => run.status === "waiting" || run.status === "running")) return;
+   if (!item.runs.some((run) => run.status === "done")) return;
+@@ -1519,21 +1704,27 @@ export async function startQueue() {
    keepAwake(true);
    const unsubscribe = subscribeGenerationEvents(handleEvent);
    try {
@@ -5613,15 +5633,6 @@ index 2868825..d47126a 100644
 +          if (!nextRun) break;
 +          await runPartJob(item, nextRun);
 +        }
-+        if (item.reduce && !item.runs.some((run) => run.status === "waiting")) {
-+          try {
-+            item.reduced = await fillFromExpert(item.songId, item.reduce);
-+          } catch (error) {
-+            // The rows still show them as missing, so they can be run again.
-+            console.warn("[queue] Couldn't reduce from Expert:", error);
-+          }
-+          changed();
-+        }
 +        await autoSave(item);
 +        claimed.delete(item.songId);
 +        if (state.pauseAfterSong && !stopRequested) break;
@@ -5633,7 +5644,7 @@ index 2868825..d47126a 100644
    } finally {
      unsubscribe();
      keepAwake(false);
-@@ -1558,7 +1748,7 @@ export function stopQueue() {
+@@ -1558,7 +1749,7 @@ export function stopQueue() {
    state.pauseAfterSong = false;
    emit();
    wakeStop?.();
@@ -5642,7 +5653,7 @@ index 2868825..d47126a 100644
  }
  
  export function retryQueueItem(songId, { cpu = false } = {}) {
-@@ -1612,6 +1802,85 @@ function rb3PackQueueFormat(formatId) {
+@@ -1612,6 +1803,85 @@ function rb3PackQueueFormat(formatId) {
  
  let exportQueueLock = false;
  
@@ -5728,7 +5739,7 @@ index 2868825..d47126a 100644
  // Export all queued songs that aren't generating now and have a chart. RB3
  // formats pre-flight missing difficulties first; filling copies them in the
  // exported file only. One batch at a time, including the early returns.
-@@ -1632,6 +1901,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1632,6 +1902,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
    const targets = [];
    for (const item of getQueue().items) {
      if (item.runs.some((run) => run.status === "running")) continue;
@@ -5737,7 +5748,7 @@ index 2868825..d47126a 100644
      let record = null;
      try {
        record = await getSongRecord(item.songId);
-@@ -1696,6 +1967,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1696,6 +1968,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
    let failed = 0;
    let filledTotal = 0;
    const total = targets.length;
@@ -5745,7 +5756,7 @@ index 2868825..d47126a 100644
    state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
    emit();
    let unsubscribeProgress = () => {};
-@@ -1743,6 +2015,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1743,6 +2016,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
        done = total;
      } else {
        for (const target of targets) {
