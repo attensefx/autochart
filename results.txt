@@ -1,0 +1,33 @@
+xinput reader: ran (15 lines)
+url http://127.0.0.1:5173/
+body: 
+    <div id="root"><div class="ac-stage"><div class="ac-app" data-theme="dark" data-screen-label="Autochart - home" style="color-scheme: dark;"><aside class="rail" aria-label="Primary navigation"><div class="brand"><button type="button" class="brand-row" title="Autochart — Library" aria-label="Autochart — Library"><span class="logo-star"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5l2.9 5.9 6.5.95-4.7 4.6 1.1 6.45L12 17.4l-5.8 3.05 1.1-6.45L2.6 9.35l6.5-.95z"></path></svg></span><span class="wordmark">AUTOCHART<small class="wordmark-extended">EXTENDED ALT</small></span></butto
+windows: 1
+shot 01-first-screen
+shot 02-home
+shot 03-library
+shot 04-batch
+shot 05-quick
+shot 06-studio
+shot 07-studio-song
+reduce message: Saved 6 difficulties made from Expert. They're now what gets exported.
+Open the song and play it
+chips: Expert | Imported Clone Hero | Hard | Hard from Expert | Medium | Medium from Expert | Easy | Easy from Expert
+shot 07b-studio-reduce
+audio position after play: 0:03 / 0:33
+shot 08-studio-shred
+save message: Saved Imported Clone Hero (ALT) (Expert). It's now the chart that gets exported. Your original is unchanged.
+Open the song and play it
+shot 09-studio-save
+shot 10-project
+shot 11-settings
+next step: 2 songs need charts. Pick instruments and difficulties, then press Fill in missing difficulty charts.
+shot 12-batch-folders
+status: Made 9 difficulties from Expert
+next step: 1 song is ready. Press the Export button below. 1 other still needs charts.
+rows: Mid Song Tester Not exported / Reduce Me Tester Not exported
+shot 13-batch-filled
+finished folder: Tester - Reduce Me\album.png, Tester - Reduce Me\autochart.json, Tester - Reduce Me\notes.chart, Tester - Reduce Me\song.ini, Tester - Reduce Me\song.ogg
+exported Tester - Reduce Me\notes.chart: EasySingle=30 MediumSingle=69 HardSingle=114 ExpertSingle=138 ExpertDrums=180 HardDrums=180 MediumDrums=120 EasyDrums=90
+status: 
+shot 14-batch-exported

@@ -1,0 +1,46 @@
+PASS test-chart-style.mjs
+PASS test-reduce.mjs
+PASS test-queue-reduce.cjs
+PASS test-i18n.cjs
+PASS test-imported-final-chart.cjs
+PASS test-generation-queue.cjs
+PASS test-package-allowlist.cjs
+FAIL test-v010-backend.cjs
+AssertionError [ERR_ASSERTION]: The input did not match the regular expression /symbolic-link component/. Input:
+
+'Error: Demucs workspace directory must be strictly inside the Autochart engine cache.'
+
+    at async main (D:\a\autochart\autochart\scripts\test-v010-backend.cjs:568:5) {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: Error: Demucs workspace directory must be strictly inside the Autochart engine cache.
+      at Object.ensureContainedDirectory (D:\a\autochart\autochart\electron\demucsWorkspace.cjs:56:11)
+      at main (D:\a\autochart\autochart\scripts\test-v010-backend.cjs:569:23),
+  expected: /symbolic-link component/,
+  operator: 'rejects',
+  diff: 'simple'
+}
+PASS test-v010-frontend.cjs
+PASS test-chart-metadata.cjs
+FAIL test-clone-hero-export.cjs
+Error: ENOENT: no such file or directory, open 'D:\a\autochart\autochart\node_modules\.cache\autochart-ffmpeg\win32-x64\build.json'
+    at Object.readFileSync (node:fs:484:20)
+    at readBuild (D:\a\autochart\autochart\scripts\prepare-ffmpeg.cjs:52:33)
+    at main (D:\a\autochart\autochart\scripts\test-clone-hero-export.cjs:15:17)
+    at Object.<anonymous> (D:\a\autochart\autochart\scripts\test-clone-hero-export.cjs:391:1)
+    at Module._compile (node:internal/modules/cjs/loader:1872:14)
+    at Object..js (node:internal/modules/cjs/loader:2003:10)
+    at Module.load (node:internal/modules/cjs/loader:1594:32)
+    at Module._load (node:internal/modules/cjs/loader:1396:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:255:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5) {
+  errno: -4058,
+  code: 'ENOENT',
+  syscall: 'open',
+  path: 'D:\\a\\autochart\\autochart\\node_modules\\.cache\\autochart-ffmpeg\\win32-x64\\build.json'
+}
+PASS test-drum-edit.mjs
+PASS test-star-power-rules.mjs
+PASS test-highway.cjs
+PASS test-play-session.mjs
+chart studio: passed
