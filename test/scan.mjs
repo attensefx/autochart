@@ -40,4 +40,7 @@ assert.deepEqual([now.get("Packed").start, now.get("Packed").stems, now.get("Pac
 assert.match(scan(), /songs 5 converted 0 left out 0/, "nothing changed, nothing converted");
 // A preview added to a song already in the list is noticed.
 fs.writeFileSync(path.join(songs, "Without", "preview.wav"), wav(30, 44100, 660)); assert.match(scan(), /converted 1/); assert.equal(read().get("Without any").start, "0");
+// Every song gets goals, the pack is on once, and a second time changes nothing.
+const goals = execFileSync(exe, [songs, library, path.join(root, "goals")], { encoding: "utf8" }); console.log(goals.trim());
+assert.equal((goals.match(/goals 5 left out 0 records 7/g) || []).length, 2); assert.equal((goals.match(/on: custom-song-goals/g) || []).length, 1);
 console.log("scan test passed");

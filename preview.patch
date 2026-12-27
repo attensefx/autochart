@@ -56,3 +56,427 @@ index 2d29780..f860b60 100644
      if (playback != name) b.Add("drum_stem", "1");
      b.Add("stem", playback + "|" + Utf8Of(span.path));
      if (!span.parts.empty()) {  // inside a .sng
+diff --git a/modules/guitar_hero/page_custom_songs.cpp b/modules/guitar_hero/page_custom_songs.cpp
+index ace4e9d..6e90e1e 100644
+--- a/modules/guitar_hero/page_custom_songs.cpp
++++ b/modules/guitar_hero/page_custom_songs.cpp
+@@ -23,8 +23,10 @@
+ #include "install.h"
+ #include "game.h"
+ #include "launcher_log.h"
++#include "mod_packs.h"
+ #include "rockband_import.h"
+ #include "sng_file.h"
++#include "song_goals.h"
+ #include "ui/gfx.h"
+ 
+ namespace launcher {
+@@ -173,7 +175,7 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
+   CloneHeroJob* raw = job.get();
+   job->choice = std::move(choice);
+   ReserveCloneHeroIds(GameFilesFolder(exe_dir_));
+-  job->result = std::async(std::launch::async, [raw, roots, out, only] {
++  job->result = std::async(std::launch::async, [raw, roots, out, only, exe = exe_dir_] {
+     CloneHeroScan how;
+     how.only = only;
+     how.choice = raw->choice.get();
+@@ -185,7 +187,17 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
+       raw->total = p.total;
+       raw->seconds_left = p.seconds_left;
+     };
+-    return ScanCloneHero(roots, out, how);
++    CloneHeroResult scanned = ScanCloneHero(roots, out, how);
++    // The songs' star challenges. The songs play without them, so a failure is only logged.
++    if (scanned.ok) {
++      try {
++        const goals::Made made = goals::Update(out, GameDataRoot(exe), ModsFolder(exe));
++        Log("song goals: %d songs, %d left out", made.songs, made.left_out);
++      } catch (const std::exception& e) {
++        Log("song goals: not made (%s)", e.what());
++      }
++    }
++    return scanned;
+   });
+   if (job->choice) {
+     Log("clone hero: converting %d songs chosen (%d again) in %s", int(job->choice->folders.size()),
+diff --git a/modules/guitar_hero/song_goals.h b/modules/guitar_hero/song_goals.h
+new file mode 100644
+index 0000000..7f5872f
+--- /dev/null
++++ b/modules/guitar_hero/song_goals.h
+@@ -0,0 +1,375 @@
++// Real goals for the player's own songs (added in this edited launcher; not part of the official one).
++//
++// Each song's Quickplay+ challenges ("Hit Chords", "High Score") ask for a share of what the song has: 75, 85 and 97 % of
++// its chords. What a song has comes from pak\songstat.pak: a .stat record a song (songs\<name>.stat, 424 bytes) with its
++// notes counted. The player's own songs had none, so a share of nothing: every one of their challenges was done at the
++// first note. Here each gets its record, counted from its converted chart, in a pack of the Mods folder with the game's
++// own records before them. The game's files are not touched.
++//
++// A record: 1, the song's key, 2, then fields from the lowest bit of each big-endian word up. A difficulty (easy first):
++// guitar, bass and drums (kPart bits each: the star power phrases, taps or the drums' notes of more than one pad, chords,
++// HOPOs or accents, the sustains' length in ms, notes, the points without a multiplier, the star power the song gives in
++// percent, the points while it lasts, the most points, the notes of each color), then the singer's. Checked against the
++// records of the game's own songs (test/goals.cpp).
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <functional>
++#include <iterator>
++#include <map>
++#include <optional>
++#include <span>
++#include <sstream>
++#include <stdexcept>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "gh_formats.h"
++
++namespace launcher::goals {
++
++using Bytes = std::vector<uint8_t>;
++namespace fs = std::filesystem;
++
++constexpr size_t kRecord = 424, kHead = 12;
++constexpr size_t kPart = 236, kSinger = 98, kDifficulty = 3 * kPart + kSinger;
++constexpr const char* kPack = "custom-song-goals";
++
++struct Section {
++  uint32_t count = 0, size = 0;
++  std::span<const uint8_t> data;
++  uint32_t U32(size_t i, size_t at) const { return gh::BE32(data, i * size + at); }
++  uint32_t U16(size_t i, size_t at) const { return uint32_t(data[i * size + at]) << 8 | data[i * size + at + 1]; }
++  uint32_t U8(size_t i, size_t at) const { return data[i * size + at]; }
++};
++using Sections = std::map<uint32_t, Section>;
++
++// A .note file's sections: a 28-byte head (+8 how many), then each one's name, count, type, size and records.
++inline Sections ReadNotes(std::span<const uint8_t> b) {
++  Sections out;
++  if (b.size() < 0x1C) return out;
++  const uint32_t n = gh::BE32(b, 8);
++  size_t at = 0x1C;
++  for (uint32_t i = 0; i < n && at + 16 <= b.size(); ++i) {
++    const uint32_t name = gh::BE32(b, at), count = gh::BE32(b, at + 4), size = gh::BE32(b, at + 12);
++    const uint64_t bytes = uint64_t(count) * size;
++    if (at + 16 + bytes > b.size()) break;
++    out[name] = {count, size, b.subspan(at + 16, size_t(bytes))};
++    at += 16 + size_t(bytes);
++  }
++  return out;
++}
++
++// Fields written into a record. Three bits after the 1984th are not used.
++class Writer {
++ public:
++  explicit Writer(Bytes& record) : b_(record) {}
++  void Put(size_t bit, int width, double value) {
++    const uint32_t most = (1u << width) - 1;
++    const uint32_t v = value <= 0 ? 0 : value >= double(most) ? most : uint32_t(std::llround(value));
++    for (int i = 0; i < width; ++i) {
++      size_t p = bit + size_t(i);
++      if (p >= 1984) p += 3;
++      const size_t byte = kHead + p / 32 * 4 + 3 - p % 32 / 8;
++      const uint8_t mask = uint8_t(1u << (p % 8));
++      if (v >> i & 1) b_[byte] |= mask;
++      else b_[byte] &= uint8_t(~mask);
++    }
++  }
++
++ private:
++  Bytes& b_;
++};
++
++inline const Section* Find(const Sections& s, const std::string& name) {
++  const auto it = s.find(gh::Key(name));
++  return it == s.end() || !it->second.count ? nullptr : &it->second;
++}
++
++// The song's beats, to tell a time's place among them.
++class Beats {
++ public:
++  explicit Beats(const Sections& s) {
++    if (const Section* f = Find(s, "fretbar"); f && f->size >= 4) {
++      for (uint32_t i = 0; i < f->count; ++i) t_.push_back(f->U32(i, 0));
++    }
++    if (t_.size() < 2) t_ = {0, 500};
++  }
++  double Length(double t) const { return std::max(1.0, t_[At(t) + 1] - t_[At(t)]); }
++  double Place(double t) const { return double(At(t)) + (t - t_[At(t)]) / Length(t); }
++  double Count() const { return double(t_.size() - 1); }
++
++ private:
++  size_t At(double t) const {
++    const auto it = std::upper_bound(t_.begin(), t_.end(), t);
++    return size_t(std::clamp<std::ptrdiff_t>(it - t_.begin() - 1, 0, std::ptrdiff_t(t_.size()) - 2));
++  }
++  std::vector<double> t_;
++};
++
++inline void PutPart(Writer& out, size_t at, const Sections& s, const Beats& beats, const std::string& name,
++                    const std::string& difficulty) {
++  const std::string key = name + difficulty;
++  const bool drums = name == "drums";
++  const Section* notes = Find(s, key + "instrument");
++  std::array<double, 6> colors{};
++  double count = 0, chords = 0, many = 0, hopos = 0, held = 0, points = 0, lost = 0;
++  std::vector<std::pair<double, double>> places;  // a note's beat, its points
++  std::vector<std::pair<double, double>> spans;
++  if (const Section* t = Find(s, key + "tapping"); t && t->size >= 8) {
++    for (uint32_t i = 0; i < t->count; ++i) spans.emplace_back(t->U32(i, 0), double(t->U32(i, 0)) + t->U32(i, 4));
++  }
++  const auto popcount = [](uint32_t v) { int n = 0; for (; v; v &= v - 1) ++n; return n; };
++  for (uint32_t i = 0; notes && notes->size >= 8 && i < notes->count; ++i) {
++    const double t = notes->U32(i, 0), length = notes->U16(i, 4);
++    const uint32_t bits = notes->U8(i, 6);
++    const int gems = popcount(bits & 0x3F);
++    double worth = 50.0 * gems;
++    ++count;
++    for (int c = 0; c < 6; ++c) colors[size_t(c)] += bits >> c & 1;
++    if (drums) {
++      if (bits & 0x20) worth += 25;
++      if (gems > 1) ++many;
++    } else {
++      if (popcount(bits & 0x1F) > 1) ++chords;
++      if (bits & 0x40) ++hopos;
++      if (std::any_of(spans.begin(), spans.end(), [&](const auto& p) { return t >= p.first && t < p.second; })) ++many;
++      if (length > beats.Length(t) / 2) held += length, worth += 25 * length / beats.Length(t);
++    }
++    // The multiplier: 2 from the 10th note, 3 from the 20th, 4 from the 30th.
++    lost += worth * (count < 10 ? 3 : count < 20 ? 2 : count < 30 ? 1 : 0);
++    points += worth;
++    places.emplace_back(beats.Place(t), worth);
++  }
++  const Section* star = Find(s, key + "starpower");
++  const double phrases = star ? star->count : 0;
++  // Star power: a phrase gives a quarter of the meter (the whammy bar some more), 32 beats the whole of it. The points
++  // while it lasts, eight times a note's, where the most are: 16 beats at a time.
++  const double power = 25 * phrases * (drums ? 1 : 1.2);
++  double doubled = 0;
++  if (!places.empty()) {
++    std::vector<std::pair<double, double>> windows;
++    size_t a = 0, b = 0;
++    double sum = 0;
++    for (double from = 0; from < beats.Count() + 1; from += 2) {
++      while (b < places.size() && places[b].first < from + 16) sum += places[b++].second;
++      while (a < b && places[a].first < from) sum -= places[a++].second;
++      windows.emplace_back(sum, from);
++    }
++    std::sort(windows.begin(), windows.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
++    std::vector<double> used;
++    double left = power / 100 * 32 / 16;
++    for (const auto& [sum_in, from] : windows) {
++      if (left <= 0) break;
++      if (std::any_of(used.begin(), used.end(), [&, f = from](double u) { return std::abs(u - f) < 16; })) continue;
++      used.push_back(from);
++      doubled += sum_in * std::min(1.0, left) * 8;
++      left -= 1;
++    }
++  }
++  out.Put(at, 6, phrases);
++  out.Put(at + 6, 13, many);
++  out.Put(at + 19, 13, chords);
++  out.Put(at + 32, 13, hopos);
++  out.Put(at + 45, 21, held);
++  out.Put(at + 66, 13, count);
++  out.Put(at + 79, 22, points);
++  out.Put(at + 101, 13, power);
++  out.Put(at + 114, 22, doubled);
++  out.Put(at + 136, 22, points * 4 - lost + doubled / 2);
++  for (size_t c = 0; c < 6; ++c) out.Put(at + 158 + 13 * c, 13, colors[c]);
++}
++
++inline void PutSinger(Writer& out, size_t at, const Sections& s, double share) {
++  double sung = 0, count = 0;
++  if (const Section* v = Find(s, "vocals"); v && v->size >= 7) {
++    count = v->count;
++    for (uint32_t i = 0; i < v->count; ++i) {
++      if (v->U8(i, 6) != 2) sung += v->U16(i, 4);  // 2: the slide between two notes
++    }
++  }
++  const Section* star = Find(s, "vocalstarpower");
++  const double phrases = star ? star->count : 0, points = 0.293 * sung * share, doubled = phrases ? 0.53 * points : 0;
++  out.Put(at, 6, phrases);
++  out.Put(at + 6, 13, count);
++  out.Put(at + 19, 21, points);
++  out.Put(at + 40, 16, 70 * phrases);
++  out.Put(at + 56, 18, doubled);
++  out.Put(at + 74, 24, 16.28 * points + 7.2 * doubled);
++}
++
++// A song's record. `like`: one of the game's own, for what is not counted here (the band's).
++inline Bytes Record(uint32_t song, const Sections& s, std::span<const uint8_t> like) {
++  Bytes b(like.begin(), like.end());
++  b.resize(kRecord, 0);
++  gh::PutBE32(b, 0, 1);
++  gh::PutBE32(b, 4, song);
++  gh::PutBE32(b, 8, 2);
++  Writer out(b);
++  const Beats beats(s);
++  constexpr const char* kNames[] = {"easy", "medium", "hard", "expert"};
++  constexpr double kShare[] = {0.358, 0.577, 0.797, 1.0};
++  for (size_t d = 0; d < 4; ++d) {
++    size_t at = d * kDifficulty;
++    for (const char* part : {"guitar", "bass", "drums"}) PutPart(out, at, s, beats, part, kNames[d]), at += kPart;
++    PutSinger(out, at, s, kShare[d]);
++  }
++  return b;
++}
++
++struct Entry {
++  std::array<uint32_t, 8> words{};
++  Bytes data;
++};
++
++inline std::vector<Entry> ReadPak(std::span<const uint8_t> b) {
++  std::vector<Entry> out;
++  for (size_t at = 0; at + 32 <= b.size(); at += 32) {
++    Entry e;
++    for (size_t i = 0; i < 8; ++i) e.words[i] = gh::BE32(b, at + i * 4);
++    const uint64_t from = uint64_t(at) + e.words[1];
++    if (from + e.words[2] > b.size()) return {};
++    e.data.assign(b.begin() + std::ptrdiff_t(from), b.begin() + std::ptrdiff_t(from + e.words[2]));
++    out.push_back(std::move(e));
++    if (out.back().words[0] == gh::Key(".last")) return out;
++  }
++  return {};
++}
++
++inline Bytes WritePak(const std::vector<Entry>& entries) {
++  const auto align = [](size_t n, size_t to) { return (n + to - 1) / to * to; };
++  Bytes b(align(entries.size() * 32 + 32, 0x1000), 0);
++  for (size_t i = 0; i < entries.size(); ++i) {
++    const size_t from = b.size(), at = i * 32;
++    b.insert(b.end(), entries[i].data.begin(), entries[i].data.end());
++    b.resize(align(b.size(), 0x20), 0);
++    for (size_t w = 0; w < 8; ++w) gh::PutBE32(b, at + w * 4, entries[i].words[w]);
++    gh::PutBE32(b, at + 4, uint32_t(from - at));
++    gh::PutBE32(b, at + 8, uint32_t(entries[i].data.size()));
++  }
++  b.resize(align(b.size(), 0x1000), 0);
++  return b;
++}
++
++// The .pak.xen: chunks of 512 KB, raw deflate.
++inline Bytes Packed(const Bytes& file) {
++  constexpr size_t kChunk = 512 * 1024;
++  Bytes out;
++  for (size_t place = 0; place < file.size(); place += kChunk) {
++    const size_t size = std::min(kChunk, file.size() - place), at = out.size();
++    const Bytes z = gh::Deflate(std::span(file).subspan(place, size));
++    const bool last = place + size == file.size();
++    out.resize(at + 0x80, 0);
++    std::memcpy(out.data() + at, "CHNK", 4);
++    out.insert(out.end(), z.begin(), z.end());
++    out.resize((out.size() + 0x7FFF) / 0x8000 * 0x8000, 0);
++    gh::PutBE32(out, at + 4, 0x80);
++    gh::PutBE32(out, at + 8, uint32_t(z.size()));
++    gh::PutBE32(out, at + 12, last ? 0xFFFFFFFF : uint32_t(out.size() - at));
++    gh::PutBE32(out, at + 20, uint32_t(size));
++    gh::PutBE32(out, at + 24, uint32_t(place));
++  }
++  return out;
++}
++
++inline Bytes ReadWhole(const fs::path& p) {
++  std::ifstream f(p, std::ios::binary);
++  return Bytes(std::istreambuf_iterator<char>(f), {});
++}
++
++inline void Save(const fs::path& p, const void* data, size_t size) {
++  fs::create_directories(p.parent_path());
++  fs::path part = p;
++  part += L".tmp";
++  {
++    std::ofstream f(part, std::ios::binary);
++    f.write(static_cast<const char*>(data), std::streamsize(size));
++    if (!f) throw std::runtime_error("not written");
++  }
++  fs::rename(part, p);
++}
++
++// The pak with the player's songs after the game's. The game keeps 410 KB for this pak and the bands' (86 KB): with
++// more songs than fit, the last ones stay without goals of their own.
++struct Made {
++  Bytes pak;
++  int songs = 0, left_out = 0;
++};
++inline Made MakePak(std::span<const uint8_t> game_pak, const fs::path& library_folder) {
++  constexpr size_t kRoom = 300 * 1024;
++  std::vector<Entry> entries = ReadPak(gh::Inflate(game_pak));
++  if (entries.size() < 2) throw std::runtime_error("the game's songstat.pak was not understood");
++  const Entry last = entries.back();
++  entries.pop_back();
++  if (entries[0].words[0] != gh::Key(".stat") || entries[0].data.size() != kRecord) {
++    throw std::runtime_error("the game's songstat.pak has other records");
++  }
++  const Bytes like = entries[0].data;
++  Made made;
++  size_t size = entries.size() * (kRecord + 24 + 32) + 0x3000;
++  std::ifstream in(library_folder / L"library.txt", std::ios::binary);
++  std::string line, id;
++  while (std::getline(in, line)) {
++    if (!line.empty() && line.back() == '\r') line.pop_back();
++    if (line.rfind("id=", 0) == 0) id = line.substr(3);
++    if (id.empty() || line.rfind("file=", 0) != 0) continue;
++    // file=<its place in the game>|charts\<name>|<size>
++    const size_t a = line.find('|'), b = a == std::string::npos ? a : line.find('|', a + 1);
++    if (a == std::string::npos) continue;
++    std::string host = line.substr(a + 1, b == std::string::npos ? b : b - a - 1);
++    if (host.find("_song.pak") == std::string::npos) continue;
++    std::replace(host.begin(), host.end(), '\\', '/');
++    const std::string song = std::exchange(id, "");
++    if (size + kRecord + 56 > kRoom) {
++      ++made.left_out;
++      continue;
++    }
++    Bytes chart = ReadWhole(library_folder / fs::path(std::u8string(host.begin(), host.end())));
++    // The importer's own: "GXZ1", the size, raw deflate. A pak left as it was is read as it is.
++    if (chart.size() > 8 && std::memcmp(chart.data(), "GXZ1", 4) == 0) chart = gh::InflateRaw(std::span(chart).subspan(8));
++    for (const Entry& e : ReadPak(chart)) {
++      if (e.words[0] != gh::Key(".note")) continue;
++      Entry record;
++      record.words = {gh::Key(".stat"), 0, 0, 0, gh::Key("songs\\" + song + ".stat"), gh::Key(song), 0, 0};
++      record.data = Record(gh::Key(song), ReadNotes(e.data), like);
++      entries.push_back(std::move(record));
++      size += kRecord + 56;
++      ++made.songs;
++      break;
++    }
++  }
++  entries.push_back(last);
++  made.pak = Packed(WritePak(entries));
++  return made;
++}
++
++// After a scan: the pack written again, and switched on the first time (off in Mods > Packs, it stays off).
++inline Made Update(const fs::path& library_folder, const fs::path& game_files, const fs::path& mods) {
++  const fs::path inside = fs::path("data") / "compressed" / "PAK" / "songstat.pak.xen", pack = mods / kPack;
++  const Made made = MakePak(ReadWhole(game_files / inside), library_folder);
++  const bool first = !fs::exists(pack / "mod.toml");
++  Save(pack / "files" / inside, made.pak.data(), made.pak.size());
++  if (!first) return made;
++  const std::string about =
++      "format = 1\nid = \"custom-song-goals\"\nname = \"Custom song goals\"\nversion = \"1\"\n"
++      "author = \"Made by this launcher\"\n"
++      "description = \"Gives your own songs real star challenges. Made again each time you press Update.\"\n"
++      "title_id = \"41560883\"\n";
++  Save(pack / "mod.toml", about.data(), about.size());
++  const Bytes was = ReadWhole(mods / "enabled.txt");
++  std::string on(was.begin(), was.end());
++  if (on.empty()) on = "# The mod packs on (the launcher's Mods > Packs): a folder of this one a line, in load order.\n";
++  if (on.back() != '\n') on += '\n';
++  on += std::string(kPack) + "\n";
++  Save(mods / "enabled.txt", on.data(), on.size());
++  return made;
++}
++
++}  // namespace launcher::goals
