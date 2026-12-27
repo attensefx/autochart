@@ -1,0 +1,20 @@
+name: Check a small tool
+on: { push: { branches: [tool-check] } }
+jobs:
+  run:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/libsdl-org/SDL/releases/download/release-3.2.20/SDL3-3.2.20-win32-x64.zip -OutFile s.zip
+          Expand-Archive s.zip s
+          New-Item -ItemType Directory "Game Folder" | Out-Null
+          Copy-Item s/SDL3.dll "Game Folder"; Copy-Item check.bat "Game Folder/Check Kramer joystick.bat"
+      - shell: cmd
+        run: |
+          "Game Folder\Check Kramer joystick.bat" < nul
+      - shell: cmd
+        if: always()
+        run: type "Game Folder\Kramer joystick result.txt"
