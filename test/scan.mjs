@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 const exe = process.argv[2]; const root = path.resolve("scan-work"); const songs = path.join(root, "songs"); const library = path.join(root, "library");
 fs.mkdirSync(library, { recursive: true });
 function wav(seconds, rate, hz) {
@@ -43,4 +44,11 @@ fs.writeFileSync(path.join(songs, "Without", "preview.wav"), wav(30, 44100, 660)
 // Every song gets goals, the pack is on once, and a second time changes nothing.
 const goals = execFileSync(exe, [songs, library, path.join(root, "goals")], { encoding: "utf8" }); console.log(goals.trim());
 assert.equal((goals.match(/goals 5 left out 0 records 7/g) || []).length, 2); assert.equal((goals.match(/on: custom-song-goals/g) || []).length, 1);
+// Ratings come from the notes (two moving notes a second here), and each song has band moments.
+const text = fs.readFileSync(path.join(library, "library.txt"), "utf8"); const levels = [...text.matchAll(/^(guitar|band)=(\d+)/gm)].map(([, key, value]) => `${key} ${value}`); console.log("ratings", levels.join(", "));
+assert.ok(levels.length === 10 && levels.every((level) => / [123]$/.test(level)));
+const crc = (name) => { let c = 0xffffffff; for (const byte of Buffer.from(name)) { c ^= byte; for (let i = 0; i < 8; i += 1) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } const b = Buffer.alloc(4); b.writeUInt32BE(c >>> 0); return b; };
+const charts = fs.readdirSync(path.join(library, "charts")); let seen = 0;
+for (const name of charts) { let pak = fs.readFileSync(path.join(library, "charts", name)); if (pak.subarray(0, 4).toString() === "GXZ1") pak = zlib.inflateRawSync(pak.subarray(8)); const at = pak.indexOf(crc("bandmoment")); if (at < 0) continue; const count = pak.readUInt32BE(at + 4); console.log(name, "band moments", count, count ? `first at ${pak.readUInt32BE(at + 16)} ms for ${pak.readUInt32BE(at + 20)}` : ""); assert.ok(count >= 1 && count <= 3); seen += 1; }
+assert.ok(seen >= 5);
 console.log("scan test passed");

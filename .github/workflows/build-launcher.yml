@@ -3,7 +3,7 @@ name: Build the preview launcher
 on:
   workflow_dispatch:
   push:
-    branches: [launcher]
+    branches: [launcher, launcher-test]
 
 permissions:
   contents: write
@@ -78,6 +78,7 @@ jobs:
             out/gxnova.dll
             *.png
       - name: Publish
+        if: github.ref == 'refs/heads/launcher'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

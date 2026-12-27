@@ -1,8 +1,81 @@
 diff --git a/modules/guitar_hero/clonehero_import.cpp b/modules/guitar_hero/clonehero_import.cpp
-index 2d29780..f860b60 100644
+index 2d29780..aebef68 100644
 --- a/modules/guitar_hero/clonehero_import.cpp
 +++ b/modules/guitar_hero/clonehero_import.cpp
-@@ -1864,6 +1864,7 @@ struct Work {
+@@ -33,6 +33,8 @@
+ #include "drum_ai.h"
+ #include "drum_hits.h"
+ #include "gh_formats.h"
++#include "song_goals.h"
++#include "song_rating.h"
+ #include "launcher_log.h"
+ #include "loudness.h"
+ #include "backing_voices.h"
+@@ -54,7 +56,7 @@ using Bytes = std::vector<uint8_t>;
+ 
+ // A change in the conversion of the notes: the next scan offers to convert every song's chart again (its audio is not
+ // read again). The window says what the version brings (CloneHeroConverterNews).
+-constexpr int kConverterVersion = 13;  // 13: Rock Band's own show
++constexpr int kConverterVersion = 14;  // 14: this edited launcher's ratings, band moments and records; 13: Rock Band's own show
+ // The same for Rock Band's songs only.
+ constexpr int kRockBandVersion = 2;  // 2: Rock Band's own face animation
+ // World Tour: Definitive Edition's songs have their own converter (wtde_song.h) and measure of their loudness, and their
+@@ -574,6 +576,7 @@ constexpr const char* kChartDiffs[] = {"Easy", "Medium", "Hard", "Expert"};
+ struct Converted {
+   CustomSong song;
+   uint32_t parts = 0;
++  int guitar_level = 0, bass_level = 0, drums_level = 0;  // how hard each is, 1 to 10 (song_rating.h)
+   double guitar_rate = 0, bass_rate = 0, drums_rate = 0;  // the hardest difficulty's notes a second
+   bool double_kick = false;                               // the drums have the second pedal's notes
+   double vocals_rate = 0;                                 // the singer's notes a second of singing
+@@ -1312,6 +1315,7 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
+       if (t) last_tick = std::max(last_tick, t->notes.back().tick + t->notes.back().length);
+     }
+   }
++  std::vector<std::vector<double>> band;  // each part's notes' times, for the band moments
+   for (const auto& [name, part, rate] : {std::tuple{"guitar", &guitar, &out.guitar_rate},
+                                          std::tuple{"bass", &bass, &out.bass_rate},
+                                          std::tuple{"drums", &source.drums, &out.drums_rate}}) {
+@@ -1336,6 +1340,16 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
+       if (d == 3) {
+         const double span = (map.Ms(t->notes.back().tick) - map.Ms(t->notes.front().tick)) / 1000.0;
+         *rate = span > 1.0 ? double(t->notes.size()) / span : 1.0;
++        std::vector<rating::Hit> hits;
++        std::vector<double> times;
++        const bool pads = part == &source.drums;
++        for (const Note& n : t->notes) {
++          const uint32_t keys = pads ? n.frets & 0x7F : n.frets & 0x9F;
++          hits.push_back({map.Ms(n.tick), keys, pads ? rating::Hit::kPad : n.tap ? rating::Hit::kTap : n.hopo ? rating::Hit::kHopo : rating::Hit::kStrum});
++          times.push_back(hits.back().at);
++        }
++        (pads ? out.drums_level : part == &guitar ? out.guitar_level : out.bass_level) = rating::Rate(hits);
++        band.push_back(std::move(times));
+       }
+       out.notes_cut += CapNotes(out.song.sections, key);
+     }
+@@ -1382,6 +1396,21 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
+   }
+   out.song.sections["guitarmarkers"] = std::move(markers.s);
+ 
++  std::vector<double> choruses;
++  for (const auto& [tick, name] : source.sections) {
++    std::string low = name;
++    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return char(std::tolower(c)); });
++    if (low.find("chorus") != std::string::npos && low.find("pre") == std::string::npos) choruses.push_back(map.Ms(tick));
++  }
++  Section moments;
++  moments.s.type = "gh5_band_moment_note";
++  moments.s.size = 8;
++  for (const auto& [at, length] : rating::BandMoments(beats, choruses, band)) {
++    moments.U32(at);
++    moments.U32(length);
++  }
++  out.song.sections["bandmoment"] = std::move(moments.s);
++
+   // The singer's part.
+   VocalSource voice;
+   for (const Source::SungNote& n : source.sing.notes) voice.notes.push_back({map.Ms(n.tick), map.Ms(n.end), n.pitch});
+@@ -1864,6 +1893,7 @@ struct Work {
    std::optional<FileSpan> chart_file;
    Ini ini;
    std::vector<std::pair<std::string, FileSpan>> stems;
@@ -10,7 +83,7 @@ index 2d29780..f860b60 100644
    std::string audio_key;  // of a song without a drum chart
    std::string drum_note;
    std::optional<RockBandSong> rock_band;
-@@ -2206,6 +2207,14 @@ void LookHead(Work& w, bool ini) {
+@@ -2206,6 +2236,14 @@ void LookHead(Work& w, bool ini) {
        for (const FilePart& part : p.parts) w.audio_bytes += part.size;
      }
    }
@@ -25,7 +98,16 @@ index 2d29780..f860b60 100644
  }
  
  // Then: whether it changed since the last scan and why. `left`: the songs left out before.
-@@ -2632,6 +2641,17 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+@@ -2616,7 +2654,7 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+       Log("clone hero: %s: %d notes past the game's %d a part left out", Utf8Of(w.folder).c_str(),
+           int(c.notes_cut), int(kMaxTrackNotes));
+     }
+-    if (c.parts & (kChartGuitar | kChartBass | kChartDrums)) pak = CustomSongPak(c.song);
++    if (c.parts & (kChartGuitar | kChartBass | kChartDrums)) pak = goals::WithRecord(CustomSongPak(c.song), w.id, g_game_data);
+   } catch (const std::exception& e) {
+     w.LeaveOut("chart", e.what());
+     return;
+@@ -2632,12 +2670,23 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
    const int seconds = int(audio.frames / audio.rate);
    int preview = Number(Get(w.ini, "preview_start_time"), -1);
    if (preview < 0 || preview >= seconds * 1000) preview = seconds * 300;  // none: at three tenths of the song
@@ -41,9 +123,27 @@ index 2d29780..f860b60 100644
 +    else Log("clone hero: %s: its preview file cannot be used", Utf8Of(w.folder).c_str());
 +  }
    const int level = Number(Get(w.ini, "diff_guitar"), -1);
-   const int guitar = c.parts & kChartGuitar ? Rating(level, c.guitar_rate) : 0;
+-  const int guitar = c.parts & kChartGuitar ? Rating(level, c.guitar_rate) : 0;
++  const int guitar = c.parts & kChartGuitar ? c.guitar_level : 0;
    int bass_level = Number(Get(w.ini, "diff_bass"), -1);
-@@ -2691,8 +2711,10 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+   if (bass_level < 0) bass_level = Number(Get(w.ini, "diff_rhythm"), -1);
+-  const int bass = c.parts & kChartBass ? Rating(bass_level, c.bass_rate) : 0;
+-  const int drums = c.parts & kChartDrums ? Rating(Number(Get(w.ini, "diff_drums"), -1), c.drums_rate / 2) : 0;
++  const int bass = c.parts & kChartBass ? c.bass_level : 0;
++  const int drums = c.parts & kChartDrums ? c.drums_level : 0;
+   const int vocals = c.parts & kChartVocals ? Rating(Number(Get(w.ini, "diff_vocals"), -1), c.vocals_rate) : 0;
+   const int band_level = Number(Get(w.ini, "diff_band"), -1);
+   char gain[32];
+@@ -2659,7 +2708,7 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+   b.Add("bass", std::to_string(bass));
+   b.Add("vocals", std::to_string(vocals));
+   if (c.vocals_why == "alphabet") b.Add("vocals_note", c.vocals_why);
+-  b.Add("band", std::to_string(band_level >= 0 ? Rating(band_level, 0) : std::max({guitar, bass, drums})));
++  b.Add("band", std::to_string(std::max({guitar, bass, drums})));
+   if (drums) {
+     b.Add("drums", std::to_string(drums));
+     b.Add("drum_lanes", source.five_lanes ? "5" : "4");
+@@ -2691,8 +2740,10 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
    b.Add("stamp", w.stamp);
    SetVersions(b, w, kConverterVersion, kRockBandVersion, w.reuse_audio ? w.measured_was : kAudioMeasureVersion);
    b.Add("file", file);
@@ -101,10 +201,10 @@ index ace4e9d..6e90e1e 100644
      Log("clone hero: converting %d songs chosen (%d again) in %s", int(job->choice->folders.size()),
 diff --git a/modules/guitar_hero/song_goals.h b/modules/guitar_hero/song_goals.h
 new file mode 100644
-index 0000000..7f5872f
+index 0000000..f5ed20b
 --- /dev/null
 +++ b/modules/guitar_hero/song_goals.h
-@@ -0,0 +1,375 @@
+@@ -0,0 +1,395 @@
 +// Real goals for the player's own songs (added in this edited launcher; not part of the official one).
 +//
 +// Each song's Quickplay+ challenges ("Hit Chords", "High Score") ask for a share of what the song has: 75, 85 and 97 % of
@@ -139,6 +239,7 @@ index 0000000..7f5872f
 +#include <vector>
 +
 +#include "gh_formats.h"
++#include "gh_qb_files.h"
 +
 +namespace launcher::goals {
 +
@@ -457,6 +558,25 @@ index 0000000..7f5872f
 +  return made;
 +}
 +
++// A song's own pak with its record inside, as the downloaded songs bring theirs: the game reads it with the song.
++inline Bytes WithRecord(const Bytes& pak, const std::string& id, const fs::path& game_data) {
++  static const Bytes like = [&] {
++    const auto game = ReadPak(gh::Inflate(ReadWhole(game_data / "compressed" / "PAK" / "songstat.pak.xen")));
++    return game.empty() || game[0].data.size() != kRecord ? Bytes{} : game[0].data;
++  }();
++  if (like.empty()) return pak;
++  std::vector<ghqb::Entry> entries = ghqb::ReadPak(pak, false);
++  const auto note = std::find_if(entries.begin(), entries.end(), [](const ghqb::Entry& e) { return e.kind == gh::Key(".note"); });
++  if (note == entries.end()) return pak;
++  ghqb::Entry record;
++  record.kind = gh::Key(".stat");
++  record.full = gh::Key("songs\\" + id + "_goals.stat");
++  record.name = gh::Key(id + "_goals");
++  record.data = Record(gh::Key(id), ReadNotes(note->data), like);
++  entries.push_back(std::move(record));
++  return ghqb::WritePak(entries);
++}
++
 +// After a scan: the pack written again, and switched on the first time (off in Mods > Packs, it stays off).
 +inline Made Update(const fs::path& library_folder, const fs::path& game_files, const fs::path& mods) {
 +  const fs::path inside = fs::path("data") / "compressed" / "PAK" / "songstat.pak.xen", pack = mods / kPack;
@@ -480,3 +600,115 @@ index 0000000..7f5872f
 +}
 +
 +}  // namespace launcher::goals
+diff --git a/modules/guitar_hero/song_rating.h b/modules/guitar_hero/song_rating.h
+new file mode 100644
+index 0000000..871aa1c
+--- /dev/null
++++ b/modules/guitar_hero/song_rating.h
+@@ -0,0 +1,106 @@
++// How hard a song's part really is, 1 to 10, and where its band moments go (added in this edited launcher; not part of
++// the official one).
++//
++// The official launcher shows the charter's own number, or the average notes a second: a song strummed fast on one chord
++// got as many bars as a solo. Here it is how fast the notes come, how much the hand moves and how they are played, on the
++// scale of Warriors of Rock's own songs (their notes a second at each rating). Autochart's copy: shared/chartRating.js.
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <utility>
++#include <vector>
++
++namespace launcher::rating {
++
++struct Hit {
++  double at = 0;      // ms
++  uint32_t keys = 0;  // a bit a fret (the open note the 8th) or pad
++  enum Play { kStrum, kHopo, kTap, kPad } play = kStrum;
++};
++
++inline int Rate(const std::vector<Hit>& hits) {
++  constexpr double kScale[] = {1.4, 2.2, 2.9, 3.3, 3.65, 4.1, 4.9, 5.6, 6.5, 7.7}, kTypical = 0.82, kWindow = 4000;
++  if (hits.empty()) return 0;
++  const auto count = [](uint32_t v) { int n = 0; for (; v; v &= v - 1) ++n; return n; };
++  const auto place = [](uint32_t v) { if (v & 0x80) return -1; int n = 0; while (v && !(v & 1)) v >>= 1, ++n; return n; };
++  std::vector<double> worth;
++  double total = 0;
++  for (size_t i = 0; i < hits.size(); ++i) {
++    const uint32_t keys = hits[i].keys, last = i ? hits[i - 1].keys : 0;
++    const int n = count(keys);
++    double w;
++    if (hits[i].play == Hit::kPad) {
++      w = (i && keys == last ? 0.6 : 0.85) + 0.1 * (n - 1);
++    } else {
++      if (i && keys == last) w = 0.45;
++      else if (i && (keys & ~last) == 0) w = 0.75;
++      else if (n > 1) w = 1.05 + 0.1 * (n - 1);
++      else w = 1 + (i ? 0.05 * std::max(0, std::abs(place(keys) - place(last)) - 1) : 0);
++      w *= hits[i].play == Hit::kTap ? 0.8 : hits[i].play == Hit::kHopo ? 0.95 : 1;
++    }
++    worth.push_back(w);
++    total += w;
++  }
++  const double seconds = std::max(10.0, (hits.back().at - hits.front().at) / 1000);
++  std::vector<double> windows;
++  double sum = 0;
++  for (size_t i = 0, from = 0; i < hits.size(); ++i) {
++    sum += worth[i];
++    while (hits[from].at < hits[i].at - kWindow) sum -= worth[from++];
++    windows.push_back(sum / (kWindow / 1000));
++  }
++  std::sort(windows.begin(), windows.end());
++  const double speed = (0.6 * total / seconds + 0.4 * 0.62 * windows[size_t(double(windows.size()) * 0.9)]) / kTypical;
++  if (speed <= kScale[0]) return 1;
++  for (int i = 1; i < 10; ++i) {
++    if (kScale[i] > speed) return int(std::floor(i + (speed - kScale[i - 1]) / (kScale[i] - kScale[i - 1]) + 0.5));
++  }
++  return 10;
++}
++
++// Two or three moments a song, two bars each, as the game's own songs have: the choruses first, then the busiest places.
++// Every part the song has plays in each. `parts`: the notes' times of each; `choruses`: their starts; all in ms.
++inline std::vector<std::pair<uint32_t, uint32_t>> BandMoments(const std::vector<uint32_t>& beats,
++                                                              const std::vector<double>& choruses,
++                                                              const std::vector<std::vector<double>>& parts) {
++  std::vector<std::pair<uint32_t, uint32_t>> out;
++  if (beats.size() < 48 || parts.empty()) return out;
++  const auto busy = [&](double a, double b) {
++    double least = 1e9;
++    for (const auto& p : parts) {
++      least = std::min(least, double(std::lower_bound(p.begin(), p.end(), b) - std::lower_bound(p.begin(), p.end(), a)));
++    }
++    return least;
++  };
++  const auto add = [&](size_t beat) {
++    size_t n = 8;
++    while (n > 2 && beat + n < beats.size() && beats[beat + n] - beats[beat] > 4500) n /= 2;
++    if (beat + n >= beats.size()) return;
++    const uint32_t a = beats[beat], b = beats[beat + n];
++    if (busy(a, b) < 3) return;
++    for (const auto& [at, length] : out) {
++      if (std::abs(double(at) - double(a)) < 30000) return;
++    }
++    out.emplace_back(a, b - a);
++  };
++  for (double at : choruses) {
++    if (out.size() == 3) break;
++    const auto it = std::lower_bound(beats.begin(), beats.end(), uint32_t(std::max(0.0, at - 60)));
++    if (it != beats.end()) add(size_t(it - beats.begin()));
++  }
++  if (out.size() < 2) {
++    std::vector<std::pair<double, size_t>> places;
++    for (size_t i = 16; i + 8 < beats.size(); i += 4) places.emplace_back(-busy(beats[i], beats[i + 8]), i);
++    std::stable_sort(places.begin(), places.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
++    for (const auto& [score, i] : places) {
++      if (out.size() >= 2) break;
++      add(i);
++    }
++  }
++  std::sort(out.begin(), out.end());
++  return out;
++}
++
++}  // namespace launcher::rating
