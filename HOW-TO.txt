@@ -3,12 +3,13 @@ Edited launcher for GHWoR: Ultimate Edition v2.3.0. It is not an official releas
 Install
 1. Close the game and its launcher.
 2. In your game folder (the one with GHWoRRecomp.exe), rename gxnova.dll to gxnova.dll.original
+   (already have an earlier edit? Skip this and just replace gxnova.dll)
 3. Copy the gxnova.dll from this zip into that folder.
 4. Open the launcher, go to Custom songs and press Update.
 
 Undo
 Delete gxnova.dll and rename gxnova.dll.original back to gxnova.dll. To remove the goals too, switch off
-"Custom song goals" in Mods > Packs.
+"Custom song goals" and "Skip ten songs" in Mods > Packs.
 
 An official update replaces this file, and it only fits v2.3.0 of the game. Everyone who wants these features
 needs it; everyone else can still play the same songs.

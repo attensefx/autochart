@@ -157,10 +157,10 @@ index 2d29780..aebef68 100644
      b.Add("stem", playback + "|" + Utf8Of(span.path));
      if (!span.parts.empty()) {  // inside a .sng
 diff --git a/modules/guitar_hero/page_custom_songs.cpp b/modules/guitar_hero/page_custom_songs.cpp
-index ace4e9d..6e90e1e 100644
+index ace4e9d..b26910b 100644
 --- a/modules/guitar_hero/page_custom_songs.cpp
 +++ b/modules/guitar_hero/page_custom_songs.cpp
-@@ -23,8 +23,10 @@
+@@ -23,8 +23,11 @@
  #include "install.h"
  #include "game.h"
  #include "launcher_log.h"
@@ -168,10 +168,11 @@ index ace4e9d..6e90e1e 100644
  #include "rockband_import.h"
  #include "sng_file.h"
 +#include "song_goals.h"
++#include "song_skip.h"
  #include "ui/gfx.h"
  
  namespace launcher {
-@@ -173,7 +175,7 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
+@@ -173,7 +176,7 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
    CloneHeroJob* raw = job.get();
    job->choice = std::move(choice);
    ReserveCloneHeroIds(GameFilesFolder(exe_dir_));
@@ -180,7 +181,7 @@ index ace4e9d..6e90e1e 100644
      CloneHeroScan how;
      how.only = only;
      how.choice = raw->choice.get();
-@@ -185,7 +187,17 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
+@@ -185,7 +188,22 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
        raw->total = p.total;
        raw->seconds_left = p.seconds_left;
      };
@@ -194,6 +195,11 @@ index ace4e9d..6e90e1e 100644
 +      } catch (const std::exception& e) {
 +        Log("song goals: not made (%s)", e.what());
 +      }
++      try {
++        if (skip::Update(GameDataRoot(exe), ModsFolder(exe))) Log("skip ten songs: made");
++      } catch (const std::exception& e) {
++        Log("skip ten songs: not made (%s)", e.what());
++      }
 +    }
 +    return scanned;
    });
@@ -201,10 +207,10 @@ index ace4e9d..6e90e1e 100644
      Log("clone hero: converting %d songs chosen (%d again) in %s", int(job->choice->folders.size()),
 diff --git a/modules/guitar_hero/song_goals.h b/modules/guitar_hero/song_goals.h
 new file mode 100644
-index 0000000..f5ed20b
+index 0000000..2f08f94
 --- /dev/null
 +++ b/modules/guitar_hero/song_goals.h
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,403 @@
 +// Real goals for the player's own songs (added in this edited launcher; not part of the official one).
 +//
 +// Each song's Quickplay+ challenges ("Hit Chords", "High Score") ask for a share of what the song has: 75, 85 and 97 % of
@@ -470,6 +476,7 @@ index 0000000..f5ed20b
 +inline Bytes Packed(const Bytes& file) {
 +  constexpr size_t kChunk = 512 * 1024;
 +  Bytes out;
++  size_t before = SIZE_MAX;
 +  for (size_t place = 0; place < file.size(); place += kChunk) {
 +    const size_t size = std::min(kChunk, file.size() - place), at = out.size();
 +    const Bytes z = gh::Deflate(std::span(file).subspan(place, size));
@@ -481,6 +488,8 @@ index 0000000..f5ed20b
 +    gh::PutBE32(out, at + 4, 0x80);
 +    gh::PutBE32(out, at + 8, uint32_t(z.size()));
 +    gh::PutBE32(out, at + 12, last ? 0xFFFFFFFF : uint32_t(out.size() - at));
++    if (before != SIZE_MAX) gh::PutBE32(out, before + 16, uint32_t(out.size() - at));
++    before = at;
 +    gh::PutBE32(out, at + 20, uint32_t(size));
 +    gh::PutBE32(out, at + 24, uint32_t(place));
 +  }
@@ -577,6 +586,16 @@ index 0000000..f5ed20b
 +  return ghqb::WritePak(entries);
 +}
 +
++// A pack of the Mods folder switched on, after the others.
++inline void SwitchOn(const fs::path& mods, const std::string& pack) {
++  const Bytes was = ReadWhole(mods / "enabled.txt");
++  std::string on(was.begin(), was.end());
++  if (on.empty()) on = "# The mod packs on (the launcher's Mods > Packs): a folder of this one a line, in load order.\n";
++  if (on.back() != '\n') on += '\n';
++  on += pack + "\n";
++  Save(mods / "enabled.txt", on.data(), on.size());
++}
++
 +// After a scan: the pack written again, and switched on the first time (off in Mods > Packs, it stays off).
 +inline Made Update(const fs::path& library_folder, const fs::path& game_files, const fs::path& mods) {
 +  const fs::path inside = fs::path("data") / "compressed" / "PAK" / "songstat.pak.xen", pack = mods / kPack;
@@ -590,12 +609,7 @@ index 0000000..f5ed20b
 +      "description = \"Gives your own songs real star challenges. Made again each time you press Update.\"\n"
 +      "title_id = \"41560883\"\n";
 +  Save(pack / "mod.toml", about.data(), about.size());
-+  const Bytes was = ReadWhole(mods / "enabled.txt");
-+  std::string on(was.begin(), was.end());
-+  if (on.empty()) on = "# The mod packs on (the launcher's Mods > Packs): a folder of this one a line, in load order.\n";
-+  if (on.back() != '\n') on += '\n';
-+  on += std::string(kPack) + "\n";
-+  Save(mods / "enabled.txt", on.data(), on.size());
++  SwitchOn(mods, kPack);
 +  return made;
 +}
 +
@@ -712,3 +726,126 @@ index 0000000..871aa1c
 +}
 +
 +}  // namespace launcher::rating
+diff --git a/modules/guitar_hero/song_skip.h b/modules/guitar_hero/song_skip.h
+new file mode 100644
+index 0000000..9af83b1
+--- /dev/null
++++ b/modules/guitar_hero/song_skip.h
+@@ -0,0 +1,117 @@
++// Ten songs at a time in the song list (added in this edited launcher; not part of the official one): right and left on
++// the D-pad move ten down and ten up. The game's script that gives the list its up and down (#1FB6926B, after songlist_create) gets the two buttons, and a script of ours presses
++// down or up ten times. A pack of the Mods folder with the changed qb.pab, made from the player's own; the game's files
++// are not touched. Switched on and off in Mods > Packs.
++#pragma once
++
++#include <algorithm>
++#include <filesystem>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#include "gh_formats.h"
++#include "gh_qb_files.h"
++#include "qb_script.h"
++#include "song_goals.h"
++
++namespace launcher::skip {
++
++using Bytes = std::vector<uint8_t>;
++namespace fs = std::filesystem;
++constexpr const char* kPack = "song-list-skip-ten";
++constexpr const char* kVersion = "1";
++
++constexpr std::string_view kScript = R"qb(
++SetSpawnInstanceLimits struct{max=1,management=ignore_spawn_request}
++begin
++if NOT ScreenElementExists struct{id=SongList}
++return
++endif
++LaunchEvent type = <dir> target = current_menu data = { device_num = <device_num> }
++Wait struct{3,game,Frames}
++repeat 10
++)qb";
++
++struct Made {
++  Bytes index, pab;
++  size_t grew = 0;
++};
++
++// The .qb with `script` in it: its place in the pak's index.
++inline Made Change(const Bytes& index, const Bytes& pab) {
++  const uint32_t create = 0x1FB6926B, ours = qb::Key("ghwor_songlist_skip");
++  Made made{index, pab, 0};
++  std::vector<size_t> places;
++  for (size_t at = 0; at + 32 <= index.size(); at += 32) {
++    const uint32_t kind = gh::BE32(index, at);
++    places.push_back(at);
++    if (kind == gh::Key(".last") || kind == 0) break;
++  }
++  for (size_t at : places) {
++    if (gh::BE32(index, at) != gh::Key(".qb")) continue;
++    const size_t from = gh::BE32(index, at + 4), size = gh::BE32(index, at + 8);
++    if (from + size > pab.size()) throw std::runtime_error("the game's qb.pab was not understood");
++    const std::span<const uint8_t> file(pab.data() + from, size);
++    const uint32_t name = gh::BE32(index, at + 16);
++    std::vector<ghqb::QbItem> items = ghqb::QbItems(file, name);
++    if (std::none_of(items.begin(), items.end(), [&](const auto& i) { return i.type == 7 && i.key == create; })) continue;
++    std::vector<ghqb::OutItem> out = ghqb::ReadQbItems(file, name);
++    for (ghqb::OutItem& item : out) {
++      if (item.type != 7 || item.key != create) continue;
++      std::string text, error;
++      if (!qb::Source(item.body, text, &error)) throw std::runtime_error("the song list: " + error);
++      // The first list of handlers: up and down.
++      const std::string down = qb::CanonicalLine("{ pad_down #7D44DB1A params = { #8D5B9670 = songlist_scroll_down } }");
++      const size_t line = text.find(down);
++      if (line == std::string::npos) throw std::runtime_error("the song list has other buttons");
++      text.insert(line + down.size(), "\n{ pad_right ghwor_songlist_skip params = { dir = pad_down } }\n"
++                                      "{ pad_left ghwor_songlist_skip params = { dir = pad_up } }");
++      if (!qb::Compile(text, item.body, &error)) throw std::runtime_error("the song list: " + error);
++    }
++    ghqb::OutItem script;
++    script.key = ours;
++    script.type = 7;
++    std::string error;
++    if (!qb::Compile(kScript, script.body, &error)) throw std::runtime_error("the skip script: " + error);
++    out.push_back(std::move(script));
++    const Bytes now = ghqb::QbFile(name, out);
++    // The file goes to the end of the .pab, so every other one stays where it is.
++    made.pab.resize(gh::Align(made.pab.size(), 0x1000), 0);
++    gh::PutBE32(made.index, at + 4, uint32_t(made.pab.size()));
++    gh::PutBE32(made.index, at + 8, uint32_t(now.size()));
++    made.pab.insert(made.pab.end(), now.begin(), now.end());
++    made.pab.resize(gh::Align(made.pab.size(), 0x1000), 0);
++    made.grew = made.pab.size() - pab.size();
++    return made;
++  }
++  throw std::runtime_error("the song list's buttons are not in the game's qb.pab");
++}
++
++// The pack, made once for a version of the game's scripts. It starts off: the player switches it on in Mods > Packs.
++inline bool Update(const fs::path& game_files, const fs::path& mods) {
++  const fs::path inside = fs::path("data") / "compressed" / "PAK", pack = mods / kPack, stamp = pack / "made_from.txt";
++  const fs::path index = game_files / inside / "qb.pak.xen", pab = game_files / inside / "qb.pab.xen";
++  const std::string now = std::string(kVersion) + " " + std::to_string(fs::file_size(index)) + " " +
++                          std::to_string(fs::file_size(pab));
++  const Bytes was = goals::ReadWhole(stamp);
++  if (std::string(was.begin(), was.end()) == now) return false;
++  const Made made = Change(gh::Inflate(goals::ReadWhole(index)), gh::Inflate(goals::ReadWhole(pab)));
++  const Bytes a = goals::Packed(made.index), b = goals::Packed(made.pab);
++  if (gh::Inflate(a) != made.index || gh::Inflate(b) != made.pab) throw std::runtime_error("the packed files differ");
++  goals::Save(pack / "files" / inside / "qb.pak.xen", a.data(), a.size());
++  goals::Save(pack / "files" / inside / "qb.pab.xen", b.data(), b.size());
++  const bool first = !fs::exists(pack / "mod.toml");
++  if (first) {
++    const std::string about =
++        "format = 1\nid = \"song-list-skip-ten\"\nname = \"Skip ten songs\"\nversion = \"1\"\n"
++        "author = \"Made by this launcher\"\n"
++        "description = \"In the song list, right and left on the D-pad move ten songs at a time.\"\n"
++        "title_id = \"41560883\"\n";
++    goals::Save(pack / "mod.toml", about.data(), about.size());
++  }
++  goals::Save(stamp, now.data(), now.size());
++  return true;
++}
++
++}  // namespace launcher::skip
