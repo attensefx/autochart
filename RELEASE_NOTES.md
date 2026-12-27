@@ -1,11 +1,20 @@
-## 0.0.20
+## 0.3.0
 
-**Finished songs are ready for Guitar Hero's song list**
-- This happens on its own whenever Batch charting puts a song in your finished folder, so it travels with the song when you share it.
-- Previews start at the chorus, instead of a fixed point in the song.
-- Titles too long for Guitar Hero's song list are shortened with "...". The full title is kept in the song and still used by Autochart.
-- Songs with a file per instrument keep every file, so a missed note still mutes that instrument.
-- Those songs also get a preview.ogg: 30 seconds of the chorus with the whole band. Guitar Hero's current launcher can't play this file yet, so its previews of these songs will still be missing instruments for now.
+**There's only one Autochart Extended now**
+- Autochart Extended ALT is now simply Autochart Extended, and replaces the older version of it.
+- Installing this removes the ALT app. Your ALT songs, settings and playing styles are kept and open here.
+- If you only had the older Autochart Extended, it updates as usual and keeps its own songs.
+- If you had both, this opens the ALT library. The older one's projects are still on your PC, untouched.
 
-**Songs you already exported**
-- A new button in the Completed charts panel, "Update songs for Guitar Hero", does the same for them. Old versions go to the Recycle Bin.
+**Expert difficulty is a range**
+- Click one step for just that level, or drag across several, such as Tricky to Brutal.
+- Each song gets the step inside your range that suits how busy it sounds.
+
+**Playing styles**
+- Open notes have a new choice, "Mix in": each one gets a fret that fits the notes around it. Lively now does this.
+- Every fine tune option says what it does when you point at it.
+- Star Power has its own tab, also when charting new songs and charting songs again.
+
+**Song lists**
+- Small labels at the top say what each column means.
+- Finished songs show their difficulty bars again.
