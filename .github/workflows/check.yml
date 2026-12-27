@@ -14,7 +14,10 @@ jobs:
           Copy-Item s/SDL3.dll "Game Folder"; Copy-Item check.bat "Game Folder/Check Kramer joystick.bat"
       - shell: cmd
         run: |
-          "Game Folder\Check Kramer joystick.bat" < nul
+          call "Game Folder\Check Kramer joystick.bat" < nul
+          type "Game Folder\Kramer joystick result.txt"
+          set KRAMER_TEST=1
+          call "Game Folder\Check Kramer joystick.bat" < nul
       - shell: cmd
         if: always()
         run: type "Game Folder\Kramer joystick result.txt"

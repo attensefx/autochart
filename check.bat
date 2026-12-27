@@ -59,7 +59,10 @@ public static class Pad {
     }
     return text.ToString();
   }
+  public static bool Fake = false;
+  static readonly System.Diagnostics.Stopwatch run = System.Diagnostics.Stopwatch.StartNew();
   public static Dictionary<string, int> Read() {
+    if (Fake) { Dictionary<string, int> f = new Dictionary<string, int>(); long t = run.ElapsedMilliseconds; f["pad1 hat0"] = t % 500 < 200 ? 40000 : 0; f["pad1 axis1"] = t % 700 < 200 ? -32000 : 0; f["pad1 axis3"] = -32768; f["pad1 button8"] = 0; return f; }
     SDL_PumpEvents(); SDL_UpdateJoysticks();
     Dictionary<string, int> all = new Dictionary<string, int>();
     foreach (KeyValuePair<uint, IntPtr> p in pads) {
@@ -76,7 +79,7 @@ public static class Pad {
   }
 }
 '@
-  if ($env:KRAMER_TEST) { [Pad]::OnWindows = $false }
+  if ($env:KRAMER_TEST) { [Pad]::Fake = $true }
   if (-not [Pad]::Start($dir)) { throw 'The controller library did not start.' }
   Write-Host ''
   Write-Host '  KRAMER JOYSTICK CHECK' -ForegroundColor Magenta
@@ -93,30 +96,59 @@ public static class Pad {
   if ($found) { Write-Host "  Found: $($found.Trim())" -ForegroundColor Green; $lines.Add($found.Trim()) }
   else { Write-Host '  No guitar found. Checking the keyboard and mouse only.' -ForegroundColor Yellow; $lines.Add('No controller found') }
   Start-Sleep -Milliseconds 800
-  $steps = @('Hold the joystick UP', 'Hold the joystick DOWN', 'Hold the joystick LEFT', 'Hold the joystick RIGHT', 'Press the joystick in', 'Press the D-pad RIGHT (behind the headstock)', 'Press the D-pad LEFT (behind the headstock)')
-  foreach ($step in $steps) {
-    Write-Host ''
-    Write-Host '  Let go of everything...' -ForegroundColor DarkGray
-    Start-Sleep -Milliseconds 1500
-    $rest = [Pad]::Read()
-    Write-Host "  $step, and keep holding" -ForegroundColor Cyan
-    $most = @{}
-    $end = [DateTime]::Now.AddSeconds(4)
-    while ([DateTime]::Now -lt $end) {
-      $now = [Pad]::Read()
-      foreach ($k in $now.Keys) {
+  $hats = @{ 1 = 'D-pad up'; 2 = 'D-pad right'; 4 = 'D-pad down'; 8 = 'D-pad left' }
+  # What is held right now, by name. Axes count from where they rest.
+  function Get-Held($rest) {
+    $now = [Pad]::Read()
+    $held = @()
+    foreach ($k in $now.Keys) {
+      $v = $now[$k]
+      if ($k -like '*hat*') { foreach ($bit in 1, 2, 4, 8) { if (([int]($v / 10000)) -band $bit) { $held += $hats[$bit] } } }
+      elseif ($k -like '*axis*') {
         $was = 0
         if ($rest.ContainsKey($k)) { $was = $rest[$k] }
-        $d = [Math]::Abs($now[$k] - $was)
-        if ($d -gt 6000 -and (-not $most.ContainsKey($k) -or $d -gt [Math]::Abs($most[$k] - $was))) { $most[$k] = $now[$k] }
+        if ([Math]::Abs($v - $was) -gt 9000) { $held += ($k -replace '^pad\d+ ', '') + $(if ($v -gt $was) { ' plus' } else { ' minus' }) }
       }
-      Start-Sleep -Milliseconds 15
+      elseif ($k -like '*button*' -and $v) { $held += ($k -replace '^pad\d+ ', '') }
+      elseif ($k -like 'key*' -and $v -and [int]$k.Substring(3) -lt 195) { $held += $k }
     }
-    $what = @($most.Keys | Sort-Object | ForEach-Object { $w = 0; if ($rest.ContainsKey($_)) { $w = $rest[$_] }; "$_ $w to $($most[$_])" }) -join ', '
-    if (-not $what) { $what = 'nothing' }
-    Write-Host "  $what"
-    $lines.Add("${step}: $what")
+    return ,$held
   }
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $trace = New-Object System.Collections.Generic.List[string]
+  Write-Host ''
+  Write-Host '  Hands off for a moment...' -ForegroundColor DarkGray
+  Start-Sleep -Seconds 2
+  $rest = [Pad]::Read()
+  foreach ($way in 'UP', 'DOWN', 'LEFT', 'RIGHT') {
+    Write-Host ''
+    Write-Host "  Flick the FRONT STICK $way ten times, about one a second. Don't touch the strum bar." -ForegroundColor Cyan
+    $count = @{}
+    $before = @()
+    $flicks = 0
+    $end = [DateTime]::Now.AddSeconds(15)
+    while ([DateTime]::Now -lt $end -and $flicks -lt 10) {
+      $held = Get-Held $rest
+      foreach ($h in $held) {
+        if ($before -notcontains $h) {
+          $count[$h] = 1 + [int]$count[$h]
+          $flicks = ($count.Values | Measure-Object -Maximum).Maximum
+          Write-Host "    $flicks  $h"
+          $trace.Add("$($clock.ElapsedMilliseconds) $way + $h")
+        }
+      }
+      foreach ($h in $before) { if ($held -notcontains $h) { $trace.Add("$($clock.ElapsedMilliseconds) $way - $h") } }
+      $before = $held
+      Start-Sleep -Milliseconds 5
+    }
+    $what = @($count.Keys | Sort-Object | ForEach-Object { "$_ x$($count[$_])" }) -join ', '
+    if (-not $what) { $what = 'nothing' }
+    Write-Host "  Seen: $what" -ForegroundColor Green
+    $lines.Add("Front stick ${way}: $what")
+    Start-Sleep -Milliseconds 1200
+  }
+  $lines.Add('')
+  $lines.AddRange($trace)
   [IO.File]::WriteAllLines($result, $lines)
   Write-Host ''
   Write-Host '  Done. Tell Claude you have run it: the result is saved in this folder.' -ForegroundColor Green
