@@ -187,10 +187,10 @@ index 965f53b..aaba5a6 100644
          cacheParentFolder,
          cacheFolder: path.join(cacheParentFolder, settingsStore.CACHE_DIR_NAME),
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..b86ea8b 100644
+index b628015..7f941e6 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
-@@ -42,6 +42,13 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
+@@ -42,6 +42,12 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
  const appUpdatesModule = require("./appUpdates.cjs");
  const usageCountsModule = require("./usageCounts.cjs");
  const feedbackModule = require("./feedback.cjs");
@@ -199,12 +199,11 @@ index b628015..b86ea8b 100644
 +const { watchXInput } = require("./xinputReader.cjs");
 +const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 +const { importVideos } = require("./videoImport.cjs");
-+const { createOpenMusic } = require("./openMusic.cjs");
 +const { createMediaLookup } = require("./mediaLookup.cjs");
  const { createLyricsLookup } = require("./lyricsLookup.cjs");
  const { registerVideoExportIpc } = require("./videoExport.cjs");
  const fileCapabilities = new FileCapabilityRegistry();
-@@ -90,7 +97,7 @@ function enableNativeWayland() {
+@@ -90,7 +96,7 @@ function enableNativeWayland() {
  
  enableNativeWayland();
  
@@ -213,7 +212,7 @@ index b628015..b86ea8b 100644
  const userDataOverride = releaseSmokePaths?.userData || process.env.AUTOCHART_USER_DATA;
  if (userDataOverride) {
    const override = path.resolve(userDataOverride);
-@@ -535,8 +542,10 @@ const updatePreview = !app.isPackaged && process.env.AUTOCHART_UPDATE_PREVIEW ==
+@@ -535,8 +541,10 @@ const updatePreview = !app.isPackaged && process.env.AUTOCHART_UPDATE_PREVIEW ==
      arch: process.arch,
    })
    : null;
@@ -225,7 +224,7 @@ index b628015..b86ea8b 100644
  
  function sendUpdateState(state) {
    for (const win of BrowserWindow.getAllWindows()) {
-@@ -551,7 +560,12 @@ function startAppUpdates() {
+@@ -551,7 +559,12 @@ function startAppUpdates() {
      target: `${process.platform}-${process.arch}`,
      installMode: appUpdatesModule.detectInstallMode({ packaged: app.isPackaged, platform: process.platform }),
      ...(updateFeedOverride ? { feedUrl: updateFeedOverride } : {}),
@@ -239,7 +238,7 @@ index b628015..b86ea8b 100644
      downloadFile: assetInstaller.downloadFile,
      readSettings: readAppSettings,
      onChange: sendUpdateState,
-@@ -840,6 +854,86 @@ function registerIpcHandlers() {
+@@ -840,6 +853,83 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -315,9 +314,6 @@ index b628015..b86ea8b 100644
 +    videoWork = videoWork.catch(() => {}).then(async () => importVideos(await batchFolders.mp3.folder(), resolveFfmpegPath()));
 +    return videoWork;
 +  });
-+  const openMusic = createOpenMusic({ userAgent: `AutochartExtended/${app.getVersion()}` });
-+  ipcMain.handle("batch:openSearch", (_event, term) => openMusic.search(term));
-+  ipcMain.handle("batch:openAdd", async (_event, id) => openMusic.add(id, await batchFolders.mp3.folder()));
 +  const mediaLookup = createMediaLookup();
 +  ipcMain.handle("batch:searchSong", (_event, term, source) => mediaLookup.search(term, source));
 +  ipcMain.handle("batch:songAlbum", (_event, id) => mediaLookup.album(id));
@@ -326,7 +322,7 @@ index b628015..b86ea8b 100644
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1333,6 +1427,37 @@ function registerIpcHandlers() {
+@@ -1333,6 +1423,37 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
@@ -364,7 +360,7 @@ index b628015..b86ea8b 100644
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1379,6 +1504,7 @@ function registerIpcHandlers() {
+@@ -1379,6 +1500,7 @@ function registerIpcHandlers() {
      } catch (err) {
        throw await annotateWriteFailure(err, exportGrant.folder);
      }
@@ -372,7 +368,7 @@ index b628015..b86ea8b 100644
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1703,7 +1829,7 @@ function createWindow() {
+@@ -1703,7 +1825,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -481,81 +477,11 @@ index 0000000..065429e
 +}
 +
 +module.exports = { createMediaLookup };
-diff --git a/electron/openMusic.cjs b/electron/openMusic.cjs
-new file mode 100644
-index 0000000..5086fef
---- /dev/null
-+++ b/electron/openMusic.cjs
-@@ -0,0 +1,64 @@
-+// Searches Openverse for openly licensed music and saves a chosen track into the
-+// MP3 folder. Only an id comes from the page: the address is Openverse's own, and
-+// only the music libraries below are downloaded from.
-+const fs = require("fs/promises");
-+const path = require("path");
-+const { freeName, safeName, readManifest, writeManifest } = require("./videoImport.cjs");
-+
-+const API = "https://api.openverse.org/v1/audio/";
-+const HOSTS = [".jamendo.com", ".freemusicarchive.org", "upload.wikimedia.org"];
-+const MAX_BYTES = 80 * 1024 * 1024;
-+const allowed = (url) => {
-+  const { protocol, hostname } = new URL(url);
-+  return protocol === "https:" && HOSTS.some((host) => (host.startsWith(".") ? hostname.endsWith(host) : hostname === host));
-+};
-+
-+function createOpenMusic({ fetchImpl = globalThis.fetch, userAgent = "AutochartExtended" } = {}) {
-+  async function get(url) {
-+    const response = await fetchImpl(url, { signal: AbortSignal.timeout(60_000), headers: { "User-Agent": userAgent } });
-+    if (response.status === 429) throw new Error("Openverse is busy. Wait a minute and try again.");
-+    if (!response.ok) throw new Error(`${new URL(url).hostname} answered ${response.status}.`);
-+    return response;
-+  }
-+
-+  const track = (item) => ({
-+    id: String(item.id || ""),
-+    title: String(item.title || "Untitled"),
-+    artist: String(item.creator || ""),
-+    license: `CC ${String(item.license || "").toUpperCase()} ${item.license_version || ""}`.trim().replace(/^CC (CC0|PDM)/, "$1"),
-+    durationSec: Math.round(Number(item.duration || 0) / 1000),
-+    url: String(item.url || ""),
-+  });
-+
-+  async function search(term) {
-+    const query = new URLSearchParams({ q: String(term).slice(0, 200), page_size: "20", category: "music" });
-+    const { results = [] } = await (await get(`${API}?${query}`)).json();
-+    return results.map(track).filter((item) => item.id && item.url && allowed(item.url)).map(({ url, ...item }) => item);
-+  }
-+
-+  async function add(id, folder) {
-+    if (!/^[0-9a-f-]{36}$/i.test(String(id))) throw new Error("That isn't an Openverse track.");
-+    if (!folder) throw new Error("Choose an MP3 folder first.");
-+    const item = track(await (await get(`${API}${id}/`)).json());
-+    if (!item.url || !allowed(item.url)) throw new Error("That track can't be downloaded from here.");
-+    const response = await get(item.url);
-+    if (response.url && !allowed(response.url)) throw new Error("That track moved somewhere that isn't allowed.");
-+    if (Number(response.headers.get("content-length") || 0) > MAX_BYTES) throw new Error("That track is too big.");
-+    const bytes = Buffer.from(await response.arrayBuffer());
-+    if (bytes.length > MAX_BYTES) throw new Error("That track is too big.");
-+    const mp3 = bytes.subarray(0, 3).toString("latin1") === "ID3" || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0);
-+    if (!mp3) throw new Error("That track isn't an MP3.");
-+    const file = await freeName(folder, safeName(item.artist ? `${item.artist} - ${item.title}` : item.title), ".mp3");
-+    await fs.writeFile(path.join(folder, `${file}.part`), bytes);
-+    await fs.rename(path.join(folder, `${file}.part`), path.join(folder, file));
-+    // The licence travels with the file, for crediting the artist.
-+    const videos = await readManifest(folder);
-+    videos[`openverse:${item.id}`] = { audio: file, title: item.title, artist: item.artist, license: item.license };
-+    await writeManifest(folder, videos);
-+    return { file, title: item.title, artist: item.artist };
-+  }
-+
-+  return { search, add };
-+}
-+
-+module.exports = { createOpenMusic };
 diff --git a/electron/preload.cjs b/electron/preload.cjs
-index a116268..76faf8a 100644
+index a116268..b8325c8 100644
 --- a/electron/preload.cjs
 +++ b/electron/preload.cjs
-@@ -188,6 +188,36 @@ contextBridge.exposeInMainWorld("autochart", {
+@@ -188,6 +188,34 @@ contextBridge.exposeInMainWorld("autochart", {
        return () => ipcRenderer.removeListener("modelSetup:installEvent", listener);
      },
    },
@@ -583,8 +509,6 @@ index a116268..76faf8a 100644
 +    writeFinished: (name, bytes) => invoke("batch:writeFinished", name, bytes),
 +    grantFinished: (options) => invoke("batch:grantFinished", options),
 +    importVideos: () => invoke("batch:importVideos"),
-+    openSearch: (term) => invoke("batch:openSearch", term),
-+    openAdd: (id) => invoke("batch:openAdd", id),
 +    searchSong: (term, source) => invoke("batch:searchSong", term, source),
 +    songAlbum: (id) => invoke("batch:songAlbum", id),
 +    coverArt: (url) => invoke("batch:coverArt", url),
@@ -1014,7 +938,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..61cbd4d 100644
+index d91adb4..1a5d0e7 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -1022,7 +946,7 @@ index d91adb4..61cbd4d 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended-alt",
-+  "version": "0.2.3",
++  "version": "0.2.4",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -1030,12 +954,12 @@ index d91adb4..61cbd4d 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended-alt",
-+      "version": "0.2.3",
++      "version": "0.2.4",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..da450bf 100644
+index 81301b9..60e487f 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -1044,7 +968,7 @@ index 81301b9..da450bf 100644
 +  "name": "autochart-extended-alt",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.2.3",
++  "version": "0.2.4",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -2410,10 +2334,10 @@ index 35e0831..402888e 100644
        window.removeEventListener("gamepaddisconnected", scan);
      };
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..f56c007 100644
+index 449b858..fac282a 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
-@@ -686,6 +686,121 @@ export default {
+@@ -686,6 +686,119 @@ export default {
  
    // Library and queue
    "Add all": "Agregar todas",
@@ -2463,10 +2387,8 @@ index 449b858..f56c007 100644
 +  "Opening {title}…": "Abriendo {title}…",
 +  "Edit details": "Editar datos",
 +  "Replace originals ({count})": "Reemplazar originales ({count})",
-+  "{done} of {total} exported": "{done} de {total} exportadas",
 +  "Exported": "Exportada",
 +  "Not exported": "Sin exportar",
-+  "Completed songs are saved here when you press Export. Your original files aren't changed.": "Las canciones terminadas se guardan aquí al pulsar Exportar. Tus archivos originales no cambian.",
 +  "Export {count} song|Export {count} songs": ["Exportar {count} canción", "Exportar {count} canciones"],
 +  "Searching for details of {title}…": "Buscando datos de {title}…",
 +  "Keep videos": "Conservar videos",
@@ -2535,7 +2457,7 @@ index 449b858..f56c007 100644
    "Add {title} to favorites": "Agregar {title} a favoritos",
    "Add to favorites": "Agregar a favoritos",
    "Add to the queue": "Agregar a la fila",
-@@ -1033,7 +1148,6 @@ export default {
+@@ -1033,7 +1146,6 @@ export default {
    "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "Se descargó {file}. Descomprímelo en tu carpeta de canciones de Clone Hero o YARG.",
    "Downloading {model}.": "Descargando {model}.",
    "Downloads the first time you use it.": "Se descarga la primera vez que lo uses.",
@@ -2543,7 +2465,7 @@ index 449b858..f56c007 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "El chart final necesita un solo mapa de tiempos. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "El chart final necesita un solo audio de origen. Antes de exportar, asigna tomas generadas con el mismo silencio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "El chart final necesita un solo audio de origen. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +2035,31 @@ export default {
+@@ -1921,4 +2033,44 @@ export default {
    "Rock Band 3 · PS3 songs": "Canciones de Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Elige la carpeta de canciones de Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "No se pudo abrir la exportación de vídeo. Recarga Autochart e inténtalo de nuevo.",
@@ -2552,6 +2474,27 @@ index 449b858..f56c007 100644
 +  "Missing song details": "Faltan datos de la canción",
 +  "Lyrics not found": "Letra no encontrada",
 +  "Problems": "Problemas",
++  "Original audio": "Audio original",
++  "Original songs": "Canciones originales",
++  "Completed charts": "Charts terminados",
++  "Chart, then export": "Chartear y luego exportar",
++  "Turns MP3s and your own video files into playable songs.": "Convierte MP3 y tus propios vídeos en canciones jugables.",
++  "{done} of {total} songs exported": "{done} de {total} canciones exportadas",
++  "Your original audio is never changed.": "Tu audio original nunca cambia.",
++  "Your original songs are never changed.": "Tus canciones originales nunca cambian.",
++  "Waiting its turn": "Esperando su turno",
++  "Lyrics were found, but they need a quick check": "Se encontró la letra, pero hay que revisarla",
++  "Only partly charted": "Charteada solo en parte",
++  "Ready to export": "Lista para exportar",
++  "Something went wrong": "Algo salió mal",
++  "Lyrics need checking": "Hay letras por revisar",
++  "Keep or remove the background video?": "¿Conservar o quitar el vídeo de fondo?",
++  "Not charted yet": "Sin chartear",
++  "Duplicates of another song": "Duplicadas de otra canción",
++  "Not exported yet": "Aún sin exportar",
++  "Choose": "Elegir",
++  "{count} song found|{count} songs found": ["{count} canción encontrada", "{count} canciones encontradas"],
++  "See why {count} isn't exported|See why {count} aren't exported": ["Ver por qué falta {count}", "Ver por qué faltan {count}"],
 +  "See what's not complete ({count})": "Ver lo que falta ({count})",
 +  "Nothing left here.": "Aquí no queda nada.",
 +  "Missing: {parts}": "Falta: {parts}",
@@ -2563,23 +2506,15 @@ index 449b858..f56c007 100644
 +  "Details found": "Datos encontrados",
 +  "Check lyrics": "Revisar letra",
 +  "Lyrics found": "Letra encontrada",
-+  "Find free music": "Buscar música libre",
-+  "Song or artist": "Canción o artista",
-+  "Creative Commons music from independent artists, found through Openverse.": "Música Creative Commons de artistas independientes, encontrada con Openverse.",
-+  "Nothing found. Try other words.": "No se encontró nada. Prueba con otras palabras.",
-+  "Couldn't add {title}: {reason}": "No se pudo añadir {title}: {reason}",
-+  "Added": "Añadida",
-+  "Adding…": "Añadiendo…",
 +  "Getting the audio from your videos…": "Sacando el audio de tus vídeos…",
 +  "Couldn't use {name}: {reason}": "No se pudo usar {name}: {reason}",
 +  "it has no sound": "no tiene sonido",
-+  "Turns MP3s and your own video files into playable songs: put them in the MP3 folder, or find free music below.": "Convierte MP3 y tus propios vídeos en canciones jugables: ponlos en la carpeta de MP3 o busca música libre abajo.",
  };
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..6acabd8 100644
+index 612180e..9f31f7f 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
-@@ -686,6 +686,121 @@ export default {
+@@ -686,6 +686,119 @@ export default {
  
    // Library and queue
    "Add all": "Adicionar todas",
@@ -2629,10 +2564,8 @@ index 612180e..6acabd8 100644
 +  "Opening {title}…": "Abrindo {title}…",
 +  "Edit details": "Editar dados",
 +  "Replace originals ({count})": "Substituir originais ({count})",
-+  "{done} of {total} exported": "{done} de {total} exportadas",
 +  "Exported": "Exportada",
 +  "Not exported": "Não exportada",
-+  "Completed songs are saved here when you press Export. Your original files aren't changed.": "As músicas prontas são salvas aqui ao clicar em Exportar. Os arquivos originais não mudam.",
 +  "Export {count} song|Export {count} songs": ["Exportar {count} música", "Exportar {count} músicas"],
 +  "Searching for details of {title}…": "Buscando dados de {title}…",
 +  "Keep videos": "Manter vídeos",
@@ -2701,7 +2634,7 @@ index 612180e..6acabd8 100644
    "Add {title} to favorites": "Adicionar {title} aos favoritos",
    "Add to favorites": "Adicionar aos favoritos",
    "Add to the queue": "Colocar na fila",
-@@ -1033,7 +1148,6 @@ export default {
+@@ -1033,7 +1146,6 @@ export default {
    "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "{file} baixado. Descompacte na sua pasta de músicas do Clone Hero ou YARG.",
    "Downloading {model}.": "Baixando o {model}.",
    "Downloads the first time you use it.": "É baixado na primeira vez que você usar.",
@@ -2709,7 +2642,7 @@ index 612180e..6acabd8 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "O chart final precisa de um único mapa de batidas. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "O chart final precisa de um único áudio de origem. Antes de exportar, atribua takes gerados com o mesmo silêncio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "O chart final precisa de um único áudio de origem. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +2035,31 @@ export default {
+@@ -1921,4 +2033,44 @@ export default {
    "Rock Band 3 · PS3 songs": "Músicas do Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Escolha a pasta de músicas do Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "Não foi possível abrir a exportação de vídeo. Recarregue o Autochart e tente novamente.",
@@ -2718,6 +2651,27 @@ index 612180e..6acabd8 100644
 +  "Missing song details": "Faltam detalhes da música",
 +  "Lyrics not found": "Letra não encontrada",
 +  "Problems": "Problemas",
++  "Original audio": "Áudio original",
++  "Original songs": "Músicas originais",
++  "Completed charts": "Charts prontos",
++  "Chart, then export": "Chartar e depois exportar",
++  "Turns MP3s and your own video files into playable songs.": "Transforma MP3s e seus próprios vídeos em músicas jogáveis.",
++  "{done} of {total} songs exported": "{done} de {total} músicas exportadas",
++  "Your original audio is never changed.": "Seu áudio original nunca é alterado.",
++  "Your original songs are never changed.": "Suas músicas originais nunca são alteradas.",
++  "Waiting its turn": "Aguardando a vez",
++  "Lyrics were found, but they need a quick check": "A letra foi encontrada, mas precisa de uma conferida",
++  "Only partly charted": "Chartada só em parte",
++  "Ready to export": "Pronta para exportar",
++  "Something went wrong": "Algo deu errado",
++  "Lyrics need checking": "Letras para conferir",
++  "Keep or remove the background video?": "Manter ou remover o vídeo de fundo?",
++  "Not charted yet": "Ainda sem chart",
++  "Duplicates of another song": "Duplicadas de outra música",
++  "Not exported yet": "Ainda não exportadas",
++  "Choose": "Escolher",
++  "{count} song found|{count} songs found": ["{count} música encontrada", "{count} músicas encontradas"],
++  "See why {count} isn't exported|See why {count} aren't exported": ["Ver por que {count} não foi exportada", "Ver por que {count} não foram exportadas"],
 +  "See what's not complete ({count})": "Ver o que falta ({count})",
 +  "Nothing left here.": "Não resta nada aqui.",
 +  "Missing: {parts}": "Falta: {parts}",
@@ -2729,17 +2683,9 @@ index 612180e..6acabd8 100644
 +  "Details found": "Detalhes encontrados",
 +  "Check lyrics": "Verificar letra",
 +  "Lyrics found": "Letra encontrada",
-+  "Find free music": "Procurar música livre",
-+  "Song or artist": "Música ou artista",
-+  "Creative Commons music from independent artists, found through Openverse.": "Música Creative Commons de artistas independentes, encontrada pelo Openverse.",
-+  "Nothing found. Try other words.": "Nada encontrado. Tente outras palavras.",
-+  "Couldn't add {title}: {reason}": "Não foi possível adicionar {title}: {reason}",
-+  "Added": "Adicionada",
-+  "Adding…": "Adicionando…",
 +  "Getting the audio from your videos…": "Extraindo o áudio dos seus vídeos…",
 +  "Couldn't use {name}: {reason}": "Não foi possível usar {name}: {reason}",
 +  "it has no sound": "não tem som",
-+  "Turns MP3s and your own video files into playable songs: put them in the MP3 folder, or find free music below.": "Transforma MP3s e seus próprios vídeos em músicas jogáveis: coloque-os na pasta de MP3 ou procure música livre abaixo.",
  };
 diff --git a/src/lib/play/input/gamepad.js b/src/lib/play/input/gamepad.js
 index fe219c0..248f2c4 100644
@@ -2836,10 +2782,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..db6036b
+index 0000000..e822f1b
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1374 @@
+@@ -0,0 +1,1440 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import NextStep from "./studio/NextStep.jsx";
@@ -2852,7 +2798,7 @@ index 0000000..db6036b
 +import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
 +import { completeDetails, importMp3 } from "../services/mp3Import.js";
 +import { covers, readFinished, songName } from "../services/batchExported.js";
-+import FreeMusic from "./FreeMusic.jsx";
++import FolderPanel, { FolderArrow } from "./FolderPanel.jsx";
 +import BatchDetails from "./BatchDetails.jsx";
 +import { getAutochartBridge } from "../services/runtimeBridge.js";
 +import { sngWithoutVideo } from "../services/sngStrip.js";
@@ -3752,6 +3698,7 @@ index 0000000..db6036b
 +  const missingOf = (row) => (row.filled ? PARTS.flatMap(([part, name]) => {
 +    if (part === "vocals") return row.filled.vocals.expert || ignored.has(row.key) ? [] : [t(name)];
 +    const gone = TONES.filter(([difficulty]) => !row.filled[part][difficulty]).map(([, , label]) => t(label));
++    if (gone.length === TONES.length) return [t(name)];
 +    return gone.length ? [`${t(name)} (${gone.join(", ")})`] : [];
 +  }).join(", ") : "");
 +  const lists = {
@@ -3779,6 +3726,35 @@ index 0000000..db6036b
 +  const extras = duplicates.flatMap((group) => group.slice(1)).filter((row) => row.path);
 +  const summary = queueSummary(queue);
 +  const itemFor = (row) => queue.items.find((candidate) => candidate.songId === imported.current.get(row.key));
++  // The one thing keeping each song out of the finished folder, grouped so
++  // songs with the same answer share one button.
++  const unexported = finishedFolder ? shown.filter((row) => !isExported(row)) : [];
++  const readyKeys = new Set(unsent ? [...unsent.copies.map((row) => row.key), ...unsent.todo.map(rowKeyFor)] : []);
++  const extraKeys = new Set(duplicates.flatMap((group) => group.slice(1)).map((row) => row.key));
++  const blockerOf = (row) => {
++    const runs = itemFor(row)?.runs || [];
++    if (runs.some((run) => run.status === "running")) return ["charting", t("Charting now")];
++    if (problemOf(row)) return ["problem", problemOf(row)];
++    if (runs.some((run) => run.status === "waiting")) return ["charting", t("Waiting its turn")];
++    if (review.some((entry) => entry.key === row.key)) return ["lyrics", t("Lyrics were found, but they need a quick check")];
++    if (readyKeys.has(row.key)) return ["ready", ""];
++    if (extraKeys.has(row.key)) return ["copy", ""];
++    if (row.videoBytes && !video && !wanted(row)) return ["video", ""];
++    if (quick) return ["charts", filledCount(row) ? t("Only partly charted") : ""];
++    return ["charts", missingOf(row) && t("Missing: {parts}", { parts: missingOf(row) })];
++  };
++  const closeDetails = () => { detailsDialog.current?.close(); setDetails(""); };
++  const blockers = details !== "unexported" ? [] : [
++    ["ready", t("Ready to export"), "ok", tn(readyKeys.size, "Export {count} song", "Export {count} songs"), exportNow, Boolean(queue.saving) || sendingNow],
++    ["problem", t("Something went wrong"), "bad"],
++    ["lyrics", t("Lyrics need checking"), "warn"],
++    ["video", t("Keep or remove the background video?"), "warn", t("Choose"), () => setVideoLater(false)],
++    ["charts", t("Not charted yet"), "warn", quick ? t("Chart MP3 files") : t("Fill in missing difficulty charts"), () => fill(quick), queue.running || !shown.some(wanted)],
++    ["charting", t("Charting now"), "ok"],
++    ["copy", t("Duplicates of another song"), "idle"],
++  ].map(([id, title, tone, action, run, off]) => ({
++    id, title, tone, action, run, off, songs: unexported.map((row) => [row, ...blockerOf(row)]).filter(([, kind]) => kind === id),
++  })).filter((group) => group.songs.length);
 +  const runningNow = (row) => itemFor(row)?.runs.find((run) => run.status === "running");
 +  const waitingRuns = queue.items.some((item) => item.runs.some((run) => run.status === "waiting"));
 +  if (!queue.running) chartStart.current = null;
@@ -3806,29 +3782,37 @@ index 0000000..db6036b
 +        <h1 className="batch-title">{quick ? t("Quick chart") : t("Batch charting")}</h1>
 +        <p className="batch-about">
 +          {quick
-+            ? t("Turns MP3s and your own video files into playable songs: put them in the MP3 folder, or find free music below.")
++            ? t("Turns MP3s and your own video files into playable songs.")
 +            : t("Fills in the missing instruments and difficulties for songs you already have charted files for.")}
 +        </p>
-+        <section className="batch-card">
-+          <h2>{quick ? t("MP3 folder") : t("Songs folder")}</h2>
-+          <p className="batch-path" title={source}>{source || t("Not chosen yet")}</p>
-+          <button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseFolder(quick ? "mp3" : "songs")}>
-+            {t("Choose folder")}
-+          </button>
-+          <button type="button" className="btn-quiet" disabled={busy || !source} onClick={rescanFolder}
-+            title={t("Looks for new or changed files in this folder. This also happens when you open this page.")}>
-+            {t("Scan folder")}
-+          </button>
-+        </section>
-+        <section className="batch-card">
-+          <h2>{t("Finished folder")}</h2>
-+          <p className="batch-path" title={finishedFolder}>{finishedFolder || t("Not chosen yet")}</p>
-+          <button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseFolder("finished")}>
-+            {t("Choose folder")}
-+          </button>
++        <FolderPanel kind="in" label={quick ? t("Original audio") : t("Original songs")} name={quick ? t("MP3 folder") : t("Songs folder")}
++          path={source} disabled={busy} onChoose={() => chooseFolder(quick ? "mp3" : "songs")}
++          actions={source && (
++            <button type="button" className="btn-quiet" disabled={busy} onClick={rescanFolder}
++              title={t("Looks for new or changed files in this folder. This also happens when you open this page.")}>
++              {t("Scan folder")}
++            </button>
++          )}>
++          {source && <p className="batch-count">{tn(shown.length, "{count} song found", "{count} songs found")}</p>}
++        </FolderPanel>
++        <FolderArrow />
++        <FolderPanel kind="out" label={t("Completed charts")} name={t("Finished folder")}
++          path={finishedFolder} disabled={busy} onChoose={() => chooseFolder("finished")}>
++          {finishedFolder && shown.length > 0 && (
++            <>
++              <p className="batch-count">{t("{done} of {total} songs exported", { done: shown.length - unexported.length, total: shown.length })}</p>
++              <progress className="batch-bar" max={shown.length} value={shown.length - unexported.length} />
++              {unexported.length > 0 && (
++                <button type="button" className="batch-why" onClick={() => setDetails("unexported")}>
++                  {tn(unexported.length, "See why {count} isn't exported", "See why {count} aren't exported")}
++                  <span aria-hidden="true">›</span>
++                </button>
++              )}
++            </>
++          )}
 +          <p className="batch-hint">{replacing
 +            ? t("Replacing originals: charted songs overwrite the files in your songs folder.")
-+            : t("Completed songs are saved here when you press Export. Your original files aren't changed.")}</p>
++            : quick ? t("Your original audio is never changed.") : t("Your original songs are never changed.")}</p>
 +          {!quick && withVideo.length > 0 && (
 +            <button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseVideo(video === "drop" ? "keep" : "drop")}>
 +              {video === "drop" ? t("Background videos: left out") : t("Background videos: kept")}
@@ -3837,10 +3821,7 @@ index 0000000..db6036b
 +          {queue.settings.saveWhenDone && (
 +            <p className="batch-hint">{t("Auto-save is on: each finished song is also saved to your Clone Hero / YARG folder.")}</p>
 +          )}
-+          {finishedFolder && shown.length > 0 && (
-+            <p className="batch-hint">{t("{done} of {total} exported", { done: shown.filter(isExported).length, total: shown.length })}</p>
-+          )}
-+        </section>
++        </FolderPanel>
 +        {shown.length > 0 && (!quick || toCheck.length > 0 || extras.length > 0
 +          || [lists.details, lists.lyrics, lists.problems].some((list) => list.length)) && (
 +          <section className="batch-card">
@@ -3951,9 +3932,6 @@ index 0000000..db6036b
 +              <li key={video}>{t("Couldn't use {name}: {reason}", { name: video, reason: error === "no sound" ? t("it has no sound") : error })}</li>
 +            ))}
 +          </ul>
-+        )}
-+        {quick && Boolean(getAutochartBridge()?.batch?.openSearch) && sourceFolders.mp3 && (
-+          <FreeMusic disabled={busy || queue.running} onAdded={() => rescan.current()} />
 +        )}
 +        <div className="batch-status" role="status">{status}</div>
 +        {charting && (
@@ -4121,7 +4099,41 @@ index 0000000..db6036b
 +          </div>
 +        </dialog>
 +      )}
-+      {details && (
++      {details === "unexported" && (
++        <dialog ref={detailsDialog} className="lib-prompt confirm-dialog" aria-labelledby="batch-why-title"
++          onCancel={(event) => { event.preventDefault(); closeDetails(); }}>
++          <div className="lib-prompt-panel">
++            <h2 id="batch-why-title" className="lib-prompt-title">{t("Not exported yet")}</h2>
++            {!blockers.length && <p className="lib-prompt-body">{t("Nothing left here.")}</p>}
++            <div className="batch-blockers">
++              {blockers.map((group) => (
++                <section key={group.id} className={`is-${group.tone}`}>
++                  <header>
++                    <h3>{group.title} <span>{group.songs.length}</span></h3>
++                    {group.action && (
++                      <button type="button" className="btn-quiet" disabled={busy || group.off} onClick={() => { closeDetails(); group.run(); }}>{group.action}</button>
++                    )}
++                  </header>
++                  <ul>
++                    {group.songs.map(([row, , reason]) => (
++                      <li key={row.key}>
++                        <div><b>{row.title}</b>{row.artist && ` · ${row.artist}`}{reason && <span>{reason}</span>}</div>
++                        {group.id === "lyrics" && (
++                          <button type="button" className="btn-quiet" disabled={busy} onClick={() => checkFor(row)}>{t("Check the lyrics")}</button>
++                        )}
++                      </li>
++                    ))}
++                  </ul>
++                </section>
++              ))}
++            </div>
++            <div className="lib-prompt-actions">
++              <button type="button" className="btn-primary" onClick={closeDetails}>{t("Done")}</button>
++            </div>
++          </div>
++        </dialog>
++      )}
++      {details && details !== "unexported" && (
 +        <dialog
 +          ref={detailsDialog}
 +          className="lib-prompt confirm-dialog"
@@ -4366,80 +4378,53 @@ index 0000000..efacf4d
 +    </dialog>
 +  );
 +}
-diff --git a/src/pages/FreeMusic.jsx b/src/pages/FreeMusic.jsx
+diff --git a/src/pages/FolderPanel.jsx b/src/pages/FolderPanel.jsx
 new file mode 100644
-index 0000000..6ab594a
+index 0000000..532c8c5
 --- /dev/null
-+++ b/src/pages/FreeMusic.jsx
-@@ -0,0 +1,70 @@
-+import { useState } from "react";
++++ b/src/pages/FolderPanel.jsx
+@@ -0,0 +1,43 @@
 +import { t } from "../i18n/index.js";
-+import { getAutochartBridge } from "../services/runtimeBridge.js";
 +
-+const plain = (error) => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
-+const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
++const MARKS = {
++  music: (
++    <g fill="currentColor">
++      <circle cx="19" cy="33" r="3.6" /><circle cx="30" cy="31" r="3.6" />
++      <path d="M20.4 20.5 33.6 18v13h-2.4v-8l-8.4 1.6V33h-2.4z" />
++    </g>
++  ),
++  done: <path d="m16 27 6 6 11-12" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />,
++};
 +
-+/** Openly licensed music from Openverse, saved straight into the MP3 folder. */
-+export default function FreeMusic({ disabled, onAdded }) {
-+  const [term, setTerm] = useState("");
-+  const [results, setResults] = useState([]);
-+  const [message, setMessage] = useState("");
-+  const [adding, setAdding] = useState("");
-+  const [added, setAdded] = useState(() => new Set());
-+  const [searching, setSearching] = useState(false);
-+
-+  const search = async (event) => {
-+    event.preventDefault();
-+    if (!term.trim()) return;
-+    setSearching(true);
-+    setMessage(t("Searching…"));
-+    try {
-+      const found = await getAutochartBridge().batch.openSearch(term.trim());
-+      setResults(found);
-+      setMessage(found.length ? "" : t("Nothing found. Try other words."));
-+    } catch (error) {
-+      setMessage(t("The search failed: {reason}", { reason: plain(error) }));
-+    } finally {
-+      setSearching(false);
-+    }
-+  };
-+
-+  const add = async (track) => {
-+    setAdding(track.id);
-+    setMessage("");
-+    try {
-+      await getAutochartBridge().batch.openAdd(track.id);
-+      setAdded((ids) => new Set([...ids, track.id]));
-+      await onAdded();
-+    } catch (error) {
-+      setMessage(t("Couldn't add {title}: {reason}", { title: track.title, reason: plain(error) }));
-+    } finally {
-+      setAdding("");
-+    }
-+  };
-+
++/** One of the two folders: blue "in" holds the originals, green "out" the finished songs. */
++export default function FolderPanel({ kind, label, name, path, disabled, onChoose, children, actions }) {
 +  return (
-+    <details className="batch-free">
-+      <summary>{t("Find free music")}</summary>
-+      <form onSubmit={search}>
-+        <input value={term} aria-label={t("Song or artist")} placeholder={t("Song or artist")} onChange={(event) => setTerm(event.target.value)} />
-+        <button type="submit" className="btn-quiet" disabled={searching || !term.trim()}>{t("Search")}</button>
-+      </form>
-+      <p className="batch-hint">{t("Creative Commons music from independent artists, found through Openverse.")}</p>
-+      {message && <p className="batch-status" role="status">{message}</p>}
-+      {results.length > 0 && (
-+        <ul>
-+          {results.map((track) => (
-+            <li key={track.id}>
-+              <span><b>{track.title}</b> · {[track.artist, track.durationSec > 0 && length(track.durationSec), track.license].filter(Boolean).join(" · ")}</span>
-+              <button type="button" className="btn-quiet" disabled={disabled || Boolean(adding) || added.has(track.id)} onClick={() => add(track)}>
-+                {added.has(track.id) ? t("Added") : adding === track.id ? t("Adding…") : t("Add")}
-+              </button>
-+            </li>
-+          ))}
-+        </ul>
-+      )}
-+    </details>
++    <section className={`batch-folder is-${kind}`}>
++      <header>
++        <svg viewBox="0 0 48 48" aria-hidden="true">
++          <path d="M4 12a4 4 0 0 1 4-4h10l5 5h17a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" className="batch-folder-shape" />
++          {MARKS[kind === "in" ? "music" : "done"]}
++        </svg>
++        <div><small>{label}</small><h2>{name}</h2></div>
++      </header>
++      <p className="batch-path" title={path}>{path || t("Not chosen yet")}</p>
++      {children}
++      <div className="batch-folder-buttons">
++        <button type="button" className="btn-quiet" disabled={disabled} onClick={onChoose}>{path ? t("Change") : t("Choose folder")}</button>
++        {actions}
++      </div>
++    </section>
++  );
++}
++
++export function FolderArrow() {
++  return (
++    <div className="batch-folder-arrow">
++      <svg width="16" height="20" viewBox="0 0 16 20" aria-hidden="true">
++        <path d="M8 1v16M2 11l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
++      </svg>
++      {t("Chart, then export")}
++    </div>
 +  );
 +}
 diff --git a/src/pages/QueuePanel.jsx b/src/pages/QueuePanel.jsx
@@ -6786,10 +6771,10 @@ index 0000000..6f666f0
 +  }
 +}
 diff --git a/src/styles.css b/src/styles.css
-index 44f07b5..d841ee8 100644
+index 44f07b5..cdd4ed3 100644
 --- a/src/styles.css
 +++ b/src/styles.css
-@@ -10611,3 +10611,95 @@ html.is-dragging-take * { cursor: grabbing !important; }
+@@ -10611,3 +10611,122 @@ html.is-dragging-take * { cursor: grabbing !important; }
  .rb-missing-foot > button { justify-content: center; }
  .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
  .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
@@ -6801,20 +6786,47 @@ index 44f07b5..d841ee8 100644
 +.batch-card { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); border-radius: 12px; background: var(--surface-2); }
 +.batch-card h2 { margin: 0; font-size: 14px; }
 +.batch-card p { margin: 0; }
++.batch-folder { --folder: #5aa9f0; --folder-text: #5aa9f0; display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); border-radius: 12px; border-left: 5px solid var(--folder); background: var(--surface-2); }
++.batch-folder.is-out { --folder: #4fbf7a; --folder-text: #4fbf7a; }
++.ac-app[data-theme="light"] .batch-folder { --folder-text: #1b62a8; }
++.ac-app[data-theme="light"] .batch-folder.is-out { --folder-text: #1b7a43; }
++.batch-folder header { display: flex; align-items: center; gap: var(--sp-3); }
++.batch-folder header svg { width: 46px; height: 46px; flex: none; color: #10253c; }
++.batch-folder.is-out header svg { color: #0f2f1c; }
++.batch-folder-shape { fill: var(--folder); }
++.batch-folder h2 { margin: 0; font-size: 15px; }
++.batch-folder small { font-size: 12px; font-weight: 600; color: var(--folder-text); }
++.batch-folder p { margin: 0; }
++.batch-folder .batch-path { color: var(--text-faint); }
++.batch-folder .batch-count { font-size: 13px; font-weight: 600; }
++.batch-folder .batch-bar { width: 100%; height: 6px; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--rail-sel); }
++.batch-folder .batch-bar::-webkit-progress-bar { background: rgba(128, 128, 128, 0.35); }
++.batch-folder .batch-bar::-webkit-progress-value { background: var(--folder); }
++.batch-folder-buttons { display: flex; gap: var(--sp-2); }
++.batch-folder .btn-quiet { flex: 1; justify-content: center; padding-inline: 6px; white-space: nowrap; border: 1px solid var(--folder); color: var(--text); }
++.batch-why { display: flex; justify-content: space-between; align-items: center; padding: 0; font: inherit; font-size: 13px; text-align: left; color: var(--folder-text); background: none; border: 0; cursor: pointer; }
++.batch-why:hover { text-decoration: underline; }
++.batch-folder-arrow { display: flex; align-items: center; justify-content: center; gap: var(--sp-2); font-size: 12px; color: var(--text-faint); }
++.batch-blockers { max-height: 55vh; overflow: auto; display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); }
++.batch-blockers section { --tone: var(--text-faint); padding: var(--sp-3); border-radius: 10px; border-left: 4px solid var(--tone); background: var(--surface-2); }
++.batch-blockers .is-ok { --tone: #4fbf7a; }
++.batch-blockers .is-warn { --tone: #e08a5a; }
++.batch-blockers .is-bad { --tone: #e85060; }
++.batch-blockers header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
++.batch-blockers h3 { margin: 0; font-size: 14px; }
++.batch-blockers h3 span { margin-left: 4px; color: var(--text-faint); font-weight: 400; }
++.batch-blockers .btn-quiet { flex: none; border: 1px solid var(--tone); color: var(--text); }
++.batch-blockers ul { margin: var(--sp-2) 0 0; padding: 0; list-style: none; }
++.batch-blockers li { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: 4px 0; overflow-wrap: anywhere; }
++.batch-blockers li span { display: block; font-size: 12px; color: var(--text-faint); }
 +.batch-path { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 +.batch-hint { font-size: 12px; color: var(--text-faint); }
 +.batch-title { margin: 0; font-size: 20px; }
 +.batch-status { color: var(--text-faint); }
-+.batch-free { margin: 0 0 var(--sp-3); padding: var(--sp-3); border-radius: 12px; background: var(--surface-2); }
-+.batch-free summary { cursor: pointer; font-weight: 600; }
-+.batch-free form { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
-+.batch-free input { flex: 1; min-width: 0; padding: 8px 10px; font: inherit; color: inherit; background: transparent; border: 1px solid var(--text-faint); border-radius: 8px; }
-+.batch-free p { margin: var(--sp-2) 0 0; }
-+.batch-free ul { max-height: 260px; overflow: auto; margin: var(--sp-2) 0 0; padding: 0; list-style: none; }
-+.batch-free li { display: flex; align-items: center; gap: var(--sp-3); padding: 4px 0; }
-+.batch-free li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 +.batch-video-problems { margin: 0 0 var(--sp-3); padding: 0; list-style: none; color: var(--text-faint); font-size: 12px; }
-+.batch-found { display: flex; gap: var(--sp-2); }
++.batch-found { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
++.batch-found ~ .batch-progress:empty { display: none; }
++.batch-cover + .batch-song { min-width: 130px; }
 +.batch-found em { font-style: normal; font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid #e08a5a; white-space: nowrap; }
 +.batch-found em.is-ok { border-color: #4fbf7a; }
 +.batch-songs { max-height: 55vh; overflow: auto; }
