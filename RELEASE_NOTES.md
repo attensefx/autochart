@@ -1,11 +1,22 @@
-## 0.2.6
+## 0.2.7
 
-**Finished songs are ready for Guitar Hero's song list**
-- This happens on its own whenever Batch charting puts a song in your finished folder, so it travels with the song when you share it.
-- Previews start at the chorus, instead of a fixed point in the song.
-- Titles too long for Guitar Hero's song list are shortened with "...". The full title is kept in the song and still used by Autochart.
-- Songs with a file per instrument keep every file, so a missed note still mutes that instrument.
-- Those songs also get a preview.ogg: 30 seconds of the chorus with the whole band. Guitar Hero's current launcher can't play this file yet, so its previews of these songs will still be missing instruments for now.
+**A cleaner look**
+- The two folder pages, the playing style page and Start here are redesigned: one progress bar, one main button, simple song rows, and pictures in place of long text.
+- Click a count under the bar to see only those songs. Click a song to see what you can do with it.
+- Speed, playing style and tidy-up jobs are behind the Options button.
+- Clearer names: Song library, Single song editor, Fill in missing charts (was Batch charting), Chart from MP3s (was Quick chart) and Change playing style (was Chart Studio).
 
-**Songs you already exported**
-- A new button in the Completed charts panel, "Update songs for Guitar Hero", does the same for them. Old versions go to the Recycle Bin.
+**Charting**
+- Match the song: a new playing style that picks a feel for each song from its genre and how it plays.
+- Fine tune has two new settings: no green-orange swaps (or small steps only), and more variety when a bar keeps repeating.
+- Songs without drums, bass or guitar can be marked that way and exported.
+- When lyrics are wrong or missing, vocals can be written from the audio instead.
+
+**Exporting**
+- Exported songs are kept in your library, so you can change them and export them again. This uses extra disk space. Songs exported before this update can be added from Options.
+- If you change an exported song, Autochart asks whether to export it again.
+- Progress only shows on the page you started it from.
+- Autochart asks about playlist numbers, which put songs at the top of Guitar Hero's list, and can remove them so the list is alphabetical.
+
+**Faster**
+- Song details are looked up eight songs at a time.
