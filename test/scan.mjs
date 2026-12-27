@@ -1,0 +1,43 @@
+// Runs the scan on made-up songs and checks what the game would be told.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+const exe = process.argv[2]; const root = path.resolve("scan-work"); const songs = path.join(root, "songs"); const library = path.join(root, "library");
+fs.mkdirSync(library, { recursive: true });
+function wav(seconds, rate, hz) {
+  const n = seconds * rate; const b = Buffer.alloc(44 + n * 4);
+  b.write("RIFF"); b.writeUInt32LE(36 + n * 4, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(2, 22);
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 4, 28); b.writeUInt16LE(4, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(n * 4, 40);
+  for (let i = 0; i < n; i += 1) { const v = Math.round(Math.sin(2 * Math.PI * hz * i / rate) * 6000); b.writeInt16LE(v, 44 + i * 4); b.writeInt16LE(v, 46 + i * 4); }
+  return b;
+}
+const notes = Array.from({ length: 60 }, (_, i) => `  ${768 + i * 192} = N ${i % 5} 0`).join("\n");
+const chart = `[Song]\n{\n  Resolution = 192\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n}\n${["Expert", "Hard", "Medium", "Easy"].map((d) => `[${d}Single]\n{\n${notes}\n}`).join("\n")}\n`;
+const ini = (name) => `[song]\nname = ${name}\nartist = Test\npreview_start_time = 12000\n`;
+const files = (name, extra) => ({ "song.ini": Buffer.from(ini(name)), "notes.chart": Buffer.from(chart + `[Other${name.length}]\n{\n}\n`), "song.wav": wav(60, 44100, 220), "guitar.wav": wav(60, 44100, 440), ...extra });
+const folder = (name, list) => { fs.mkdirSync(path.join(songs, name), { recursive: true }); for (const [file, bytes] of Object.entries(list)) fs.writeFileSync(path.join(songs, name, file), bytes); };
+folder("With", files("With one", { "preview.wav": wav(30, 44100, 660) }));
+folder("Without", files("Without any", {}));
+folder("Rate", files("Another rate is not used", { "preview.wav": wav(30, 48000, 660) }));
+const whole = files("Whole song in one file!", { "preview.wav": wav(30, 44100, 660) }); delete whole["guitar.wav"]; folder("Whole", whole);
+// A .sng
+const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; }; const i32 = (n) => { const b = Buffer.alloc(4); b.writeInt32LE(n); return b; };
+const list = Object.entries(files("Packed", { "preview.wav": wav(30, 44100, 660) })).filter(([name]) => name !== "song.ini"); const mask = Buffer.from("0f1e2d3c4b5a69788796a5b4c3d2e1f0", "hex");
+const meta = Buffer.concat([u64(3), ...[["name", "Packed"], ["artist", "Test"], ["preview_start_time", "12000"]].flat().flatMap((text) => [i32(text.length), Buffer.from(text)])]);
+const indexSize = 8 + list.reduce((sum, [name]) => sum + 17 + name.length, 0); let at = 34 + meta.length + 8 + indexSize + 8; const index = [u64(list.length)];
+for (const [name, bytes] of list) { index.push(Buffer.from([name.length]), Buffer.from(name), u64(bytes.length), u64(at)); at += bytes.length; }
+fs.writeFileSync(path.join(songs, "Packed.sng"), Buffer.concat([Buffer.from("SNGPKG"), i32(1), mask, u64(meta.length), meta, u64(indexSize), ...index, u64(list.reduce((sum, [, bytes]) => sum + bytes.length, 0)), ...list.map(([, bytes]) => bytes.map((b, i) => b ^ mask[i & 15] ^ (i & 255)))]));
+
+const scan = () => { const out = execFileSync(exe, [songs, library], { encoding: "utf8" }).trim(); console.log(out); return out; };
+const read = () => new Map(fs.readFileSync(path.join(library, "library.txt"), "utf8").split("[song]").slice(1).map((block) => { const lines = block.trim().split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).trim()]); const get = (key) => lines.find(([name]) => name === key)?.[1]; return [get("title"), { start: get("preview_start"), stems: lines.filter(([key]) => key === "stem").map(([, value]) => value.split("|")[0]), parts: lines.filter(([key]) => key === "stem_part").length, file: lines.find(([key, value]) => key === "stem" && value.startsWith("preview|"))?.[1] }]; }));
+assert.match(scan(), /songs 5 converted 5 left out 0/); let now = read(); console.log([...now].map(([title, song]) => `  ${title}: start ${song.start}, ${song.stems.join("+")}`).join("\n"));
+assert.deepEqual([now.get("With one").start, now.get("With one").stems], ["0", ["song", "guitar", "preview"]]); assert.ok(now.get("With one").file.endsWith("preview.wav"));
+assert.deepEqual([now.get("Without any").start, now.get("Without any").stems], ["12000", ["song", "guitar"]]);
+assert.deepEqual([now.get("Another rate is not used").start, now.get("Another rate is not used").stems], ["12000", ["song", "guitar"]]);
+assert.deepEqual([now.get("Whole song in one file!").start, now.get("Whole song in one file!").stems], ["0", ["song", "preview"]]);
+assert.deepEqual([now.get("Packed").start, now.get("Packed").stems, now.get("Packed").parts], ["0", ["song", "guitar", "preview"], 3]);
+assert.match(scan(), /songs 5 converted 0 left out 0/, "nothing changed, nothing converted");
+// A preview added to a song already in the list is noticed.
+fs.writeFileSync(path.join(songs, "Without", "preview.wav"), wav(30, 44100, 660)); assert.match(scan(), /converted 1/); assert.equal(read().get("Without any").start, "0");
+console.log("scan test passed");

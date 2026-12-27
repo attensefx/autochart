@@ -1,0 +1,58 @@
+diff --git a/modules/guitar_hero/clonehero_import.cpp b/modules/guitar_hero/clonehero_import.cpp
+index 2d29780..f860b60 100644
+--- a/modules/guitar_hero/clonehero_import.cpp
++++ b/modules/guitar_hero/clonehero_import.cpp
+@@ -1864,6 +1864,7 @@ struct Work {
+   std::optional<FileSpan> chart_file;
+   Ini ini;
+   std::vector<std::pair<std::string, FileSpan>> stems;
++  std::optional<FileSpan> preview;  // the song's own recording for the song list (preview.ogg), if it has one
+   std::string audio_key;  // of a song without a drum chart
+   std::string drum_note;
+   std::optional<RockBandSong> rock_band;
+@@ -2206,6 +2207,14 @@ void LookHead(Work& w, bool ini) {
+       for (const FilePart& part : p.parts) w.audio_bytes += part.size;
+     }
+   }
++  // Not one of the stems: it is not part of what plays in the song.
++  for (const char* name : {"preview.ogg", "preview.opus", "preview.mp3", "preview.wav"}) {
++    if (const FileSpan* p = FileOf(w, name)) {
++      w.preview = *p;
++      AddStat(w, p->path, sng, true);
++      break;
++    }
++  }
+ }
+ 
+ // Then: whether it changed since the last scan and why. `left`: the songs left out before.
+@@ -2632,6 +2641,17 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+   const int seconds = int(audio.frames / audio.rate);
+   int preview = Number(Get(w.ini, "preview_start_time"), -1);
+   if (preview < 0 || preview >= seconds * 1000) preview = seconds * 300;  // none: at three tenths of the song
++  // The song's own recording for the list plays from its first moment. The game plays it at the song's rate.
++  bool own_preview = false;
++  if (w.preview) {
++    try {
++      const std::unique_ptr<AudioFile> file = AudioFile::Open(*w.preview);
++      own_preview = file && file->rate() == audio.rate && file->Frames() > 0;
++    } catch (const std::exception&) {
++    }
++    if (own_preview) preview = 0;
++    else Log("clone hero: %s: its preview file cannot be used", Utf8Of(w.folder).c_str());
++  }
+   const int level = Number(Get(w.ini, "diff_guitar"), -1);
+   const int guitar = c.parts & kChartGuitar ? Rating(level, c.guitar_rate) : 0;
+   int bass_level = Number(Get(w.ini, "diff_bass"), -1);
+@@ -2691,8 +2711,10 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+   b.Add("stamp", w.stamp);
+   SetVersions(b, w, kConverterVersion, kRockBandVersion, w.reuse_audio ? w.measured_was : kAudioMeasureVersion);
+   b.Add("file", file);
+-  for (const auto& [name, span] : w.stems) {
+-    const std::string playback = w.stems.size() == 1 ? "song" : name;
++  auto stems = w.stems;
++  if (own_preview) stems.emplace_back("preview", *w.preview);
++  for (const auto& [name, span] : stems) {
++    const std::string playback = w.stems.size() == 1 && name != "preview" ? "song" : name;
+     if (playback != name) b.Add("drum_stem", "1");
+     b.Add("stem", playback + "|" + Utf8Of(span.path));
+     if (!span.parts.empty()) {  // inside a .sng

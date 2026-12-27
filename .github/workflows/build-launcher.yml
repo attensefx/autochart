@@ -1,0 +1,46 @@
+name: Build the preview launcher
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [launcher]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      GAME: 7db54b949fe48572cfc7f9b878b1b5ba59f7f14a
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Get the project's source
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git init -q src && cd src
+          git remote add origin https://github.com/ElGuslml/GHWoR-Ultimate-Edition
+          git fetch -q --depth 1 origin "$GAME" && git checkout -q FETCH_HEAD
+          git submodule update --init --depth 1 recomp_launcher thirdparty/rexglue-sdk
+          git -C thirdparty/rexglue-sdk submodule update --init --depth 1 thirdparty/sdl3 thirdparty/imgui thirdparty/inja thirdparty/tomlplusplus
+          git -C recomp_launcher apply --verbose ../../preview.patch
+      - name: Build
+        shell: bash
+        run: |
+          clang --version | head -1
+          cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build out --target ghwor_launcher_dll scan_test
+          ls -la out/*.dll out/*.exe out/sdl3/*.dll
+      - name: Scan songs with it
+        shell: bash
+        run: |
+          cp out/sdl3/SDL3.dll out/ 2>/dev/null || true
+          node test/scan.mjs out/scan_test.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gxnova-preview
+          path: out/gxnova.dll
