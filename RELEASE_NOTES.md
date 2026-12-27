@@ -1,15 +1,10 @@
-## 0.0.18
+## 0.0.19
 
-**New folder design**
-- The blue folder holds your originals and the green folder holds your finished charts, on both Quick chart and Batch charting.
-- Each folder shows its song count, and the finished folder has a progress bar for exported songs.
+**Quick chart no longer charts a song twice**
+- MP3s whose song is already in your finished folder are marked **Already charted**, show the charts they have, and are skipped by Chart MP3 files and Get details.
+- Songs are matched even when the names differ a little, such as "(Official Video)" or "feat." in the title. Live, acoustic and remix versions count as separate songs.
+- A badly named file is checked again once its real title has been found online, before anything is charted.
+- Works with songs that someone else charted, and when your songs folder and finished folder are the same shared folder.
 
-**See why a song is not exported**
-- A new link under the progress bar lists the songs that are not exported, grouped by reason, usually with a button to fix it.
-
-**Removed**
-- Find free music is gone from Quick chart. Songs already added stay in your MP3 folder.
-
-**Fixed**
-- Song titles on Quick chart no longer get squashed once a song has been charted.
-- The list of missing charts is shorter: a fully missing instrument is named once instead of listing every difficulty.
+**Chart again**
+- A new button on those songs lets you chart one from its audio again. Scan folder undoes it if the song has not been charted yet.
