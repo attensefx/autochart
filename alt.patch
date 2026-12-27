@@ -567,7 +567,7 @@ index fb1c1cf..e31a8d3 100644
  
    return { request };
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..e7f9ca3 100644
+index b628015..9643b18 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
 @@ -42,6 +42,13 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
@@ -575,7 +575,7 @@ index b628015..e7f9ca3 100644
  const usageCountsModule = require("./usageCounts.cjs");
  const feedbackModule = require("./feedback.cjs");
 +const { createBatchFolder, overlapping, removeVideos } = require("./batchFolder.cjs");
-+const { replaceOriginal, swapIn } = require("./replaceOriginal.cjs");
++const { replaceOriginal, swapIn, throwAway } = require("./replaceOriginal.cjs");
 +const { finishSong, finishFiles } = require("./finishSong.cjs");
 +const { watchXInput } = require("./xinputReader.cjs");
 +const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
@@ -619,7 +619,7 @@ index b628015..e7f9ca3 100644
      downloadFile: assetInstaller.downloadFile,
      readSettings: readAppSettings,
      onChange: sendUpdateState,
-@@ -840,6 +854,97 @@ function registerIpcHandlers() {
+@@ -840,6 +854,104 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -629,7 +629,9 @@ index b628015..e7f9ca3 100644
 +  const sameFolder = (a, b) => Boolean(a && b) && path.relative(path.resolve(a), path.resolve(b)) === "";
 +  const replacing = async () => sameFolder(await batchFolders.finished.folder(), await batchFolders.songs.folder());
 +  // Asked twice by the page: finished songs overwrite the originals.
-+  ipcMain.handle("batch:replaceOriginals", async () => batchFolders.finished.setFolder(await batchFolders.songs.folder()));
++  ipcMain.handle("batch:replaceOriginals", async (_event, kind) => (kind === "songs"
++    ? batchFolders.songs.setFolder(await batchFolders.finished.folder())
++    : batchFolders.finished.setFolder(await batchFolders.songs.folder())));
 +  let stopXInput = null;
 +  const endXInput = () => {
 +    stopXInput?.();
@@ -658,6 +660,7 @@ index b628015..e7f9ca3 100644
 +    if (result.canceled || !result.filePaths[0]) return false;
 +    // The songs folder itself can only be picked through "replace originals".
 +    if (kind === "finished" && sameFolder(result.filePaths[0], await batchFolders.songs.folder())) return "same";
++    if (kind === "songs" && !(await replacing()) && sameFolder(result.filePaths[0], await batchFolders.finished.folder())) return "same";
 +    // Moving the songs folder ends replacing: the old one mustn't become the output.
 +    if (kind === "songs" && !sameFolder(result.filePaths[0], await batchFolders.songs.folder()) && await replacing()) {
 +      await batchFolders.finished.setFolder("");
@@ -674,7 +677,11 @@ index b628015..e7f9ca3 100644
 +  ipcMain.handle("batch:list", (_event, kind) => batchFolder(kind).list());
 +  ipcMain.handle("batch:read", (_event, relative, kind) => batchFolder(kind).read(relative));
 +  // To the Recycle Bin, so a wrong pick can be undone.
-+  ipcMain.handle("batch:trash", async (_event, relative) => shell.trashItem(await batchFolders.songs.resolveInside(relative)));
++  ipcMain.handle("batch:trash", async (_event, relative, kind) => throwAway({
++    file: await batchFolders[kind === "mp3" ? "mp3" : "songs"].resolveInside(relative),
++    keepFolder: replacedFolder(),
++    trash: (file) => shell.trashItem(file),
++  }));
 +  // Previews and titles for the Guitar Hero launcher. A song that can't be read
 +  // stays as it was exported, and the page keeps offering to fix it.
 +  const finishWork = () => path.join(app.getPath("temp"), "autochart-finish");
@@ -717,7 +724,7 @@ index b628015..e7f9ca3 100644
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1333,6 +1438,38 @@ function registerIpcHandlers() {
+@@ -1333,6 +1445,38 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
@@ -756,7 +763,7 @@ index b628015..e7f9ca3 100644
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1379,6 +1516,8 @@ function registerIpcHandlers() {
+@@ -1379,6 +1523,8 @@ function registerIpcHandlers() {
      } catch (err) {
        throw await annotateWriteFailure(err, exportGrant.folder);
      }
@@ -765,7 +772,7 @@ index b628015..e7f9ca3 100644
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1703,7 +1842,7 @@ function createWindow() {
+@@ -1703,7 +1849,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -889,7 +896,7 @@ index 0000000..65b8c6b
 +
 +module.exports = { createMediaLookup };
 diff --git a/electron/preload.cjs b/electron/preload.cjs
-index a116268..817b1c6 100644
+index a116268..537b0f4 100644
 --- a/electron/preload.cjs
 +++ b/electron/preload.cjs
 @@ -188,6 +188,35 @@ contextBridge.exposeInMainWorld("autochart", {
@@ -913,8 +920,8 @@ index a116268..817b1c6 100644
 +    folder: (kind) => invoke("batch:folder", kind),
 +    list: (kind) => invoke("batch:list", kind),
 +    read: (relative, kind) => invoke("batch:read", relative, kind),
-+    trash: (relative) => invoke("batch:trash", relative),
-+    replaceOriginals: () => invoke("batch:replaceOriginals"),
++    trash: (relative, kind) => invoke("batch:trash", relative, kind),
++    replaceOriginals: (kind) => invoke("batch:replaceOriginals", kind),
 +    replaceOriginal: (relative, songId, versionId, options) => invoke("batch:replaceOriginal", relative, songId, versionId, options),
 +    copyFinished: (relative, options) => invoke("batch:copyFinished", relative, options),
 +    finishSong: (relative, options) => invoke("batch:finishSong", relative, options),
@@ -930,10 +937,10 @@ index a116268..817b1c6 100644
      request: (name, params) => invoke("lyrics:request", name, params),
 diff --git a/electron/replaceOriginal.cjs b/electron/replaceOriginal.cjs
 new file mode 100644
-index 0000000..df1a001
+index 0000000..5607a27
 --- /dev/null
 +++ b/electron/replaceOriginal.cjs
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,181 @@
 +// Batch charting's "replace originals": puts the newly charted version where the
 +// original song is. As little as possible changes (the chart and its song.ini
 +// entries), a song that would lose a track or a stem is left alone, and the old
@@ -1040,18 +1047,22 @@ index 0000000..df1a001
 +  }
 +}
 +
++/** To the Recycle Bin. Drives without one (Google Drive) get a copy kept elsewhere. */
++async function throwAway({ file, keepFolder, trash }) {
++  try {
++    await trash(file);
++  } catch {
++    await fs.mkdir(keepFolder, { recursive: true });
++    await fs.cp(file, await freeName(keepFolder, path.basename(file)), { recursive: true });
++    await fs.rm(file, { recursive: true, force: true });
++  }
++}
++
 +/** Puts `next` where `original` is, the old version going to the Recycle Bin. */
 +async function swapIn({ original, next, work, keepFolder, trash }) {
 +  const spare = path.join(work, "spare");
 +  await fs.cp(original, spare, { recursive: true });
-+  try {
-+    await trash(original);
-+  } catch {
-+    // Some drives have no Recycle Bin: keep the old version elsewhere.
-+    await fs.mkdir(keepFolder, { recursive: true });
-+    await fs.cp(original, await freeName(keepFolder, path.basename(original)), { recursive: true });
-+    await fs.rm(original, { recursive: true, force: true });
-+  }
++  await throwAway({ file: original, keepFolder, trash });
 +  try {
 +    await fs.cp(next, original, { recursive: true });
 +  } catch (error) {
@@ -1110,7 +1121,7 @@ index 0000000..df1a001
 +  return new Map([...files].filter(([name]) => CHART.test(name) || AUDIO.test(name)));
 +}
 +
-+module.exports = { replaceOriginal, swapIn, tracksOf };
++module.exports = { replaceOriginal, swapIn, throwAway, tracksOf };
 diff --git a/electron/songChorus.cjs b/electron/songChorus.cjs
 new file mode 100644
 index 0000000..71e270f
@@ -1547,7 +1558,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..3b8a366 100644
+index d91adb4..76d2b96 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -1555,7 +1566,7 @@ index d91adb4..3b8a366 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended-alt",
-+  "version": "0.2.7",
++  "version": "0.2.8",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -1563,12 +1574,12 @@ index d91adb4..3b8a366 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended-alt",
-+      "version": "0.2.7",
++      "version": "0.2.8",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..168188b 100644
+index 81301b9..bfd8c3e 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -1577,7 +1588,7 @@ index 81301b9..168188b 100644
 +  "name": "autochart-extended-alt",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.2.7",
++  "version": "0.2.8",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -1607,8 +1618,16 @@ index 81301b9..168188b 100644
        "shared/generatedVersion.js",
        "shared/chartProvenance.js",
        "shared/finalSlots.js",
+@@ -163,6 +164,7 @@
+       "shared/takeMerge.js",
+       "shared/songIni.js",
+       "shared/jaLyrics.js",
++      "shared/lyricText.js",
+       "shared/chartMidi.js",
+       "shared/vocalsExport.js",
+       "shared/stemSplit.js",
 diff --git a/scripts/assert-package-contents.cjs b/scripts/assert-package-contents.cjs
-index affc85f..dee6a13 100644
+index affc85f..0cdd68b 100644
 --- a/scripts/assert-package-contents.cjs
 +++ b/scripts/assert-package-contents.cjs
 @@ -179,6 +179,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
@@ -1619,6 +1638,14 @@ index affc85f..dee6a13 100644
      "shared/generatedVersion.js",
      "shared/chartProvenance.js",
      "shared/finalSlots.js",
+@@ -191,6 +192,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
+     "shared/partTracks.js",
+     "shared/songIni.js",
+     "shared/jaLyrics.js",
++    "shared/lyricText.js",
+     "shared/chartMidi.js",
+     "shared/vocalsExport.js",
+     "shared/stemSplit.js",
 diff --git a/scripts/test-chart-studio.mjs b/scripts/test-chart-studio.mjs
 new file mode 100644
 index 0000000..b60b560
@@ -2596,6 +2623,62 @@ index 0000000..d344a31
 +  if (!assembled?.vocals?.present) out.vocals = { difficulties: ["expert"] };
 +  return out;
 +}
+diff --git a/shared/lyricText.js b/shared/lyricText.js
+new file mode 100644
+index 0000000..9b19daf
+--- /dev/null
++++ b/shared/lyricText.js
+@@ -0,0 +1,50 @@
++// Lyrics from the web can hold letters that only look right: a Cyrillic "е" in "the",
++// curly quotes, long dashes. Guitar Hero's lyric font doesn't have them, and its
++// launcher then leaves out the song's whole vocals.
++const LOOKALIKES = {
++  а: "a", в: "b", с: "c", ԁ: "d", е: "e", һ: "h", і: "i", ј: "j", к: "k", ӏ: "l", м: "m", н: "h", о: "o", р: "p", ѕ: "s", т: "t", у: "y", х: "x", ѵ: "v", ԝ: "w",
++  А: "A", В: "B", С: "C", Е: "E", Н: "H", І: "I", Ј: "J", К: "K", М: "M", О: "O", Р: "P", Ѕ: "S", Т: "T", У: "Y", Х: "X",
++  Α: "A", Β: "B", Ε: "E", Ζ: "Z", Η: "H", Ι: "I", Κ: "K", Μ: "M", Ν: "N", Ο: "O", Ρ: "P", Τ: "T", Υ: "Y", Χ: "X", ο: "o", ν: "v",
++};
++const SIGNS = [[/[\u2018\u2019\u201b\u02bc\u2032\u00b4`]/g, "'"], [/[\u201c\u201d\u201e\u2033"]/g, ""], [/[\u2012-\u2015\u2212]/g, " "], [/\u2026/g, "..."],
++  [/[\u2010\u2011]/g, "-"], [/[\u00a0\u2000-\u200a\u202f\u3000]/g, " "], [/[\u200b-\u200f\u2060\ufeff\u2669-\u266c]/g, ""]];
++
++const isLookalike = (char) => Object.hasOwn(LOOKALIKES, char);
++
++/** Whether `text` is written in Latin letters, whatever stray lookalikes it has. */
++export function isLatin(text) {
++  let latin = 0;
++  let other = 0;
++  for (const char of String(text)) {
++    if (/\p{Script=Latin}/u.test(char)) latin += 1;
++    else if (/\p{L}/u.test(char) && !isLookalike(char)) other += 1;
++  }
++  return latin > 0 && other === 0;
++}
++
++/** One lyric in letters the game has. Only for lyrics that are Latin as a whole. */
++export function plainLyric(text) {
++  let out = String(text ?? "");
++  for (const [found, instead] of SIGNS) out = out.replace(found, instead);
++  out = [...out].map((char) => {
++    if (isLookalike(char)) return LOOKALIKES[char];
++    // Letters past Latin-1 lose their accent: "ś" to "s".
++    return char.codePointAt(0) > 0xff ? char.normalize("NFD").replace(/\p{M}/gu, "") : char;
++  }).join("");
++  return out;
++}
++
++/** A vocals take's lines with plain lyrics; the same object when nothing changes. */
++export function plainVocals(vocals) {
++  const lines = Array.isArray(vocals?.lines) ? vocals.lines : [];
++  if (!isLatin(lines.flatMap((line) => (line.notes || []).map((note) => note[3] ?? "")).join(" "))) return vocals;
++  let changed = false;
++  const next = lines.map((line) => ({ ...line, notes: (line.notes || []).map((note) => {
++    const lyric = String(note[3] ?? "");
++    const plain = plainLyric(lyric).replace(/\s+(?=[-=#^,.!?]*$)/, "").trim();
++    if (plain === lyric.trim() || lyric === "") return note;
++    changed = true;
++    return [note[0], note[1], note[2], plain, ...note.slice(4)];
++  }) }));
++  return changed ? { ...vocals, lines: next } : vocals;
++}
 diff --git a/shared/lyricsMatch.js b/shared/lyricsMatch.js
 new file mode 100644
 index 0000000..7d7d7c5
@@ -2911,6 +2994,27 @@ index 0000000..03b1af7
 +  lines.sort((a, b) => a.tick - b.tick || a.order - b.order);
 +  return lines.map((line) => `  ${line.tick} = ${line.text}`);
 +}
+diff --git a/shared/vocalsExport.js b/shared/vocalsExport.js
+index f3554dc..2ae74de 100644
+--- a/shared/vocalsExport.js
++++ b/shared/vocalsExport.js
+@@ -9,6 +9,7 @@
+ import { cleanStarPower, sortTrackLines } from "./chartWriter.js";
+ import { VOCALS_TRACK, base64ToBytes, chartToMidi, retimeMidiTrack } from "./chartMidi.js";
+ import { applyLyricScript, isJapaneseText } from "./jaLyrics.js";
++import { plainVocals } from "./lyricText.js";
+ import { chartTiming, exportedVocalsTake, importedSource, msToTick, tempoTiming, tickToMs } from "./partTracks.js";
+ import { versionLeadInMs } from "./projectFile.js";
+ 
+@@ -83,7 +84,7 @@ function linePhrases(line, timing) {
+ export function exportedVocals(record, chartText, leadInMs = 0, options = {}) {
+   const slotted = slottedVocals(record);
+   if (!slotted) return null;
+-  const vocals = scripted(record, slotted.vocals);
++  const vocals = plainVocals(scripted(record, slotted.vocals));
+   const rawLines = Array.isArray(slotted.vocals?.lines) ? slotted.vocals.lines : [];
+   const from = vocalsTiming(vocals);
+   const to = chartTiming(chartText);
 diff --git a/shared/vocalsRepair.js b/shared/vocalsRepair.js
 new file mode 100644
 index 0000000..7725f47
@@ -2932,7 +3036,7 @@ index 0000000..7725f47
 +  return { ...vocals, slots };
 +}
 diff --git a/src/App.jsx b/src/App.jsx
-index c7b4ae7..6ae98ed 100644
+index c7b4ae7..e496a66 100644
 --- a/src/App.jsx
 +++ b/src/App.jsx
 @@ -11,7 +11,10 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
@@ -2984,7 +3088,7 @@ index c7b4ae7..6ae98ed 100644
                onVideoRequestHandled={() => setVideoRequest(null)}
              />
            ))}
-+          {!isWebApp() && <BatchChart active={page === "batch" || page === "quick"} view={page} onOpenSong={async (songId) => {
++          {!isWebApp() && <BatchChart active={page === "batch" || page === "quick"} view={page} onProjectDeleted={handleProjectDeleted} onOpenSong={async (songId) => {
 +            const record = await getSongRecord(songId);
 +            if (record) handleImport(await recordToImported(record));
 +          }} />}
@@ -3089,10 +3193,10 @@ index 35e0831..402888e 100644
        window.removeEventListener("gamepaddisconnected", scan);
      };
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..3faf0fc 100644
+index 449b858..8c52956 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
-@@ -686,6 +686,83 @@ export default {
+@@ -686,6 +686,80 @@ export default {
  
    // Library and queue
    "Add all": "Agregar todas",
@@ -3110,12 +3214,9 @@ index 449b858..3faf0fc 100644
 +  "Replacing {title}…": "Reemplazando {title}…",
 +  "Couldn't replace the original: {reason}": "No se pudo reemplazar el original: {reason}",
 +  "Are you sure?": "¿Seguro?",
-+  "That's your songs folder": "Esa es tu carpeta de canciones",
 +  "This can't be undone in Autochart. Charted songs, including ones already finished, overwrite your originals. Old versions go to the Recycle Bin, or to Documents if that drive has none.": "Esto no se puede deshacer en Autochart. Las canciones charteadas, incluidas las ya terminadas, sobrescriben tus originales. Las versiones anteriores van a la Papelera, o a Documentos si esa unidad no tiene.",
-+  "Choose a different folder to keep your originals as a back-up, or replace your original files with the finished ones.": "Elige otra carpeta para conservar tus originales como copia de seguridad, o reemplaza tus archivos originales por los terminados.",
 +  "Their background videos are removed too.": "Sus videos de fondo también se eliminan.",
 +  "Replace my files": "Reemplazar mis archivos",
-+  "Replace all existing files": "Reemplazar los archivos existentes",
 +  "Change folder": "Cambiar carpeta",
 +  "Cancelling…": "Cancelando…",
 +  "Export paused at {done} of {total}": "Exportación en pausa en {done} de {total}",
@@ -3176,7 +3277,7 @@ index 449b858..3faf0fc 100644
    "Add {title} to favorites": "Agregar {title} a favoritos",
    "Add to favorites": "Agregar a favoritos",
    "Add to the queue": "Agregar a la fila",
-@@ -939,7 +1016,6 @@ export default {
+@@ -939,7 +1013,6 @@ export default {
    "Fretformer 2 is here": "Llegó Fretformer 2",
    "Full release notes": "Notas completas de la versión",
    "Install and restart": "Instalar y reiniciar",
@@ -3184,7 +3285,7 @@ index 449b858..3faf0fc 100644
    "Light mode": "Modo claro",
    "{model} is ready": "{model} está listo",
    "Move, add and delete notes on the Edit tab.": "Mueve, agrega y borra notas en la pestaña Editar.",
-@@ -957,7 +1033,6 @@ export default {
+@@ -957,7 +1030,6 @@ export default {
    "Pick your {library} songs folder to save this chart. You only need to do this once.": "Elige tu carpeta de canciones de {library} para guardar este chart. Solo tienes que hacerlo una vez.",
    "Preparing download": "Preparando la descarga",
    "Primary navigation": "Navegación principal",
@@ -3192,7 +3293,7 @@ index 449b858..3faf0fc 100644
    "Projects come back": "Los proyectos vuelven",
    "Restart to update": "Reiniciar para actualizar",
    "Sections": "Secciones",
-@@ -1033,7 +1108,6 @@ export default {
+@@ -1033,7 +1105,6 @@ export default {
    "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "Se descargó {file}. Descomprímelo en tu carpeta de canciones de Clone Hero o YARG.",
    "Downloading {model}.": "Descargando {model}.",
    "Downloads the first time you use it.": "Se descarga la primera vez que lo uses.",
@@ -3200,7 +3301,7 @@ index 449b858..3faf0fc 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "El chart final necesita un solo mapa de tiempos. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "El chart final necesita un solo audio de origen. Antes de exportar, asigna tomas generadas con el mismo silencio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "El chart final necesita un solo audio de origen. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +1995,24 @@ export default {
+@@ -1921,4 +1992,24 @@ export default {
    "Rock Band 3 · PS3 songs": "Canciones de Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Elige la carpeta de canciones de Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "No se pudo abrir la exportación de vídeo. Recarga Autochart e inténtalo de nuevo.",
@@ -3226,10 +3327,10 @@ index 449b858..3faf0fc 100644
 +  "it has no sound": "no tiene sonido",
  };
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..c3758c1 100644
+index 612180e..b91bf4a 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
-@@ -686,6 +686,83 @@ export default {
+@@ -686,6 +686,80 @@ export default {
  
    // Library and queue
    "Add all": "Adicionar todas",
@@ -3247,12 +3348,9 @@ index 612180e..c3758c1 100644
 +  "Replacing {title}…": "Substituindo {title}…",
 +  "Couldn't replace the original: {reason}": "Não foi possível substituir o original: {reason}",
 +  "Are you sure?": "Tem certeza?",
-+  "That's your songs folder": "Essa é a sua pasta de músicas",
 +  "This can't be undone in Autochart. Charted songs, including ones already finished, overwrite your originals. Old versions go to the Recycle Bin, or to Documents if that drive has none.": "Isso não pode ser desfeito no Autochart. As músicas chartadas, inclusive as já prontas, sobrescrevem os originais. As versões antigas vão para a Lixeira, ou para Documentos se a unidade não tiver uma.",
-+  "Choose a different folder to keep your originals as a back-up, or replace your original files with the finished ones.": "Escolha outra pasta para manter os originais como backup, ou substitua seus arquivos originais pelos prontos.",
 +  "Their background videos are removed too.": "Os vídeos de fundo delas também são removidos.",
 +  "Replace my files": "Substituir meus arquivos",
-+  "Replace all existing files": "Substituir os arquivos existentes",
 +  "Change folder": "Mudar pasta",
 +  "Cancelling…": "Cancelando…",
 +  "Export paused at {done} of {total}": "Exportação pausada em {done} de {total}",
@@ -3313,7 +3411,7 @@ index 612180e..c3758c1 100644
    "Add {title} to favorites": "Adicionar {title} aos favoritos",
    "Add to favorites": "Adicionar aos favoritos",
    "Add to the queue": "Colocar na fila",
-@@ -939,7 +1016,6 @@ export default {
+@@ -939,7 +1013,6 @@ export default {
    "Fretformer 2 is here": "Chegou o Fretformer 2",
    "Full release notes": "Notas completas da versão",
    "Install and restart": "Instalar e reiniciar",
@@ -3321,7 +3419,7 @@ index 612180e..c3758c1 100644
    "Light mode": "Modo claro",
    "{model} is ready": "O {model} está pronto",
    "Move, add and delete notes on the Edit tab.": "Mova, adicione e apague notas na aba Editar.",
-@@ -957,7 +1033,6 @@ export default {
+@@ -957,7 +1030,6 @@ export default {
    "Pick your {library} songs folder to save this chart. You only need to do this once.": "Escolha sua pasta de músicas do {library} para salvar este chart. Você só precisa fazer isso uma vez.",
    "Preparing download": "Preparando o download",
    "Primary navigation": "Navegação principal",
@@ -3329,7 +3427,7 @@ index 612180e..c3758c1 100644
    "Projects come back": "Os projetos voltam",
    "Restart to update": "Reiniciar para atualizar",
    "Sections": "Seções",
-@@ -1033,7 +1108,6 @@ export default {
+@@ -1033,7 +1105,6 @@ export default {
    "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "{file} baixado. Descompacte na sua pasta de músicas do Clone Hero ou YARG.",
    "Downloading {model}.": "Baixando o {model}.",
    "Downloads the first time you use it.": "É baixado na primeira vez que você usar.",
@@ -3337,7 +3435,7 @@ index 612180e..c3758c1 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "O chart final precisa de um único mapa de batidas. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "O chart final precisa de um único áudio de origem. Antes de exportar, atribua takes gerados com o mesmo silêncio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "O chart final precisa de um único áudio de origem. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +1995,24 @@ export default {
+@@ -1921,4 +1992,24 @@ export default {
    "Rock Band 3 · PS3 songs": "Músicas do Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Escolha a pasta de músicas do Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "Não foi possível abrir a exportação de vídeo. Recarregue o Autochart e tente novamente.",
@@ -3457,10 +3555,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..a8bdb63
+index 0000000..8784cd2
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1599 @@
+@@ -0,0 +1,1716 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import { StatusMark } from "./studio/Glyphs.jsx";
@@ -3480,13 +3578,13 @@ index 0000000..a8bdb63
 +import { sngWithoutVideo } from "../services/sngStrip.js";
 +import { importSongFolders } from "../services/songImport.js";
 +import { listGenerators } from "../services/generation.js";
-+import { getAllSongRecords, getSongRecord, readSongAudioSeconds, recordToCard, updateSongRecord } from "../services/songLibrary.js";
++import { deleteProjectRecord, getAllSongRecords, getProjectDeletionDetails, getSongRecord, readSongAudioSeconds, recordToCard, updateSongRecord } from "../services/songLibrary.js";
 +import { rbMissingForRecord } from "../services/rbExportCheck.js";
 +import { exportMark } from "../services/songChanges.js";
 +import { findSongLyrics, lookupSong } from "../services/lyricsLookup.js";
 +import {
 +  QUEUE_PARTS, exportSongsTo, getQueue, itemPercent, setQueueSettings, stopQueue, togglePauseAfterSong, queueApprovedVocals, queueMissingSongs, fillFromExpert, queuePartAvailable, queueSummary, replaceSong, runExport, toggleExportPause, cancelExport,
-+  queueHeardVocals, saveBatchLyrics, setQueueManifest, setQueuePartSettings, startQueue, subscribeQueue,
++  queueHeardVocals, removeFromQueue, saveBatchLyrics, setQueueManifest, setQueuePartSettings, startQueue, subscribeQueue,
 +} from "../services/generationQueue.js";
 +import { repairedVocals } from "../../shared/vocalsRepair.js";
 +import { fillMissingOverrides } from "../../shared/fillMissing.js";
@@ -3495,6 +3593,8 @@ index 0000000..a8bdb63
 +const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
 +// How many songs are looked up online at once.
 +const LOOKUPS = 8;
++// Raised when songs are written differently, so exported ones are compared again.
++const MARK = 2;
 +const PARTS = [["guitar", "Guitar"], ["drums", "Drums"], ["bass", "Bass"], ["vocals", "Vocals"]];
 +const TONES = [["easy", "green", "Easy"], ["medium", "amber", "Medium"], ["hard", "peach", "Hard"], ["expert", "red", "Expert"]];
 +const KEEP_NUMBERS = "autochart.batch.keepNumbers";
@@ -3535,9 +3635,9 @@ index 0000000..a8bdb63
 +function loadSaved() {
 +  try {
 +    const saved = JSON.parse(localStorage.getItem(STORE) || "{}");
-+    return { imported: saved.imported || [], review: saved.review || [], problems: saved.problems || {}, sent: saved.sent || [], ignored: saved.ignored || [], dirty: saved.dirty || [], again: saved.again || [], leftOut: saved.leftOut || [], marks: saved.marks || [] };
++    return { imported: saved.imported || [], review: saved.review || [], problems: saved.problems || {}, sent: saved.sent || [], ignored: saved.ignored || [], dirty: saved.dirty || [], again: saved.again || [], leftOut: saved.leftOut || [], marks: saved.marks || [], hidden: saved.hidden || [] };
 +  } catch {
-+    return { imported: [], review: [], problems: {}, sent: [], ignored: [], dirty: [], again: [], leftOut: [], marks: [] };
++    return { imported: [], review: [], problems: {}, sent: [], ignored: [], dirty: [], again: [], leftOut: [], marks: [], hidden: [] };
 +  }
 +}
 +
@@ -3608,7 +3708,7 @@ index 0000000..a8bdb63
 +
 +// Two tabs, one component, so they share the queue bookkeeping: `view` is
 +// "batch" (the songs folder) or "quick" (the MP3 folder).
-+export default function BatchChart({ active, view, onOpenSong }) {
++export default function BatchChart({ active, view, onOpenSong, onProjectDeleted }) {
 +  const quick = view === "quick";
 +  const queue = useSyncExternalStore(subscribeQueue, getQueue);
 +  const [rows, setRows] = useState([]);
@@ -3637,6 +3737,8 @@ index 0000000..a8bdb63
 +  const noPart = (row, part) => leftOutRef.current.has(`${row.key}|${part}`);
 +  // The parts of a song that should be charted: every instrument it has.
 +  const full = (row, part) => noPart(row, part) || DIFFICULTIES.every((d) => row.filled[part][d]);
++  // Whether guitar, bass or drums has nothing at all, or only some difficulties.
++  const missesParts = (row) => ["guitar", "bass", "drums"].some((part) => !full(row, part));
 +  const needs = (row) => Boolean(row.filled) && QUEUE_PARTS.some((part) => !full(row, part));
 +  // The list can show one kind of song: "done", "ready", "todo", "busy" or "help".
 +  const [filters, setFilters] = useState({});
@@ -3648,6 +3750,13 @@ index 0000000..a8bdb63
 +  useEffect(() => {
 +    if (optionsOpen && active && !optionsDialog.current?.open) optionsDialog.current?.showModal();
 +  }, [optionsOpen, active]);
++  // Files taken off the lists, by row key, and the songs being asked about.
++  const hidden = useRef(new Set(loadSaved().hidden));
++  const [goodbye, setGoodbye] = useState(null);
++  const goodbyeDialog = useRef(null);
++  useEffect(() => {
++    if (goodbye && active && !goodbyeDialog.current?.open) goodbyeDialog.current?.showModal();
++  }, [goodbye, active]);
 +  // While the duplicates list is open: the keys ticked for removal.
 +  const [removing, setRemoving] = useState(null);
 +  const duplicatesDialog = useRef(null);
@@ -3661,6 +3770,7 @@ index 0000000..a8bdb63
 +  // Picking the songs folder as the finished one: "ask", then "sure".
 +  const [replaceStep, setReplaceStep] = useState("");
 +  const replaceDialog = useRef(null);
++  const oneFolderFrom = useRef("finished");
 +  useEffect(() => {
 +    if (replaceStep && !replaceDialog.current?.open) replaceDialog.current?.showModal();
 +    if (!replaceStep) replaceDialog.current?.close();
@@ -3745,7 +3855,9 @@ index 0000000..a8bdb63
 +        ? source.filter((other) => !other.mp3).map((other) => ({ title: other.title, artist: other.artist, filled: other.disk }))
 +        : source.values()) };
 +    }
-+    return findCharted(chartedIndex.current.index, row);
++    // One with whole instruments missing isn't done yet.
++    const found = findCharted(chartedIndex.current.index, row);
++    return found && missesParts({ ...row, filled: found.filled }) ? null : found;
 +  };
 +  // Whether a song is missing anything that's picked.
 +  const wanted = (row) => Boolean(row.filled) && !chartedBefore(row) && picked.parts.some((part) => (part === "vocals"
@@ -3757,7 +3869,7 @@ index 0000000..a8bdb63
 +
 +  const persist = (nextReview = reviewRef.current) => {
 +    try {
-+      localStorage.setItem(STORE, JSON.stringify({ imported: [...imported.current], review: nextReview, problems: problemsRef.current, sent: [...sent.current], ignored: [...ignoredRef.current], dirty: [...dirty.current], again: [...again.current], leftOut: [...leftOutRef.current], marks: [...marks.current] }));
++      localStorage.setItem(STORE, JSON.stringify({ imported: [...imported.current], review: nextReview, problems: problemsRef.current, sent: [...sent.current], ignored: [...ignoredRef.current], dirty: [...dirty.current], again: [...again.current], leftOut: [...leftOutRef.current], marks: [...marks.current], hidden: [...hidden.current] }));
 +    } catch {
 +      // Without storage the list just doesn't survive a restart.
 +    }
@@ -3842,7 +3954,7 @@ index 0000000..a8bdb63
 +      const songs = await listSongs(bridge);
 +      const mp3s = bridge.folder ? await listMp3s(bridge) : null;
 +      if (!songs && !mp3s) return;
-+      const entries = [...(songs || []), ...(mp3s || [])];
++      const entries = [...(songs || []), ...(mp3s || [])].filter((entry) => !hidden.current.has(entry.key));
 +      const before = new Map(rowsRef.current.map((row) => [row.key, row]));
 +      const next = [];
 +      const fresh = [];
@@ -3903,6 +4015,57 @@ index 0000000..a8bdb63
 +    persist();
 +  };
 +
++  const closeGoodbye = () => {
++    goodbyeDialog.current?.close();
++    setGoodbye(null);
++  };
++  // Takes songs out of Autochart: off the list, their projects out of the
++  // library and, with `files`, the files themselves to the Recycle Bin.
++  const removeSongs = async (files) => {
++    const songs = goodbye;
++    closeGoodbye();
++    setBusy(true);
++    let removed = 0;
++    let problem = "";
++    for (const row of songs) {
++      try {
++        const id = imported.current.get(row.key);
++        if (files) await getAutochartBridge().batch.trash(row.path, row.mp3 ? "mp3" : "songs");
++        else hidden.current.add(row.key);
++        imported.current.delete(row.key);
++        // The same song from the other folder keeps its project.
++        if (id && ![...imported.current.values()].includes(id) && await getSongRecord(id)) {
++          const project = await getProjectDeletionDetails(id);
++          await deleteProjectRecord(id, project.path, project.title);
++          removeFromQueue([id]);
++          onProjectDeleted?.(id);
++        }
++        for (const key of [id, row.key]) {
++          sent.current.delete(key);
++          dirty.current.delete(key);
++          marks.current.delete(key);
++        }
++        again.current.delete(row.key);
++        note(row.key, "");
++        note(lyricsKey(row.key), "");
++        note(detailsKey(row.key), "");
++        updateReview(reviewRef.current.filter((entry) => entry.key !== row.key));
++        rowsRef.current = rowsRef.current.filter((other) => other.key !== row.key);
++        removed += 1;
++      } catch (error) {
++        problem = `${row.title}: ${String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "")}`;
++      }
++    }
++    setRows(rowsRef.current);
++    persist();
++    await scan();
++    setStatus(problem || `Removed ${removed} ${removed === 1 ? "song" : "songs"}.`);
++  };
++  const showHidden = async () => {
++    for (const key of [...hidden.current]) if (key.startsWith("mp3:") === quick) hidden.current.delete(key);
++    persist();
++    await scan();
++  };
 +  const closeDuplicates = () => {
 +    duplicatesDialog.current?.close();
 +    setRemoving(null);
@@ -3932,6 +4095,7 @@ index 0000000..a8bdb63
 +      const chosen = await getAutochartBridge()?.batch?.choose({ title: t("Choose folder"), buttonLabel: t("Choose folder") }, kind);
 +      if (!chosen) return;
 +      if (chosen === "same") {
++        oneFolderFrom.current = kind;
 +        setReplaceStep("ask");
 +        return;
 +      }
@@ -3943,6 +4107,7 @@ index 0000000..a8bdb63
 +      const value = (await getAutochartBridge().batch.folder(kind)) || "";
 +      if (kind === "finished") setFinishedFolder(value);
 +      else setSourceFolders((folders) => ({ ...folders, [kind]: value }));
++      if (kind === "songs") for (const key of [...hidden.current]) if (!key.startsWith("mp3:")) hidden.current.delete(key);
 +      if (kind === "finished") sent.current.clear();
 +      rowsRef.current = [];
 +      setRows([]);
@@ -4028,7 +4193,7 @@ index 0000000..a8bdb63
 +  const remember = async (id) => {
 +    const record = await getSongRecord(id);
 +    if (!record) return;
-+    marks.current.set(id, { mark: exportMark(record), at: record.updatedAt || 0 });
++    marks.current.set(id, { mark: exportMark(record), at: record.updatedAt || 0, v: MARK });
 +    persist();
 +  };
 +  // The page an export was started on, or "".
@@ -4081,7 +4246,7 @@ index 0000000..a8bdb63
 +      const listed = library.get(id);
 +      if (!listed || !sent.current.has(id)) continue;
 +      const known = marks.current.get(id);
-+      if (known && (listed.updatedAt || 0) <= known.at) {
++      if (known?.v === MARK && (listed.updatedAt || 0) <= known.at) {
 +        if (dirty.current.has(id) && known.changed) changed.push([id, row.title, known.changed]);
 +        continue;
 +      }
@@ -4089,11 +4254,11 @@ index 0000000..a8bdb63
 +      const mark = exportMark(record);
 +      const there = finishedSongs.current.get(songName(row.title, row.artist));
 +      // Exported by hand since: the file is newer than the change.
-+      if (!known || known.mark === mark || there?.modified > (record.updatedAt || 0)) {
-+        marks.current.set(id, { mark, at: record.updatedAt || 0 });
++      if (!known || known.mark === mark || (known.v === MARK && there?.modified > (record.updatedAt || 0))) {
++        marks.current.set(id, { mark, at: record.updatedAt || 0, v: MARK });
 +        continue;
 +      }
-+      marks.current.set(id, { mark: known.mark, at: record.updatedAt || 0, changed: mark });
++      marks.current.set(id, { mark: known.mark, at: record.updatedAt || 0, changed: mark, v: MARK });
 +      dirty.current.add(id);
 +      await refresh(row.key, id);
 +      changed.push([id, row.title, mark]);
@@ -4410,8 +4575,16 @@ index 0000000..a8bdb63
 +  const replaceOriginals = async () => {
 +    setReplaceStep("");
 +    const bridge = getAutochartBridge().batch;
-+    await bridge.replaceOriginals();
++    await bridge.replaceOriginals(oneFolderFrom.current);
 +    sent.current.clear();
++    if (oneFolderFrom.current === "songs") {
++      for (const key of [...hidden.current]) if (!key.startsWith("mp3:")) hidden.current.delete(key);
++      setSourceFolders((folders) => ({ ...folders, songs: finishedFolder }));
++      rowsRef.current = [];
++      setRows([]);
++      await scan();
++      return;
++    }
 +    setFinishedFolder((await bridge.folder("finished")) || "");
 +  };
 +  // A song not charted yet is made into a project first, so it has details.
@@ -4716,16 +4889,26 @@ index 0000000..a8bdb63
 +    const runs = itemFor(row)?.runs || [];
 +    if (runs.some((run) => run.status === "running" || run.status === "waiting")) return "busy";
 +    if (helpFor(row)) return "help";
-+    if (finishedFolder && isExported(row)) return "done";
++    if (finishedFolder && isExported(row)) return before.has(row.key) || !missesParts(row) ? "done" : "part";
 +    const [kind] = blockerOf(row);
 +    return kind === "ready" ? "ready" : kind === "copy" || kind === "video" ? "help" : "todo";
 +  };
 +  const groups = new Map(shown.map((row) => [row.key, groupOf(row)]));
-+  const GROUPS = [["done", "Exported"], ["ready", "Ready to export"], ["busy", "Charting"], ["todo", "To chart"], ["help", "Need you"]]
++  const GROUPS = [["done", "Exported"], ["ready", "Ready to export"], ["part", "Exported, but not full"], ["busy", "Charting"], ["todo", "To chart"], ["help", "Need you"]]
 +    .map(([id, name]) => ({ id, name, count: [...groups.values()].filter((group) => group === id).length }));
 +  const listed = GROUPS.some((group) => group.id === filter && group.count) ? shown.filter((row) => groups.get(row.key) === filter) : shown;
 +  const setFilter = (id) => setFilters((all) => ({ ...all, [view]: all[view] === id ? "" : id }));
 +  const toChart = shown.filter(wanted).length;
++  const everything = QUEUE_PARTS.every((part) => picked.parts.includes(part)) && DIFFICULTIES.every((d) => picked.difficulties.includes(d));
++  const pickEverything = () => {
++    const next = { parts: [...QUEUE_PARTS], difficulties: [...DIFFICULTIES] };
++    setPicked(next);
++    try {
++      localStorage.setItem(CHOICE, JSON.stringify(next));
++    } catch {
++      // Without storage the choice just doesn't survive a restart.
++    }
++  };
 +  const reasonOf = (row) => {
 +    const [kind, reason] = blockerOf(row);
 +    return helpFor(row) || (kind === "copy" ? "There's another copy of this song." : kind === "video" ? "It has a background video. Keep it?" : "")
@@ -4737,6 +4920,8 @@ index 0000000..a8bdb63
 +    unkept.length > 0 && ["Exported songs not in your library", `${unkept.length} ${unkept.length === 1 ? "song" : "songs"}`, "Add", () => keepInLibrary(unkept)],
 +    extras.length > 0 && ["Duplicates", `${extras.length} ${extras.length === 1 ? "copy" : "copies"}`, "Remove", () => setRemoving(new Set(extras.map((row) => row.key)))],
 +  ].filter(Boolean);
++  const hiddenHere = [...hidden.current].filter((key) => key.startsWith("mp3:") === quick).length;
++  if (hiddenHere) tidy.push(["Songs you removed", `${hiddenHere} ${hiddenHere === 1 ? "song" : "songs"}`, "Bring back", showHidden]);
 +  const closeOptions = () => { optionsDialog.current?.close(); setOptionsOpen(false); };
 +  // What a song can be told to do, as [icon, text, action].
 +  const actionsOf = (row) => {
@@ -4754,6 +4939,7 @@ index 0000000..a8bdb63
 +      row.mp3 && !row.error && !before.has(row.key) && ["pencil", "Edit details", () => editDetails(row)],
 +      before.has(row.key) && ["loop", "Chart again", () => chartAgain(row)],
 +      known && onOpenSong && ["open", "Open in editor", () => onOpenSong(id)],
++      row.path && ["trash", "Remove", () => setGoodbye([row])],
 +    ].filter(Boolean);
 +  };
 +
@@ -4767,7 +4953,7 @@ index 0000000..a8bdb63
 +      <div className="flow-folders">
 +        <FolderPanel kind="in" name={quick ? t("MP3 folder") : t("Songs folder")} path={source} disabled={busy}
 +          onChoose={() => chooseFolder(quick ? "mp3" : "songs")} onScan={rescanFolder} />
-+        <svg className="flow-arrow" viewBox="0 0 40 16" aria-hidden="true"><path d="M2 8h34M29 2l7 6-7 6" /></svg>
++        <svg className="flow-arrow" viewBox="0 0 40 16" aria-hidden="true"><path d={replacing && !quick ? "M4 8h32M29 2l7 6-7 6M11 2L4 8l7 6" : "M2 8h34M29 2l7 6-7 6"} /></svg>
 +        <FolderPanel kind="out" name={t("Finished folder")} path={finishedFolder} disabled={busy} onChoose={() => chooseFolder("finished")} />
 +      </div>
 +
@@ -4782,6 +4968,9 @@ index 0000000..a8bdb63
 +                <i /><b>{group.count}</b> {group.name}
 +              </button>
 +            ))}
++            {listed !== shown && filter !== "busy" && (
++              <button type="button" className="flow-remove" disabled={locked} onClick={() => setGoodbye(listed.filter((row) => row.path))}><I.trash />Remove {listed.length === 1 ? "it" : `these ${listed.length}`}</button>
++            )}
 +          </div>
 +        </section>
 +      )}
@@ -4827,6 +5016,15 @@ index 0000000..a8bdb63
 +          </div>
 +        )}
 +      </section>
++
++      {!everything && shown.length > 0 && !running && !saving && !preparing && (
++        <div className="flow-warn">
++          <StatusMark kind="help" label="Note" />
++          <span>Only charting <b>{PARTS.filter(([part]) => picked.parts.includes(part)).map(([, name]) => t(name).toLowerCase()).join(", ") || "nothing"}</b>
++            {!vocalsOnly && !DIFFICULTIES.every((d) => picked.difficulties.includes(d)) && <> on <b>{TONES.filter(([d]) => picked.difficulties.includes(d)).map(([, , name]) => t(name)).join(", ") || "no difficulty"}</b></>}</span>
++          <button type="button" className="btn-quiet" disabled={busy || queue.running} onClick={pickEverything}>Chart everything</button>
++        </div>
++      )}
 +
 +      {(charting || saving) && (
 +        <div className="flow-progress" role="status">
@@ -4914,16 +5112,33 @@ index 0000000..a8bdb63
 +          </div>
 +        </dialog>
 +      )}
++      {goodbye && (
++        <dialog ref={goodbyeDialog} className="lib-prompt sheet is-small" aria-labelledby="flow-goodbye-title" onCancel={(event) => { event.preventDefault(); closeGoodbye(); }}
++          onClick={(event) => { if (event.target === goodbyeDialog.current) closeGoodbye(); }}>
++          <div className="lib-prompt-panel">
++            <header className="sheet-head">
++              <h2 id="flow-goodbye-title">Remove {goodbye.length === 1 ? goodbye[0].title : `${goodbye.length} songs`}?</h2>
++              <button type="button" className="icon-button" aria-label="Close" onClick={closeGoodbye}><I.close /></button>
++            </header>
++            {goodbye.length > 1 && <p className="flow-note">{goodbye.slice(0, 4).map((row) => row.title).join(", ")}{goodbye.length > 4 ? ` and ${goodbye.length - 4} more` : ""}</p>}
++            <div className="cards is-three">
++              <button type="button" className="card" autoFocus onClick={() => removeSongs(false)}><I.close /><b>Only from Autochart</b><small>{goodbye.length === 1 ? "The file stays" : "The files stay"} in your {quick ? "MP3" : "songs"} folder</small></button>
++              <button type="button" className="card is-danger" onClick={() => removeSongs(true)}><I.trash /><b>Delete the {goodbye.length === 1 ? "file" : "files"} too</b><small>Goes to the Recycle Bin{quick ? "" : replacing ? ". Friends sharing this folder lose it too" : ". Clone Hero loses it too if it uses this folder"}</small></button>
++            </div>
++            <p className="flow-note">Either way, any changes made in Autochart go too.{replacing ? "" : " Copies already in your finished folder stay."}</p>
++          </div>
++        </dialog>
++      )}
 +        <dialog ref={replaceDialog} className="lib-prompt confirm-dialog" aria-labelledby="batch-replace-title"
 +          onCancel={(event) => { event.preventDefault(); setReplaceStep(""); }}>
 +          <div className="lib-prompt-panel">
 +            <h2 id="batch-replace-title" className="lib-prompt-title">
-+              {replaceStep === "sure" ? t("Are you sure?") : t("That's your songs folder")}
++              {replaceStep === "sure" ? t("Are you sure?") : "Use one folder for both?"}
 +            </h2>
 +            <p className="lib-prompt-body">
 +              {replaceStep === "sure"
 +                ? t("This can't be undone in Autochart. Charted songs, including ones already finished, overwrite your originals. Old versions go to the Recycle Bin, or to Documents if that drive has none.")
-+                : t("Choose a different folder to keep your originals as a back-up, or replace your original files with the finished ones.")}
++                : "Songs are read from this folder and saved back into it, so each finished song replaces the one that was there. If the folder is shared, everyone gets the new version."}
 +              {replaceStep === "sure" && video === "drop" && <><br />{t("Their background videos are removed too.")}</>}
 +            </p>
 +            <div className="lib-prompt-actions">
@@ -4934,8 +5149,8 @@ index 0000000..a8bdb63
 +                </>
 +              ) : (
 +                <>
-+                  <button type="button" className="btn-quiet" onClick={() => setReplaceStep("sure")}>{t("Replace all existing files")}</button>
-+                  <button type="button" className="btn-primary" autoFocus onClick={() => { setReplaceStep(""); chooseFolder("finished"); }}>{t("Change folder")}</button>
++                  <button type="button" className="btn-quiet" autoFocus onClick={() => { setReplaceStep(""); chooseFolder(oneFolderFrom.current); }}>{t("Change folder")}</button>
++                  <button type="button" className="btn-primary" onClick={() => setReplaceStep("sure")}>Use one folder</button>
 +                </>
 +              )}
 +            </div>
@@ -5298,10 +5513,10 @@ index 0000000..754fc42
 +}
 diff --git a/src/pages/studio/Glyphs.jsx b/src/pages/studio/Glyphs.jsx
 new file mode 100644
-index 0000000..e631c4b
+index 0000000..2c4ddfe
 --- /dev/null
 +++ b/src/pages/studio/Glyphs.jsx
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,58 @@
 +// Small drawings that stand in for words.
 +const FRETS = ["var(--fret-g)", "var(--fret-r)", "var(--fret-y)", "var(--fret-b)", "var(--fret-o)"];
 +
@@ -5309,6 +5524,7 @@ index 0000000..e631c4b
 +  done: <path d="m7 12.5 3.4 3.4L17 9" />,
 +  ready: <path d="M12 16.5v-9M8 11l4-4 4 4" />,
 +  help: <><path d="M12 7v6" /><path d="M12 16.6v.1" /></>,
++  part: <path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none" />,
 +  todo: null,
 +};
 +
@@ -6501,10 +6717,10 @@ index 0000000..6146cf5
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..02f0b29
+index 0000000..2576b54
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,210 @@
 +/* ALT's own pages: one quiet look. Colour only ever means a state or a fret. */
 +.flow, .studio, .sheet { --done: #4fbf7a; --ready: var(--orange); --busy: #5aa9f0; --help: #e9a24b; --todo: var(--text-faint); --line: var(--border-soft); }
 +.flow { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; gap: 18px; padding: 28px 36px 0; box-sizing: border-box; color: var(--text); overflow: hidden; }
@@ -6537,7 +6753,7 @@ index 0000000..02f0b29
 +
 +.flow-bar { display: flex; gap: 3px; height: 10px; }
 +.flow-bar i { min-width: 8px; border-radius: 5px; background: var(--c); transition: flex-grow .3s; }
-+.is-done { --c: var(--done); } .is-ready { --c: var(--ready); } .is-busy { --c: var(--busy); } .is-help { --c: var(--help); }
++.is-done { --c: var(--done); } .is-ready { --c: var(--ready); } .is-busy { --c: var(--busy); } .is-help { --c: var(--help); } .is-part { --c: #d8c04a; }
 +.flow-bar .is-todo, .flow-chips .is-todo { --c: var(--text-faint); }
 +.flow-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 0 -10px; }
 +.flow-chips button { display: flex; align-items: center; gap: 7px; padding: 6px 12px 6px 10px; border: 0; border-radius: 99px; background: none; color: var(--text-dim); font: inherit; font-size: 13px; cursor: pointer; }
@@ -6559,6 +6775,8 @@ index 0000000..02f0b29
 +.flow .btn-primary, .studio .btn-primary { height: 40px; padding: 0 20px; border-radius: 12px; }
 +.flow .btn-quiet, .studio .btn-quiet, .sheet .btn-quiet { height: 36px; padding: 0 14px; border-radius: 10px; }
 +.flow .btn-quiet svg, .studio .btn-quiet svg, .sheet .btn-quiet svg { width: 15px; height: 15px; color: currentColor; }
++.flow-warn { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-radius: 12px; background: color-mix(in srgb, var(--help) 14%, transparent); font-size: 13px; }
++.flow-warn .btn-quiet { margin-left: auto; }
 +.flow-progress { display: flex; align-items: center; gap: 14px; color: var(--text-dim); font-size: 13px; font-variant-numeric: tabular-nums; }
 +.flow-progress progress { flex: 1; height: 8px; appearance: none; border: 0; border-radius: 4px; overflow: hidden; background: var(--surface-2); }
 +.flow-progress progress::-webkit-progress-bar { background: var(--surface-2); }
@@ -6596,6 +6814,7 @@ index 0000000..02f0b29
 +.mark { color: var(--c); }
 +.mark.is-todo .mark-disc { fill: none; stroke: var(--text-faint); stroke-width: 1.8; opacity: .7; }
 +.mark.is-done .mark-disc, .mark.is-help .mark-disc { fill: var(--c); }
++.mark.is-part .mark-disc { stroke: var(--c); stroke-width: 1.8; }
 +.mark.is-done, .mark.is-help { color: #14241a; }
 +.mark-ring { fill: none; stroke: var(--c); stroke-width: 3; transform: rotate(-90deg); transform-origin: center; }
 +
@@ -6707,6 +6926,11 @@ index 0000000..02f0b29
 +.sheet .cards.is-styles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 +.sheet .cards.is-styles .card { padding: 12px 4px; }
 +.sheet .cards.is-styles .card b { font-size: 13px; }
++.flow-chips .flow-remove { margin-left: auto; color: var(--text-dim); }
++.flow-chips .flow-remove:hover { color: var(--red-fg); }
++.flow-remove svg { width: 14px; height: 14px; }
++.sheet.is-small { width: min(480px, calc(100vw - 48px)); }
++.card.is-danger b, .card.is-danger > svg { color: var(--red-fg); }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
 index 0000000..35cb1cb
@@ -7075,10 +7299,16 @@ index 2693f9d..527a0ea 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..b9e8d9a 100644
+index 2868825..2d39786 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
-@@ -22,6 +22,8 @@ import { engineFailureMessage } from "../lib/engineErrors.js";
+@@ -17,11 +17,14 @@ import { isJapaneseText } from "../../shared/jaLyrics.js";
+ import { separatedStemSets } from "../../shared/librarySummary.js";
+ import { mergeMissingOverrides, resetRequestedRuns, rbMissingQueuePlan } from "../../shared/rbMissingQueue.js";
+ import { guessLanguage, parseLyrics } from "../lib/chart/lyrics.js";
++import { isLatin, plainLyric } from "../../shared/lyricText.js";
+ import { canRetryUsingCpu } from "../pages/generate/hardwareRecovery.js";
+ import { engineFailureMessage } from "../lib/engineErrors.js";
  import { lyricSetPatch } from "../pages/generate/vocals/LyricSets.jsx";
  import { FINAL_SLOT_ORDER } from "./finalChart.js";
  import { ensureFinalVersionSaved } from "./finalChartSave.js";
@@ -7087,7 +7317,7 @@ index 2868825..b9e8d9a 100644
  import {
    cancelGeneration,
    chooseExportFolder,
-@@ -38,6 +40,7 @@ import {
+@@ -38,6 +41,7 @@ import {
    whenProjectsIdle,
  } from "./generation.js";
  import { rbMissingForRecord } from "./rbExportCheck.js";
@@ -7095,7 +7325,7 @@ index 2868825..b9e8d9a 100644
  import { toRomajiLyrics } from "./jaReadings.js";
  import { findSongLyrics, lookupSong, searchLyrics } from "./lyricsLookup.js";
  import { generatorDifficultyIds, generatorStemSetId, readsStems } from "./projectRun.js";
-@@ -123,7 +126,9 @@ let state = {
+@@ -123,7 +127,9 @@ let state = {
  };
  
  let loaded = false;
@@ -7106,7 +7336,7 @@ index 2868825..b9e8d9a 100644
  let stopRequested = false;
  // Songs Clear all stopped: they leave once their run has wound down.
  let clearWhenStopped = new Set();
-@@ -210,6 +215,7 @@ function persist() {
+@@ -210,6 +216,7 @@ function persist() {
          separated: item.separated,
          disabledParts: item.disabledParts,
          partOverrides: item.partOverrides || {},
@@ -7114,7 +7344,7 @@ index 2868825..b9e8d9a 100644
          hardwareMode: item.hardwareMode,
          saved: item.saved,
          lyrics: {
-@@ -337,6 +343,7 @@ function ensureLoaded() {
+@@ -337,6 +344,7 @@ function ensureLoaded() {
        saved: Boolean(item.saved),
        hardwareMode: item.hardwareMode === "cpu" ? "cpu" : "auto",
        partOverrides: normalizePartOverrides(item.partOverrides),
@@ -7122,7 +7352,7 @@ index 2868825..b9e8d9a 100644
        runs: (item.runs || []).map(restoredRun),
      }));
      state = {
-@@ -345,6 +352,7 @@ function ensureLoaded() {
+@@ -345,6 +353,7 @@ function ensureLoaded() {
        settings: {
          parts,
          saveWhenDone: Boolean(saved.settings?.saveWhenDone),
@@ -7130,7 +7360,17 @@ index 2868825..b9e8d9a 100644
        },
        open: items.some((item) => item.runs.some((run) => run.status === "waiting")),
      };
-@@ -1132,6 +1140,181 @@ export async function queueMissingDifficulties(songId, missing = {}) {
+@@ -651,7 +660,8 @@ function summarizeResult(record) {
+   };
+ }
+ 
+-async function saveLyricsSetToRecord(songId, text, name) {
++async function saveLyricsSetToRecord(songId, given, name) {
++  const text = isLatin(given) ? plainLyric(given) : given;
+   let stored = text;
+   let extra = null;
+   if (isJapaneseText(text)) {
+@@ -1132,6 +1142,181 @@ export async function queueMissingDifficulties(songId, missing = {}) {
    return queueMissingDifficultiesBatch([{ songId, missing }]);
  }
  
@@ -7312,7 +7552,7 @@ index 2868825..b9e8d9a 100644
  // Turns a part off or on for one waiting song only.
  export function toggleQueueItemPart(songId, part) {
    const item = getQueue().items.find((candidate) => candidate.songId === songId);
-@@ -1186,12 +1369,12 @@ export function togglePauseAfterSong() {
+@@ -1186,12 +1371,12 @@ export function togglePauseAfterSong() {
  const WATCHED_EVENTS = new Set(["stage", "log", "partial_chart", "analysis_audio", "runtime_fallback", "song_map"]);
  
  export function queueJobIdFor(songId) {
@@ -7327,7 +7567,7 @@ index 2868825..b9e8d9a 100644
    const part = run.part || "guitar";
    const gen = state.generators[part];
    const cfg = state.settings.parts[part];
-@@ -1218,8 +1401,9 @@ export function queueRunByJob(jobId) {
+@@ -1218,8 +1403,9 @@ export function queueRunByJob(jobId) {
  // ---------- execution ----------
  
  function handleEvent(event) {
@@ -7339,7 +7579,7 @@ index 2868825..b9e8d9a 100644
    if (WATCHED_EVENTS.has(event.type)) {
      const key = event.type === "song_map"
        ? `song_map:${event.kind}:${event.final ? "final" : event.from || 0}`
-@@ -1426,7 +1610,7 @@ async function runPartJob(item, run) {
+@@ -1426,7 +1612,7 @@ async function runPartJob(item, run) {
    item.onCpu = false;
    item.saved = false;
    item.saveError = "";
@@ -7348,7 +7588,7 @@ index 2868825..b9e8d9a 100644
    emit();
    try {
      if (run.part === "vocals" && state.settings.parts.vocals.mode === "sing") {
-@@ -1465,7 +1649,7 @@ async function runPartJob(item, run) {
+@@ -1465,7 +1651,7 @@ async function runPartJob(item, run) {
        error: run.error,
      });
    } finally {
@@ -7357,7 +7597,7 @@ index 2868825..b9e8d9a 100644
      item.stage = "";
      plan(item);
      changed();
-@@ -1481,8 +1665,18 @@ async function saveItem(item) {
+@@ -1481,8 +1667,18 @@ async function saveItem(item) {
    item.saveError = "";
  }
  
@@ -7377,7 +7617,7 @@ index 2868825..b9e8d9a 100644
    if (!state.settings.saveWhenDone || item.saved) return;
    if (item.runs.some((run) => run.status === "waiting" || run.status === "running")) return;
    if (!item.runs.some((run) => run.status === "done")) return;
-@@ -1519,21 +1713,27 @@ export async function startQueue() {
+@@ -1519,21 +1715,27 @@ export async function startQueue() {
    keepAwake(true);
    const unsubscribe = subscribeGenerationEvents(handleEvent);
    try {
@@ -7418,7 +7658,7 @@ index 2868825..b9e8d9a 100644
    } finally {
      unsubscribe();
      keepAwake(false);
-@@ -1558,7 +1758,7 @@ export function stopQueue() {
+@@ -1558,7 +1760,7 @@ export function stopQueue() {
    state.pauseAfterSong = false;
    emit();
    wakeStop?.();
@@ -7427,7 +7667,7 @@ index 2868825..b9e8d9a 100644
  }
  
  export function retryQueueItem(songId, { cpu = false } = {}) {
-@@ -1612,6 +1812,86 @@ function rb3PackQueueFormat(formatId) {
+@@ -1612,6 +1814,86 @@ function rb3PackQueueFormat(formatId) {
  
  let exportQueueLock = false;
  
@@ -7514,7 +7754,7 @@ index 2868825..b9e8d9a 100644
  // Export all queued songs that aren't generating now and have a chart. RB3
  // formats pre-flight missing difficulties first; filling copies them in the
  // exported file only. One batch at a time, including the early returns.
-@@ -1632,6 +1912,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1632,6 +1914,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
    const targets = [];
    for (const item of getQueue().items) {
      if (item.runs.some((run) => run.status === "running")) continue;
@@ -7523,7 +7763,7 @@ index 2868825..b9e8d9a 100644
      let record = null;
      try {
        record = await getSongRecord(item.songId);
-@@ -1696,6 +1978,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1696,6 +1980,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
    let failed = 0;
    let filledTotal = 0;
    const total = targets.length;
@@ -7531,7 +7771,7 @@ index 2868825..b9e8d9a 100644
    state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
    emit();
    let unsubscribeProgress = () => {};
-@@ -1743,6 +2026,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1743,6 +2028,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
        done = total;
      } else {
        for (const target of targets) {
@@ -7646,12 +7886,13 @@ index 0000000..07f00b5
 +}
 diff --git a/src/services/songChanges.js b/src/services/songChanges.js
 new file mode 100644
-index 0000000..734dd36
+index 0000000..3e937c3
 --- /dev/null
 +++ b/src/services/songChanges.js
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,29 @@
 +// Whether a project was changed since it was exported: a short mark made from
 +// what an export writes (its details, and the chart in each slot).
++import { plainVocals } from "../../shared/lyricText.js";
 +import { partSlotIds } from "../../shared/partTracks.js";
 +import { finalSlotsFromRecord } from "./finalChart.js";
 +
@@ -7674,6 +7915,8 @@ index 0000000..734dd36
 +    const takes = record.parts?.[part]?.takes || [];
 +    for (const id of Object.values(partSlotIds(record, part) || {})) add(takes.find((take) => take.id === id), id);
 +  }
++  // Lyrics that are exported differently now than they once were.
++  for (const take of record.parts?.vocals?.takes || []) if (take.vocals && plainVocals(take.vocals) !== take.vocals) value = hash("plain", value);
 +  return value.toString(36);
 +}
 diff --git a/src/services/songImport.js b/src/services/songImport.js
