@@ -1,0 +1,46 @@
+name: Build Autochart Sync
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [sync]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+      - name: Check the release notes match
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          head -n 1 RELEASE_NOTES.md | tr -d '\r' | grep -qx "## $version" || { echo "RELEASE_NOTES.md must start with: ## $version"; exit 1; }
+      - name: Test the syncing on Windows
+        run: npm test
+      - name: Build the installer
+        run: |
+          npm install --no-audit --no-fund
+          npm run dist
+      - name: Check that the built app starts
+        shell: pwsh
+        run: |
+          $app = Start-Process "release\win-unpacked\Autochart Sync.exe" -ArgumentList "--smoke-test" -PassThru
+          if (-not $app.WaitForExit(60000)) { $app.Kill(); throw "The app did not finish starting." }
+          if ($app.ExitCode -ne 0) { throw "The app failed to start: $($app.ExitCode)" }
+          Write-Host "The app starts."
+      - name: Publish to Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh release create "sync-v$version-build.$GITHUB_RUN_NUMBER" release/*.exe \
+            --target "$GITHUB_SHA" --latest=false \
+            --title "Autochart Sync $version" --notes-file RELEASE_NOTES.md

@@ -1,0 +1,19 @@
+{
+  "name": "autochart-sync",
+  "productName": "Autochart Sync",
+  "version": "0.0.1",
+  "description": "Keeps a folder of charted songs in step between friends through a shared Google Drive folder.",
+  "author": "attensefx",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": { "test": "node test/sync.test.cjs", "start": "electron .", "dist": "electron-builder --win --publish never" },
+  "devDependencies": { "electron": "43.4.1", "electron-builder": "^26.15.3" },
+  "build": {
+    "appId": "com.attensefx.autochartsync",
+    "files": ["*.cjs", "ui/**"],
+    "directories": { "output": "release" },
+    "win": { "target": "nsis" },
+    "nsis": { "oneClick": true, "artifactName": "Autochart-Sync-Setup-${version}.exe" }
+  }
+}
