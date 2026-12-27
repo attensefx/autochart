@@ -31,8 +31,9 @@ jobs:
       - name: Check that the built app starts
         shell: pwsh
         run: |
-          $app = Start-Process "release\win-unpacked\Autochart Sync.exe" -ArgumentList "--smoke-test" -PassThru
+          $app = Start-Process "release\win-unpacked\Autochart Sync.exe" -ArgumentList "--smoke-test" -PassThru -RedirectStandardOutput out.txt
           if (-not $app.WaitForExit(60000)) { $app.Kill(); throw "The app did not finish starting." }
+          Get-Content out.txt
           if ($app.ExitCode -ne 0) { throw "The app failed to start: $($app.ExitCode)" }
           Write-Host "The app starts."
       - name: Publish to Releases

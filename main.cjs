@@ -93,9 +93,12 @@ else {
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     window.on("closed", () => { window = null; });
+    const smoke = process.argv.includes("--smoke-test");
+    if (smoke) window.webContents.on("console-message", (event) => console.log("page:", event.message));
+    if (smoke) window.webContents.on("preload-error", (_event, _file, error) => console.log("preload:", error.message));
     await window.loadFile(path.join(__dirname, "ui", "index.html"));
     // Used by the build to check that the app starts.
-    if (process.argv.includes("--smoke-test")) {
+    if (smoke) {
       const ready = await window.webContents.executeJavaScript("document.body.dataset.ready || new Promise((done) => setTimeout(() => done(document.body.dataset.ready || ''), 4000))");
       app.exit(ready ? 0 : 1);
     }

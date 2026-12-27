@@ -1,5 +1,5 @@
 const app = document.getElementById("app");
-const bridge = window.bridge;
+const bridge = window.autochartSync;
 const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
