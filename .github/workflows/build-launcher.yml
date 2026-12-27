@@ -40,7 +40,40 @@ jobs:
         run: |
           cp out/sdl3/SDL3.dll out/ 2>/dev/null || true
           node test/scan.mjs out/scan_test.exe
+      - name: Open the released launcher with it
+        shell: pwsh
+        run: |
+          $zip = "GHWoR-Ultimate-Edition-v2.3.0-win64.zip"
+          Invoke-WebRequest "https://github.com/ElGuslml/GHWoR-Ultimate-Edition/releases/download/v2.3.0/$zip" -OutFile real.zip
+          Expand-Archive real.zip real
+          $old = Get-ChildItem real -Recurse -Filter gxnova.dll | Select-Object -First 1
+          $folder = $old.DirectoryName
+          "released file: $($old.Length) bytes, version $($old.VersionInfo.FileVersion); ours: $((Get-Item out\gxnova.dll).Length) bytes, version $((Get-Item out\gxnova.dll).VersionInfo.FileVersion)"
+          Get-ChildItem $folder | Select-Object Name, Length | Format-Table | Out-String
+          foreach ($file in @($old.FullName, "out\gxnova.dll")) {
+            dumpbin /nologo /exports $file | Select-String "^\s+\d+\s+[0-9A-F]+\s" | ForEach-Object { $_.Line.Trim() -replace "\s+", " " -replace "^(\d+) \S+ \S+ (\S+).*", '$2' } | Sort-Object | Join-String -Separator "," -OutputPrefix "exports: "
+            dumpbin /nologo /dependents $file | Select-String "\.dll" | ForEach-Object { $_.Line.Trim() } | Sort-Object | Join-String -Separator "," -OutputPrefix "needs: "
+          }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          foreach ($which in "released", "ours") {
+            if ($which -eq "ours") { Copy-Item out\gxnova.dll $old.FullName -Force }
+            $app = Start-Process "$folder\GHWoRRecomp.exe" -WorkingDirectory $folder -PassThru
+            Start-Sleep 25
+            $app.Refresh()
+            $loaded = (Get-Process | Where-Object { $_.Path -like "$folder*" } | ForEach-Object { "$($_.Name) [$($_.MainWindowTitle)] gxnova: $(($_.Modules | Where-Object ModuleName -eq 'gxnova.dll').Count)" }) -join "; "
+            "${which}: exited $($app.HasExited) $(if ($app.HasExited) { $app.ExitCode }); running: $loaded"
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $shot = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
+            $shot.Save("$PWD\$which.png")
+            Get-Process | Where-Object { $_.Path -like "$folder*" } | Stop-Process -Force
+            Start-Sleep 3
+          }
+          Get-ChildItem real -Recurse -Filter *.log | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Tail 15 }
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: gxnova-preview
-          path: out/gxnova.dll
+          path: |
+            out/gxnova.dll
+            *.png
