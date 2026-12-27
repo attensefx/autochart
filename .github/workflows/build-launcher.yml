@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   windows:
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 60
     env:
       GAME: 7db54b949fe48572cfc7f9b878b1b5ba59f7f14a
