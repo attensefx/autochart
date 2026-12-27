@@ -1,8 +1,8 @@
 @echo off
 title Kramer joystick check
-cd /d "%~dp0"
 set "KRAMER_FILE=%~f0"
 set "KRAMER_DIR=%~dp0"
+cd /d "%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:KRAMER_FILE); Invoke-Expression $t.Substring($t.LastIndexOf('#KRAMER#'))"
 echo.
 pause
