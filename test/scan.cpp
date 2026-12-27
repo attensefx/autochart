@@ -10,7 +10,6 @@ int wmain(int argc, wchar_t** argv) {
   const launcher::CloneHeroResult r = launcher::ScanCloneHero(std::vector<std::filesystem::path>{argv[1]}, argv[2]);
   std::printf("ok %d error '%s' songs %d converted %d left out %d\n", int(r.ok), r.error.c_str(), r.songs, r.converted, r.left_out);
   if (argc > 3) {  // the songs' goals, after a stand-in for the game's own file
-    namespace gh = launcher::gh;
     const std::filesystem::path files = std::filesystem::path(argv[3]) / "game", mods = std::filesystem::path(argv[3]) / "Mods";
     launcher::goals::Entry one, last;
     one.words = {gh::Key(".stat"), 0, 0, 0, gh::Key("songs\\again.stat"), gh::Key("again"), 0, 0};
