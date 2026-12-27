@@ -1,4 +1,5 @@
 @echo off
+setlocal
 title Kramer joystick check
 set "KRAMER_FILE=%~f0"
 set "KRAMER_DIR=%~dp0"
