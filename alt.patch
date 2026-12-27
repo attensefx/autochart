@@ -51,10 +51,10 @@ index 9d82732..48297c3 100644
    const keepNames = () => [file()?.name, image()?.name].filter(Boolean);
 diff --git a/electron/batchFolder.cjs b/electron/batchFolder.cjs
 new file mode 100644
-index 0000000..ada43fc
+index 0000000..5849878
 --- /dev/null
 +++ b/electron/batchFolder.cjs
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,106 @@
 +// Batch charting's folders (songs, MP3s, finished songs): remembered between launches, listed and read
 +// for the renderer. Only files inside the chosen folder can be read.
 +const fs = require("fs/promises");
@@ -108,6 +108,7 @@ index 0000000..ada43fc
 +      filter: (from) => !(dropVideo && VIDEO_FILE.test(path.basename(from))),
 +    });
 +    if (dropVideo) await removeVideos(target);
++    return target;
 +  }
 +
 +  async function list() {
@@ -160,6 +161,321 @@ index 0000000..ada43fc
 +
 +module.exports.overlapping = overlapping;
 +module.exports.removeVideos = removeVideos;
+diff --git a/electron/finishSong.cjs b/electron/finishSong.cjs
+new file mode 100644
+index 0000000..e2b7b99
+--- /dev/null
++++ b/electron/finishSong.cjs
+@@ -0,0 +1,309 @@
++// The last step of putting a song in Batch charting's finished folder: what the
++// Guitar Hero launcher needs to preview and list it properly.
++//
++// A song with a file per instrument has no recording of everything together, so a
++// song list can only preview one of its files. Here it gets a preview.ogg: thirty
++// seconds from the chorus with every instrument. The instruments keep their own
++// files, so a missed note still mutes its part. A title too long for the game's
++// list is cut (the whole one is kept beside it).
++const fs = require("fs/promises");
++const path = require("path");
++const { pathToFileURL } = require("url");
++const { chorusFrom } = require("./songChorus.cjs");
++const { decodeF32le, encodeVorbis, rateOf, RATE } = require("./stemExport.cjs");
++
++const READY = "autochart_preview_ready";
++const FULL_TITLE = "autochart_full_title";
++const CLIP_SECONDS = 30;
++
++// Rough letter widths, against a title seen to run off the list: the space
++// there is room for is 0.7 of what that one took.
++const NARROW = /[ijl.,:;'!|I ()[\]]/;
++const WIDE = /[mwMWG@&OQ]/;
++const width = (text) => [...text].reduce((sum, c) => sum + (NARROW.test(c) ? 0.5 : WIDE.test(c) ? 1.4 : /[A-Z\d]/.test(c) ? 1.15 : c.codePointAt(0) > 0x2e80 ? 1.8 : 1), 0);
++const ROOM = width("body bag (feat. YUNGBLUD & Bert McCracken of The Used)") * 0.7;
++
++function shortTitle(title) {
++  if (width(title) <= ROOM) return title;
++  const letters = [...title];
++  while (letters.length && width(`${letters.join("")}...`) > ROOM) letters.pop();
++  return `${letters.join("").replace(/[\s([{,&\-.]+$/, "")}...`;
++}
++
++// A radix-2 FFT's power, for windows of `size` real samples.
++function spectrum(size) {
++  const window = Float32Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size));
++  const re = new Float32Array(size);
++  const im = new Float32Array(size);
++  return (sound, at) => {
++    for (let i = 0, j = 0; i < size; i += 1) {
++      re[j] = (sound[at + i] || 0) * window[i];
++      im[j] = 0;
++      let bit = size >> 1;
++      while (bit && j & bit) { j ^= bit; bit >>= 1; }
++      j |= bit;
++    }
++    for (let half = 1; half < size; half *= 2) {
++      for (let k = 0; k < half; k += 1) {
++        const c = Math.cos((Math.PI * k) / half);
++        const s = -Math.sin((Math.PI * k) / half);
++        for (let i = k; i < size; i += half * 2) {
++          const x = re[i + half] * c - im[i + half] * s;
++          const y = re[i + half] * s + im[i + half] * c;
++          re[i + half] = re[i] - x; im[i + half] = im[i] - y;
++          re[i] += x; im[i] += y;
++        }
++      }
++    }
++    return { re, im };
++  };
++}
++
++/**
++ * A guess at the chorus from the sound alone: the loudest stretch whose harmony
++ * comes back elsewhere in the song. Seconds.
++ */
++function listenForChorus(sound, rate) {
++  const step = Math.max(1, Math.round(rate / 11025));
++  const low = rate / step;
++  const small = new Float32Array(Math.floor(sound.length / step));
++  for (let i = 0; i < small.length; i += 1) { let sum = 0; for (let k = 0; k < step; k += 1) sum += sound[i * step + k]; small[i] = sum / step; }
++  const size = 4096;
++  const hop = Math.round(low / 2);
++  const count = Math.floor((small.length - size) / hop);
++  const span = 40; // twenty seconds
++  if (count < span * 2) return 0;
++  const power = spectrum(size);
++  const notes = [];
++  const loud = [];
++  for (let f = 0; f < count; f += 1) {
++    const { re, im } = power(small, f * hop);
++    const chroma = new Float32Array(12);
++    let total = 0;
++    for (let bin = Math.ceil((80 * size) / low); bin < (4000 * size) / low; bin += 1) {
++      const strength = Math.sqrt(re[bin] * re[bin] + im[bin] * im[bin]);
++      total += strength * strength;
++      chroma[((Math.round(12 * Math.log2((bin * low) / size / 440)) % 12) + 12) % 12] += strength;
++    }
++    const mean = chroma.reduce((a, b) => a + b, 0) / 12;
++    let length = 0;
++    for (let i = 0; i < 12; i += 1) { chroma[i] -= mean; length += chroma[i] * chroma[i]; }
++    length = Math.sqrt(length) || 1;
++    notes.push(chroma.map((value) => value / length));
++    loud.push(Math.sqrt(total));
++  }
++  const alike = (a, b) => { let sum = 0; for (let i = 0; i < 12; i += 1) sum += notes[a][i] * notes[b][i]; return sum; };
++  // For every distance between two stretches, how alike they are all the way along.
++  const back = Array.from({ length: count - span }, () => []);
++  for (let lag = span; lag < count - span; lag += 1) {
++    let sum = 0;
++    for (let i = 0; i + lag < count; i += 1) {
++      sum += alike(i, i + lag);
++      if (i >= span) sum -= alike(i - span, i - span + lag);
++      const from = i - span + 1;
++      if (from >= 0 && from + lag < back.length) { back[from].push(sum / span); back[from + lag].push(sum / span); }
++    }
++  }
++  const mean = (from, to) => { let sum = 0; for (let i = from; i < to; i += 1) sum += loud[i]; return sum / (to - from); };
++  const peak = Math.max(...loud.map((_, i) => (i + span <= count ? mean(i, i + span) : 0)));
++  let best = { score: -Infinity, at: 0 };
++  for (let i = 0; i < back.length; i += 1) {
++    const repeats = back[i].sort((a, b) => b - a).slice(0, 2).reduce((a, b) => a + b, 0) / 2;
++    // A chorus steps up from what came before it.
++    const rise = i >= 8 ? (mean(i, i + 8) - mean(i - 8, i)) / peak : 0;
++    // The very start and end are intros and fade-outs.
++    const place = i / count < 0.08 || i / count > 0.8 ? -0.3 : 0;
++    const score = repeats + 1.2 * (mean(i, i + span) / peak) + 0.8 * Math.max(0, rise) + place;
++    if (score > best.score) best = { score, at: i };
++  }
++  return (best.at * hop) / low;
++}
++
++
++// --- the audio ---
++
++const INSTRUMENT = /^((?:song|guitar|bass|rhythm|keys|drums|vocals)(?:_\d+)?)\.(ogg|opus|mp3|wav|flac|m4a|aac|wma)$/i;
++// In the order they're preferred, when a part comes in more than one.
++const KINDS = ["ogg", "opus", "mp3", "wav", "flac", "m4a", "aac", "wma"];
++const PREVIEW = /^preview\.(ogg|opus|mp3|wav|flac|m4a|aac|wma)$/i;
++
++/** The files that together are the whole song, one per part. */
++function songParts(names) {
++  const parts = new Map();
++  for (const name of names) {
++    const found = INSTRUMENT.exec(name);
++    if (!found) continue;
++    const [, part, kind] = found.map((text) => text.toLowerCase());
++    const other = parts.get(part);
++    if (!other || KINDS.indexOf(kind) < KINDS.indexOf(other.kind)) parts.set(part, { name, kind });
++  }
++  // Whole drums beside split ones, or whole vocals beside theirs: the same sound twice.
++  for (const part of ["drums", "vocals"]) if (parts.has(`${part}_1`)) parts.delete(part);
++  return [...parts.values()].map(({ name }) => name);
++}
++
++async function soundOf(files, work) {
++  let sum = null;
++  for (const [index, bytes] of files.entries()) {
++    const file = path.join(work, `part-${index}`);
++    await fs.writeFile(file, bytes);
++    const raw = await decodeF32le(file);
++    await fs.rm(file, { force: true });
++    const sound = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length - (raw.length % 8)));
++    if (!sum) { sum = sound; continue; }
++    const [long, short] = sound.length > sum.length ? [sound, sum] : [sum, sound];
++    for (let i = 0; i < short.length; i += 1) long[i] += short[i];
++    sum = long;
++  }
++  return sum;
++}
++
++function wavOf(sound, rate) {
++  const head = Buffer.alloc(44);
++  head.write("RIFF", 0); head.writeUInt32LE(36 + sound.byteLength, 4); head.write("WAVEfmt ", 8);
++  head.writeUInt32LE(16, 16); head.writeUInt16LE(3, 20); head.writeUInt16LE(2, 22);
++  head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 8, 28); head.writeUInt16LE(8, 32); head.writeUInt16LE(32, 34);
++  head.write("data", 36); head.writeUInt32LE(sound.byteLength, 40);
++  return Buffer.concat([head, Buffer.from(sound.buffer, sound.byteOffset, sound.byteLength)]);
++}
++
++/** Thirty seconds of `sound` (RATE, stereo), eased in and out. */
++function clipOf(sound, start) {
++  const from = Math.round(start * RATE);
++  const clip = sound.slice(from * 2, (from + CLIP_SECONDS * RATE) * 2);
++  const frames = clip.length / 2;
++  const fade = (seconds, at) => {
++    const length = Math.min(Math.round(seconds * RATE), Math.floor(frames / 2));
++    for (let k = 0; k < length; k += 1) { const i = at(k); clip[2 * i] *= k / length; clip[2 * i + 1] *= k / length; }
++  };
++  fade(0.25, (k) => k);
++  fade(2, (k) => frames - 1 - k);
++  return clip;
++}
++
++// --- one song ---
++
++/**
++ * `files`: name -> bytes, without song.ini; `meta`: its lines as [key, value].
++ * Returns the finished { files, meta }, or null when there's nothing to do.
++ */
++async function finishFiles({ files, meta }, work) {
++  const fields = new Map(meta);
++  if (fields.get(READY) === "1") return null;
++  const out = new Map(files);
++  const parts = songParts([...files.keys()]);
++  const chorus = chorusFrom(new Map([...files].map(([name, bytes]) => [name.toLowerCase(), bytes])));
++  const said = Number(fields.get("preview_start_time"));
++  let start = chorus !== null ? Math.max(0, chorus - 0.3) : said > 0 ? said / 1000 : null;
++  if (parts.length > 1 || (parts.length && start === null)) {
++    const sound = await soundOf(parts.map((name) => files.get(name)), work);
++    if (!sound?.length) throw new Error("The song's audio is empty.");
++    if (start === null) {
++      const mono = new Float32Array(sound.length / 2);
++      for (let i = 0; i < mono.length; i += 1) mono[i] = (sound[2 * i] + sound[2 * i + 1]) / 2;
++      start = listenForChorus(mono, RATE);
++    }
++    // A start past the end of the song: its last thirty seconds.
++    start = Math.max(0, Math.min(start, sound.length / 2 / RATE - 10));
++    if (parts.length > 1) {
++      // At the song's own rate: the game plays a preview at it whatever the file says.
++      const source = path.join(work, "rate");
++      await fs.writeFile(source, files.get(parts[0]));
++      const rate = await rateOf(source);
++      const mixed = path.join(work, "preview.ogg");
++      await encodeVorbis(wavOf(clipOf(sound, start), RATE), mixed, rate);
++      for (const name of files.keys()) if (PREVIEW.test(name)) out.delete(name);
++      out.set("preview.ogg", await fs.readFile(mixed));
++      await fs.rm(source, { force: true });
++      await fs.rm(mixed, { force: true });
++    }
++  }
++  if (start !== null) {
++    fields.set("preview_start_time", String(Math.round(start * 1000)));
++    fields.delete("preview_end_time");
++  }
++  fields.set(READY, "1");
++  const title = fields.get(FULL_TITLE) || fields.get("name") || "";
++  if (shortTitle(title) !== title) {
++    fields.set("name", shortTitle(title));
++    fields.set(FULL_TITLE, title);
++  }
++  return { files: out, meta: [...fields] };
++}
++
++// Each holds a whole song's sound, so only two at a time.
++let going = 0;
++const line = [];
++async function inTurn(act) {
++  if (going >= 2) await new Promise((next) => { line.push(next); });
++  going += 1;
++  try {
++    return await act();
++  } finally {
++    going -= 1;
++    line.shift()?.();
++  }
++}
++
++const loadSng = () => import(pathToFileURL(path.join(__dirname, "..", "shared", "sng.js")).href);
++
++/**
++ * A song folder or .sng on disk. With `swap(next, work)` the finished song is
++ * built apart and handed over; without, the song is new and is changed in place.
++ * True when something changed.
++ */
++async function finishSong(target, { workRoot, swap = null }) {
++  return inTurn(async () => {
++    const sng = await loadSng();
++    await fs.mkdir(workRoot, { recursive: true });
++    const work = await fs.mkdtemp(path.join(workRoot, "finish-"));
++    try {
++      const packed = (await fs.stat(target)).isFile();
++      const files = new Map();
++      let meta = [];
++      let iniName = "song.ini";
++      if (packed) {
++        const bytes = await fs.readFile(target);
++        const index = sng.readSngIndex(bytes);
++        meta = index.metadata;
++        for (const file of index.files) files.set(file.name, Buffer.from(sng.unmaskSngFile(Uint8Array.from(bytes.subarray(file.offset, file.offset + file.size)), index.mask)));
++      } else {
++        for (const entry of await fs.readdir(target, { withFileTypes: true })) {
++          if (!entry.isFile()) continue;
++          const bytes = await fs.readFile(path.join(target, entry.name));
++          if (/^song\.ini$/i.test(entry.name)) { iniName = entry.name; meta = sng.iniToSngMetadata(bytes.toString("utf8")); }
++          else files.set(entry.name, bytes);
++        }
++      }
++      const done = await finishFiles({ files, meta }, work);
++      if (!done) return false;
++      const next = path.join(work, "next");
++      if (packed) {
++        await fs.writeFile(next, Buffer.concat(sng.buildSng(done.meta, [...done.files].map(([name, bytes]) => ({ name, bytes: Uint8Array.from(bytes) })))));
++        if (swap) await swap(next, work);
++        else {
++          await fs.copyFile(next, `${target}.part`);
++          await fs.rename(`${target}.part`, target);
++        }
++        return true;
++      }
++      const place = swap ? next : target;
++      if (swap) await fs.cp(target, next, { recursive: true });
++      // The new audio is in before the old goes.
++      for (const [name, bytes] of done.files) {
++        if (files.get(name) === bytes) continue;
++        await fs.writeFile(path.join(place, `${name}.part`), bytes);
++        await fs.rename(path.join(place, `${name}.part`), path.join(place, name));
++      }
++      await fs.writeFile(path.join(place, iniName), sng.sngMetadataToIni(done.meta));
++      const kept = new Set([...done.files.keys()].map((name) => name.toLowerCase()));
++      for (const name of files.keys()) if (!done.files.has(name) && !kept.has(name.toLowerCase())) await fs.rm(path.join(place, name), { force: true });
++      if (swap) await swap(next, work);
++      return true;
++    } finally {
++      await fs.rm(work, { recursive: true, force: true });
++    }
++  });
++}
++
++module.exports = { finishSong, finishFiles, shortTitle, songParts, listenForChorus };
 diff --git a/electron/hostContext.cjs b/electron/hostContext.cjs
 index 965f53b..aaba5a6 100644
 --- a/electron/hostContext.cjs
@@ -187,15 +503,16 @@ index 965f53b..aaba5a6 100644
          cacheParentFolder,
          cacheFolder: path.join(cacheParentFolder, settingsStore.CACHE_DIR_NAME),
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..45a85fe 100644
+index b628015..1f0c4f0 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
-@@ -42,6 +42,12 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
+@@ -42,6 +42,13 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
  const appUpdatesModule = require("./appUpdates.cjs");
  const usageCountsModule = require("./usageCounts.cjs");
  const feedbackModule = require("./feedback.cjs");
 +const { createBatchFolder, overlapping, removeVideos } = require("./batchFolder.cjs");
-+const { replaceOriginal } = require("./replaceOriginal.cjs");
++const { replaceOriginal, swapIn } = require("./replaceOriginal.cjs");
++const { finishSong, finishFiles } = require("./finishSong.cjs");
 +const { watchXInput } = require("./xinputReader.cjs");
 +const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 +const { importVideos } = require("./videoImport.cjs");
@@ -203,7 +520,7 @@ index b628015..45a85fe 100644
  const { createLyricsLookup } = require("./lyricsLookup.cjs");
  const { registerVideoExportIpc } = require("./videoExport.cjs");
  const fileCapabilities = new FileCapabilityRegistry();
-@@ -90,7 +96,7 @@ function enableNativeWayland() {
+@@ -90,7 +97,7 @@ function enableNativeWayland() {
  
  enableNativeWayland();
  
@@ -212,7 +529,7 @@ index b628015..45a85fe 100644
  const userDataOverride = releaseSmokePaths?.userData || process.env.AUTOCHART_USER_DATA;
  if (userDataOverride) {
    const override = path.resolve(userDataOverride);
-@@ -535,8 +541,10 @@ const updatePreview = !app.isPackaged && process.env.AUTOCHART_UPDATE_PREVIEW ==
+@@ -535,8 +542,10 @@ const updatePreview = !app.isPackaged && process.env.AUTOCHART_UPDATE_PREVIEW ==
      arch: process.arch,
    })
    : null;
@@ -224,7 +541,7 @@ index b628015..45a85fe 100644
  
  function sendUpdateState(state) {
    for (const win of BrowserWindow.getAllWindows()) {
-@@ -551,7 +559,12 @@ function startAppUpdates() {
+@@ -551,7 +560,12 @@ function startAppUpdates() {
      target: `${process.platform}-${process.arch}`,
      installMode: appUpdatesModule.detectInstallMode({ packaged: app.isPackaged, platform: process.platform }),
      ...(updateFeedOverride ? { feedUrl: updateFeedOverride } : {}),
@@ -238,7 +555,7 @@ index b628015..45a85fe 100644
      downloadFile: assetInstaller.downloadFile,
      readSettings: readAppSettings,
      onChange: sendUpdateState,
-@@ -840,6 +853,82 @@ function registerIpcHandlers() {
+@@ -840,6 +854,96 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -294,9 +611,22 @@ index b628015..45a85fe 100644
 +  ipcMain.handle("batch:read", (_event, relative, kind) => batchFolder(kind).read(relative));
 +  // To the Recycle Bin, so a wrong pick can be undone.
 +  ipcMain.handle("batch:trash", async (_event, relative) => shell.trashItem(await batchFolders.songs.resolveInside(relative)));
++  // Previews and titles for the Guitar Hero launcher. A song that can't be read
++  // stays as it was exported, and the page keeps offering to fix it.
++  const finishWork = () => path.join(app.getPath("temp"), "autochart-finish");
++  const replacedFolder = () => path.join(app.getPath("documents"), "Autochart replaced songs");
++  const finishNew = (target) => finishSong(target, { workRoot: finishWork() })
++    .catch((error) => console.warn(`[batch] Couldn't finish ${path.basename(target)}: ${error?.message || error}`));
++  ipcMain.handle("batch:finishSong", async (_event, relative) => {
++    const original = await batchFolders.finished.resolveInside(relative);
++    return finishSong(original, {
++      workRoot: finishWork(),
++      swap: (next, work) => swapIn({ original, next, work, keepFolder: replacedFolder(), trash: (file) => shell.trashItem(file) }),
++    });
++  });
 +  ipcMain.handle("batch:copyFinished", async (_event, relative, options = {}) => {
 +    const finished = await batchFolders.finished.folder();
-+    if (finished) await batchFolders.songs.copyTo(relative, finished, { dropVideo: options.dropVideo === true });
++    if (finished) await finishNew(await batchFolders.songs.copyTo(relative, finished, { dropVideo: options.dropVideo === true }));
 +  });
 +  // A .sng rebuilt by the page without its video.
 +  ipcMain.handle("batch:writeFinished", async (_event, name, bytes) => {
@@ -306,6 +636,7 @@ index b628015..45a85fe 100644
 +    const partial = path.join(finished, `${file}.part`);
 +    await fs.writeFile(partial, Buffer.from(bytes));
 +    await fs.rename(partial, path.join(finished, file));
++    await finishNew(path.join(finished, file));
 +  });
 +  // Videos in the MP3 folder become songs for Quick chart.
 +  let videoWork = Promise.resolve();
@@ -321,7 +652,7 @@ index b628015..45a85fe 100644
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1333,6 +1422,37 @@ function registerIpcHandlers() {
+@@ -1333,6 +1437,38 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
@@ -338,6 +669,7 @@ index b628015..45a85fe 100644
 +    await replaceOriginal({
 +      original: await batchFolders.songs.resolveInside(relative),
 +      exportInto: (dir) => libraryStore.exportSongToFolder(context, songId, dir, { versionId }),
++      finish: (parts, work) => finishFiles(parts, work).catch((error) => { console.warn(`[batch] Couldn't finish the song: ${error?.message || error}`); return null; }),
 +      leadInMs: audioLeadInMs(song, version),
 +      dropVideo: options.dropVideo === true,
 +      workRoot: path.join(app.getPath("temp"), "autochart-replace"),
@@ -352,22 +684,23 @@ index b628015..45a85fe 100644
 +    const chosen = await batchFolders.finished.folder();
 +    if (!chosen) return null;
 +    const folder = await fs.realpath(chosen);
-+    exportGrant = { id: require("crypto").randomUUID(), sender: event.sender, folder, taken: new Set(), dropVideo: options.dropVideo === true };
++    exportGrant = { id: require("crypto").randomUUID(), sender: event.sender, folder, taken: new Set(), dropVideo: options.dropVideo === true, finish: true };
 +    return exportGrant.id;
 +  });
 +
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1379,6 +1499,7 @@ function registerIpcHandlers() {
+@@ -1379,6 +1515,8 @@ function registerIpcHandlers() {
      } catch (err) {
        throw await annotateWriteFailure(err, exportGrant.folder);
      }
 +    if (exportGrant.dropVideo) await removeVideos(out.path);
++    if (exportGrant.finish) await finishNew(out.path);
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1703,7 +1824,7 @@ function createWindow() {
+@@ -1703,7 +1841,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -477,10 +810,10 @@ index 0000000..065429e
 +
 +module.exports = { createMediaLookup };
 diff --git a/electron/preload.cjs b/electron/preload.cjs
-index a116268..b8325c8 100644
+index a116268..1e3686d 100644
 --- a/electron/preload.cjs
 +++ b/electron/preload.cjs
-@@ -188,6 +188,34 @@ contextBridge.exposeInMainWorld("autochart", {
+@@ -188,6 +188,35 @@ contextBridge.exposeInMainWorld("autochart", {
        return () => ipcRenderer.removeListener("modelSetup:installEvent", listener);
      },
    },
@@ -505,6 +838,7 @@ index a116268..b8325c8 100644
 +    replaceOriginals: () => invoke("batch:replaceOriginals"),
 +    replaceOriginal: (relative, songId, versionId, options) => invoke("batch:replaceOriginal", relative, songId, versionId, options),
 +    copyFinished: (relative, options) => invoke("batch:copyFinished", relative, options),
++    finishSong: (relative) => invoke("batch:finishSong", relative),
 +    writeFinished: (name, bytes) => invoke("batch:writeFinished", name, bytes),
 +    grantFinished: (options) => invoke("batch:grantFinished", options),
 +    importVideos: () => invoke("batch:importVideos"),
@@ -517,10 +851,10 @@ index a116268..b8325c8 100644
      request: (name, params) => invoke("lyrics:request", name, params),
 diff --git a/electron/replaceOriginal.cjs b/electron/replaceOriginal.cjs
 new file mode 100644
-index 0000000..84c541a
+index 0000000..df1a001
 --- /dev/null
 +++ b/electron/replaceOriginal.cjs
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,177 @@
 +// Batch charting's "replace originals": puts the newly charted version where the
 +// original song is. As little as possible changes (the chart and its song.ini
 +// entries), a song that would lose a track or a stem is left alone, and the old
@@ -627,8 +961,28 @@ index 0000000..84c541a
 +  }
 +}
 +
++/** Puts `next` where `original` is, the old version going to the Recycle Bin. */
++async function swapIn({ original, next, work, keepFolder, trash }) {
++  const spare = path.join(work, "spare");
++  await fs.cp(original, spare, { recursive: true });
++  try {
++    await trash(original);
++  } catch {
++    // Some drives have no Recycle Bin: keep the old version elsewhere.
++    await fs.mkdir(keepFolder, { recursive: true });
++    await fs.cp(original, await freeName(keepFolder, path.basename(original)), { recursive: true });
++    await fs.rm(original, { recursive: true, force: true });
++  }
++  try {
++    await fs.cp(next, original, { recursive: true });
++  } catch (error) {
++    await fs.cp(spare, original, { recursive: true, force: true });
++    throw error;
++  }
++}
++
 +/** `exportInto(dir)` writes the new version into an empty folder. */
-+async function replaceOriginal({ original, exportInto, leadInMs = 0, dropVideo = false, workRoot, keepFolder, trash }) {
++async function replaceOriginal({ original, exportInto, finish = null, leadInMs = 0, dropVideo = false, workRoot, keepFolder, trash }) {
 +  const sng = await loadSng();
 +  await fs.mkdir(workRoot, { recursive: true });
 +  const work = await fs.mkdtemp(path.join(workRoot, "replace-"));
@@ -640,6 +994,10 @@ index 0000000..84c541a
 +    const afterMeta = iniOf(after);
 +    for (const name of find(after, INI)) after.delete(name);
 +
++    const finished = async (parts) => {
++      const result = compose(parts);
++      return (finish && await finish(result, work)) || result;
++    };
 +    const packed = (await fs.stat(original)).isFile();
 +    const next = path.join(work, "next");
 +    if (packed) {
@@ -647,14 +1005,14 @@ index 0000000..84c541a
 +      const index = sng.readSngIndex(bytes);
 +      const before = new Map(index.files.map((file) => [file.name,
 +        Buffer.from(sng.unmaskSngFile(Uint8Array.from(bytes.subarray(file.offset, file.offset + file.size)), index.mask))]));
-+      const result = compose({ before, beforeMeta: index.metadata, after: onlySong(after), afterMeta, leadInMs, dropVideo });
++      const result = await finished({ before, beforeMeta: index.metadata, after: onlySong(after), afterMeta, leadInMs, dropVideo });
 +      await fs.writeFile(next, Buffer.concat(sng.buildSng(result.meta,
 +        [...result.files].map(([name, data]) => ({ name, bytes: Uint8Array.from(data) })))));
 +    } else {
 +      const before = await filesIn(original);
 +      const beforeMeta = iniOf(before);
 +      for (const name of find(before, INI)) before.delete(name);
-+      const result = compose({ before, beforeMeta, after: onlySong(after), afterMeta, leadInMs, dropVideo });
++      const result = await finished({ before, beforeMeta, after: onlySong(after), afterMeta, leadInMs, dropVideo });
 +      await fs.cp(original, next, { recursive: true });
 +      for (const name of before.keys()) if (!result.files.has(name)) await fs.rm(path.join(next, name), { force: true });
 +      for (const [name, data] of result.files) await fs.writeFile(path.join(next, name), data);
@@ -662,22 +1020,7 @@ index 0000000..84c541a
 +      await fs.writeFile(path.join(next, "song.ini"), sng.sngMetadataToIni(result.meta));
 +    }
 +
-+    const spare = path.join(work, "spare");
-+    await fs.cp(original, spare, { recursive: true });
-+    try {
-+      await trash(original);
-+    } catch {
-+      // Some drives have no Recycle Bin: keep the old version elsewhere.
-+      await fs.mkdir(keepFolder, { recursive: true });
-+      await fs.cp(original, await freeName(keepFolder, path.basename(original)), { recursive: true });
-+      await fs.rm(original, { recursive: true, force: true });
-+    }
-+    try {
-+      await fs.cp(next, original, { recursive: true });
-+    } catch (error) {
-+      await fs.cp(spare, original, { recursive: true, force: true });
-+      throw error;
-+    }
++    await swapIn({ original, next, work, keepFolder, trash });
 +  } finally {
 +    await fs.rm(work, { recursive: true, force: true });
 +  }
@@ -688,7 +1031,195 @@ index 0000000..84c541a
 +  return new Map([...files].filter(([name]) => CHART.test(name) || AUDIO.test(name)));
 +}
 +
-+module.exports = { replaceOriginal, tracksOf };
++module.exports = { replaceOriginal, swapIn, tracksOf };
+diff --git a/electron/songChorus.cjs b/electron/songChorus.cjs
+new file mode 100644
+index 0000000..71e270f
+--- /dev/null
++++ b/electron/songChorus.cjs
+@@ -0,0 +1,144 @@
++// Where a song's chorus starts, from its chart: a section named "Chorus", or
++// else the words that keep coming back.
++const CLIP = 30;
++const isChorus = (name) => /chorus|refrain/i.test(name) && !/(pre|post|before|after|bridge)[\s_-]*(chorus|refrain)/i.test(name);
++
++// --- reading charts: { sections: [[seconds, name]], lines: [[seconds, words]] } ---
++
++function clock(tempos, resolution) {
++  const list = [...tempos].sort((a, b) => a[0] - b[0]);
++  if (!list.length || list[0][0] > 0) list.unshift([0, 500000]);
++  return (tick) => {
++    let seconds = 0;
++    for (let i = 0; i < list.length && list[i][0] < tick; i += 1) {
++      seconds += ((Math.min(tick, list[i + 1]?.[0] ?? Infinity) - list[i][0]) / resolution) * (list[i][1] / 1e6);
++    }
++    return seconds;
++  };
++}
++
++// Syllables end in "-" or "=" when the word goes on; "+" holds the last one.
++function joinLine(syllables) {
++  let text = "";
++  for (const raw of syllables) {
++    const word = raw.replace(/<[^>]*>/g, "").replace(/[#^*%$§/]+/g, "").trim();
++    if (!word || word.startsWith("+")) continue;
++    text += /[-=]$/.test(word) ? word.slice(0, -1) : `${word} `;
++  }
++  return text.trim();
++}
++
++function readChart(text) {
++  const resolution = Number(/^\s*Resolution\s*=\s*(\d+)/im.exec(text)?.[1]) || 192;
++  const tempos = [...text.matchAll(/^\s*(\d+)\s*=\s*B\s+(\d+)/gm)].map(([, tick, bpm]) => [Number(tick), 6e10 / Number(bpm)]);
++  const seconds = clock(tempos, resolution);
++  const sections = [];
++  const lines = [];
++  let line = null;
++  const end = () => { if (line?.words.length) lines.push([line.at, joinLine(line.words)]); line = null; };
++  for (const [, tick, event] of text.matchAll(/^\s*(\d+)\s*=\s*E\s+"([^"]*)"/gm)) {
++    const section = /^\[?(?:section|prc)[\s_]+(.*?)\]?$/i.exec(event);
++    if (section) sections.push([seconds(Number(tick)), section[1]]);
++    else if (event === "phrase_start") end();
++    else if (event === "phrase_end") end();
++    else if (/^lyric /.test(event)) (line ||= { at: seconds(Number(tick)), words: [] }).words.push(event.slice(6));
++  }
++  end();
++  return { sections, lines };
++}
++
++function readMidi(data) {
++  if (data.toString("latin1", 0, 4) !== "MThd") return { sections: [], lines: [] };
++  const resolution = data.readUInt16BE(12) || 480;
++  const tracks = [];
++  for (let at = 8 + data.readUInt32BE(4); at + 8 <= data.length;) {
++    const end = Math.min(data.length, at + 8 + data.readUInt32BE(at + 4));
++    const events = [];
++    let tick = 0;
++    let status = 0;
++    let p = at + 8;
++    const number = () => { let v = 0; let b; do { b = data[p]; p += 1; v = v * 128 + (b & 127); } while (b & 128 && p < end); return v; };
++    while (p < end) {
++      tick += number();
++      if (data[p] & 128) { status = data[p]; p += 1; }
++      if (status === 0xff) {
++        const type = data[p]; p += 1;
++        const size = number();
++        events.push({ tick, type, data: data.subarray(p, p + size) });
++        p += size;
++      } else if (status === 0xf0 || status === 0xf7) {
++        const size = number();
++        p += size;
++      } else {
++        const kind = status & 0xf0;
++        if ((kind === 0x90 || kind === 0x80)) events.push({ tick, note: data[p], on: kind === 0x90 && data[p + 1] > 0 });
++        p += kind === 0xc0 || kind === 0xd0 ? 1 : 2;
++      }
++    }
++    tracks.push({ name: events.find((event) => event.type === 3)?.data.toString("latin1") || "", events });
++    at = end;
++  }
++  const tempos = tracks.flatMap((track) => track.events.filter((event) => event.type === 0x51).map((event) => [event.tick, event.data.readUIntBE(0, 3)]));
++  const seconds = clock(tempos, resolution);
++  const sections = tracks.filter((track) => track.name === "EVENTS").flatMap((track) => track.events
++    .filter((event) => event.data && event.type >= 1 && event.type <= 7)
++    .map((event) => [event.tick, /^\[(?:section|prc)[\s_]+(.*?)\]$/i.exec(event.data.toString("latin1").trim())])
++    .filter(([, found]) => found).map(([tick, found]) => [seconds(tick), found[1]]));
++  const vocals = tracks.find((track) => track.name === "PART VOCALS")?.events || [];
++  const phrases = vocals.filter((event) => event.on && (event.note === 105 || event.note === 106)).map((event) => event.tick);
++  const lines = new Map();
++  for (const event of vocals) {
++    if (!event.data || (event.type !== 5 && event.type !== 1)) continue;
++    const word = event.data.toString("utf8");
++    if (word.startsWith("[")) continue;
++    const phrase = phrases.findLast((tick) => tick <= event.tick) ?? -1;
++    if (!lines.has(phrase)) lines.set(phrase, { at: seconds(event.tick), words: [] });
++    lines.get(phrase).words.push(word);
++  }
++  return { sections, lines: [...lines.values()].map(({ at, words }) => [at, joinLine(words)]) };
++}
++
++// --- finding the chorus ---
++
++const words = (line) => line.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, "").replace(/\s+/g, " ").trim();
++
++/** The first long stretch whose words come back later in the song, or null. */
++function repeatedLines(lines) {
++  const list = lines.map(([at, line]) => ({ at, words: words(line) })).filter((line) => line.words);
++  for (const line of list) {
++    // Coming back means another time round, not an echo in the same chorus.
++    const times = list.filter((other) => other.words === line.words && Math.abs(other.at - line.at) > 25).length;
++    line.score = line.words.length >= 6 ? Math.min(times, 3) * Math.min(line.words.length, 40) : 0;
++  }
++  const stretch = (from) => list.filter((line) => line.at >= from.at && line.at < from.at + CLIP * 0.8).reduce((sum, line) => sum + line.score, 0);
++  const starts = list.filter((line) => line.score).map((line) => ({ at: line.at, total: stretch(line) }));
++  const best = Math.max(0, ...starts.map((start) => start.total));
++  // One stray line said twice isn't a chorus.
++  if (best < 40) return null;
++  return starts.find((start) => start.total >= best * 0.85).at;
++}
++
++/** Seconds, or null when the chart doesn't say. */
++function chorusOf({ sections, lines }) {
++  const named = sections.filter(([, name]) => isChorus(name)).map(([at]) => at);
++  if (named.length) return named.find((at) => at >= 5) ?? named[0];
++  return repeatedLines(lines);
++}
++
++const CHARTS = ["notes.mid", "notes.midi", "notes.chart"];
++
++/** From a song's files (lower-case name -> bytes); seconds or null. */
++function chorusFrom(files) {
++  const read = CHARTS.filter((name) => files.has(name)).map((name) => {
++    try {
++      return name.endsWith("chart") ? readChart(files.get(name).toString("utf8")) : readMidi(files.get(name));
++    } catch {
++      return { sections: [], lines: [] };
++    }
++  });
++  // A named section in either file beats the words in both.
++  const named = read.map((chart) => chorusOf({ ...chart, lines: [] })).find((at) => at !== null);
++  return named ?? read.map(chorusOf).find((at) => at !== null) ?? null;
++}
++
++module.exports = { chorusFrom, chorusOf, readChart, readMidi, repeatedLines };
+diff --git a/electron/stemExport.cjs b/electron/stemExport.cjs
+index 062fb0f..cfca10c 100644
+--- a/electron/stemExport.cjs
++++ b/electron/stemExport.cjs
+@@ -100,12 +100,24 @@ function encodeAudio(wav, dest, encoderArgs) {
+   }));
+ }
+ 
++// An audio file's sample rate, as FFmpeg describes it.
++function rateOf(src) {
++  return new Promise((resolve, reject) => {
++    const child = spawn(resolveFfmpegPath(), ["-hide_banner", "-i", src], { stdio: ["ignore", "ignore", "pipe"] });
++    let text = "";
++    child.stderr.on("data", (chunk) => { text += chunk.toString(); });
++    child.on("error", reject);
++    child.on("close", () => resolve(Number(/Audio:[^\n]*?(\d+) Hz/.exec(text)?.[1]) || RATE));
++  });
++}
++
+ // song.ogg's encode, as writeCloneHeroAudio does it (the bundled FFmpeg may
+ // lack libvorbis and fall back to its native encoder).
+-function encodeVorbis(wav, dest) {
+-  return encodeAudio(wav, dest, ["-c:a", "libvorbis", "-q:a", "5"]).catch((err) => {
++function encodeVorbis(wav, dest, rate = 0) {
++  const at = rate ? ["-ar", String(rate)] : [];
++  return encodeAudio(wav, dest, [...at, "-c:a", "libvorbis", "-q:a", "5"]).catch((err) => {
+     if (!/Unknown encoder 'libvorbis'|Encoder not found/i.test(String(err?.message || ""))) throw err;
+-    return encodeAudio(wav, dest, ["-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", "5"]);
++    return encodeAudio(wav, dest, [...at, "-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", "5"]);
+   });
+ }
+ 
+@@ -326,4 +338,4 @@ async function mixStemFiles(sources, dest) {
+   }
+ }
+ 
+-module.exports = { writeStemAudio, splitStemAudio, mixStemFiles, MAX_MIX_SOURCES };
++module.exports = { RATE, decodeF32le, encodeVorbis, rateOf, writeStemAudio, splitStemAudio, mixStemFiles, MAX_MIX_SOURCES };
 diff --git a/electron/videoImport.cjs b/electron/videoImport.cjs
 new file mode 100644
 index 0000000..84807ee
@@ -937,7 +1468,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..e01feca 100644
+index d91adb4..671655c 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -945,7 +1476,7 @@ index d91adb4..e01feca 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended-alt",
-+  "version": "0.2.5",
++  "version": "0.2.6",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -953,12 +1484,12 @@ index d91adb4..e01feca 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended-alt",
-+      "version": "0.2.5",
++      "version": "0.2.6",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..8f6d0fe 100644
+index 81301b9..3cbc5bf 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -967,7 +1498,7 @@ index 81301b9..8f6d0fe 100644
 +  "name": "autochart-extended-alt",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.2.5",
++  "version": "0.2.6",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -2333,7 +2864,7 @@ index 35e0831..402888e 100644
        window.removeEventListener("gamepaddisconnected", scan);
      };
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..5772c98 100644
+index 449b858..058cf23 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
 @@ -686,6 +686,119 @@ export default {
@@ -2464,7 +2995,7 @@ index 449b858..5772c98 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "El chart final necesita un solo mapa de tiempos. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "El chart final necesita un solo audio de origen. Antes de exportar, asigna tomas generadas con el mismo silencio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "El chart final necesita un solo audio de origen. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +2033,49 @@ export default {
+@@ -1921,4 +2033,56 @@ export default {
    "Rock Band 3 · PS3 songs": "Canciones de Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Elige la carpeta de canciones de Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "No se pudo abrir la exportación de vídeo. Recarga Autochart e inténtalo de nuevo.",
@@ -2499,6 +3030,13 @@ index 449b858..5772c98 100644
 +  "Lets you chart this song from its audio again. Scan folder undoes this.": "Permite chartear esta canción desde su audio otra vez. Escanear carpeta lo deshace.",
 +  "{count} already charted|{count} already charted": ["{count} ya charteada", "{count} ya charteadas"],
 +  "{count} already charted, so it's skipped|{count} already charted, so they're skipped": ["{count} ya charteada, se omite", "{count} ya charteadas, se omiten"],
++  "Update {count} song for Guitar Hero?|Update {count} songs for Guitar Hero?": ["¿Actualizar {count} canción para Guitar Hero?", "¿Actualizar {count} canciones para Guitar Hero?"],
++  "Long titles are shortened to fit, and previews start at the chorus. Songs with separate instruments also get a full-band preview file, which Guitar Hero can't play until its launcher is updated. Missed notes still mute the instrument. Old versions go to the Recycle Bin.": "Los títulos largos se acortan para que quepan y las vistas previas empiezan en el estribillo. Las canciones con instrumentos separados también reciben una vista previa con toda la banda, que Guitar Hero no podrá reproducir hasta que se actualice su launcher. Fallar una nota sigue silenciando el instrumento. Las versiones antiguas van a la Papelera de reciclaje.",
++  "Update songs": "Actualizar canciones",
++  "{count} song couldn't be updated: {reason}|{count} songs couldn't be updated: {reason}": ["No se pudo actualizar {count} canción: {reason}", "No se pudieron actualizar {count} canciones: {reason}"],
++  "Songs updated": "Canciones actualizadas",
++  "Update {count} song for Guitar Hero|Update {count} songs for Guitar Hero": ["Actualizar {count} canción para Guitar Hero", "Actualizar {count} canciones para Guitar Hero"],
++  "Updating songs: {number} of {total}…": "Actualizando canciones: {number} de {total}…",
 +  "See what's not complete ({count})": "Ver lo que falta ({count})",
 +  "Nothing left here.": "Aquí no queda nada.",
 +  "Missing: {parts}": "Falta: {parts}",
@@ -2515,7 +3053,7 @@ index 449b858..5772c98 100644
 +  "it has no sound": "no tiene sonido",
  };
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..a6015e9 100644
+index 612180e..5942330 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
 @@ -686,6 +686,119 @@ export default {
@@ -2646,7 +3184,7 @@ index 612180e..a6015e9 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "O chart final precisa de um único mapa de batidas. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "O chart final precisa de um único áudio de origem. Antes de exportar, atribua takes gerados com o mesmo silêncio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "O chart final precisa de um único áudio de origem. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +2033,49 @@ export default {
+@@ -1921,4 +2033,56 @@ export default {
    "Rock Band 3 · PS3 songs": "Músicas do Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Escolha a pasta de músicas do Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "Não foi possível abrir a exportação de vídeo. Recarregue o Autochart e tente novamente.",
@@ -2681,6 +3219,13 @@ index 612180e..a6015e9 100644
 +  "Lets you chart this song from its audio again. Scan folder undoes this.": "Permite chartar esta música a partir do áudio de novo. Escanear pasta desfaz isso.",
 +  "{count} already charted|{count} already charted": ["{count} já chartada", "{count} já chartadas"],
 +  "{count} already charted, so it's skipped|{count} already charted, so they're skipped": ["{count} já chartada, será pulada", "{count} já chartadas, serão puladas"],
++  "Update {count} song for Guitar Hero?|Update {count} songs for Guitar Hero?": ["Atualizar {count} música para Guitar Hero?", "Atualizar {count} músicas para Guitar Hero?"],
++  "Long titles are shortened to fit, and previews start at the chorus. Songs with separate instruments also get a full-band preview file, which Guitar Hero can't play until its launcher is updated. Missed notes still mute the instrument. Old versions go to the Recycle Bin.": "Os títulos longos são encurtados para caber e as prévias começam no refrão. As músicas com instrumentos separados também ganham uma prévia com a banda toda, que o Guitar Hero só vai tocar quando o launcher for atualizado. Errar uma nota ainda silencia o instrumento. As versões antigas vão para a Lixeira.",
++  "Update songs": "Atualizar músicas",
++  "{count} song couldn't be updated: {reason}|{count} songs couldn't be updated: {reason}": ["Não foi possível atualizar {count} música: {reason}", "Não foi possível atualizar {count} músicas: {reason}"],
++  "Songs updated": "Músicas atualizadas",
++  "Update {count} song for Guitar Hero|Update {count} songs for Guitar Hero": ["Atualizar {count} música para Guitar Hero", "Atualizar {count} músicas para Guitar Hero"],
++  "Updating songs: {number} of {total}…": "Atualizando músicas: {number} de {total}…",
 +  "See what's not complete ({count})": "Ver o que falta ({count})",
 +  "Nothing left here.": "Não resta nada aqui.",
 +  "Missing: {parts}": "Falta: {parts}",
@@ -2791,10 +3336,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..c65c734
+index 0000000..79c7934
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1481 @@
+@@ -0,0 +1,1521 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import NextStep from "./studio/NextStep.jsx";
@@ -3388,6 +3933,39 @@ index 0000000..c65c734
 +    }
 +  };
 +
++  // Songs exported before previews were part of exporting.
++  const oldPreviews = () => (!finishedFolder ? [] : replacing
++    ? rowsRef.current.filter((row) => !row.mp3 && row.path && row.filled && !row.previewReady && isExported(row))
++    : [...finishedSongs.current.values()].filter((song) => song.path && !song.previewReady)).map((song) => song.path);
++  const [fixingPreviews, setFixingPreviews] = useState(false);
++  const fixPreviews = async () => {
++    const songs = oldPreviews();
++    if (!songs.length || getQueue().saving || !(await askConfirm({
++      title: tn(songs.length, "Update {count} song for Guitar Hero?", "Update {count} songs for Guitar Hero?"),
++      body: t("Long titles are shortened to fit, and previews start at the chorus. Songs with separate instruments also get a full-band preview file, which Guitar Hero can't play until its launcher is updated. Missed notes still mute the instrument. Old versions go to the Recycle Bin."),
++      confirmLabel: t("Update songs"),
++    }))) return;
++    setFixingPreviews(true);
++    let failed = 0;
++    let reason = "";
++    try {
++      const cancelled = await runExport(songs, async (path) => {
++        try {
++          await getAutochartBridge().batch.finishSong(path);
++        } catch (error) {
++          failed += 1;
++          reason ||= String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
++        }
++      }, 2);
++      await scan();
++      setStatus(failed ? tn(failed, "{count} song couldn't be updated: {reason}", "{count} songs couldn't be updated: {reason}", { reason }) : cancelled ? "" : t("Songs updated"));
++    } catch (error) {
++      setStatus(error?.message || String(error));
++    } finally {
++      setFixingPreviews(false);
++    }
++  };
++
 +  // For a song the search found nothing for, or whose vocals were skipped.
 +  const pasteFor = (row) => {
 +    const songId = imported.current.get(row.key);
@@ -3729,6 +4307,7 @@ index 0000000..c65c734
 +  const before = new Map(shown.map((row) => [row.key, chartedBefore(row)]).filter(([, song]) => song));
 +  const chartsOf = (row) => before.get(row.key)?.filled || row.filled;
 +  const fresh = shown.length - before.size;
++  const toFix = getAutochartBridge()?.batch?.finishSong ? oldPreviews().length : 0;
 +  const failedRun = (row) => queue.items.find((candidate) => candidate.songId === imported.current.get(row.key))
 +    ?.runs.find((run) => run.status === "failed");
 +  const problemOf = (row) => {
@@ -3856,6 +4435,11 @@ index 0000000..c65c734
 +                </button>
 +              )}
 +            </>
++          )}
++          {toFix > 0 && !fixingPreviews && (
++            <button type="button" className="btn-quiet" disabled={busy || queue.running || Boolean(queue.saving)} onClick={fixPreviews}>
++              {tn(toFix, "Update {count} song for Guitar Hero", "Update {count} songs for Guitar Hero")}
++            </button>
 +          )}
 +          <p className="batch-hint">{replacing
 +            ? t("Replacing originals: charted songs overwrite the files in your songs folder.")
@@ -3992,6 +4576,7 @@ index 0000000..c65c734
 +            <div className="batch-status">
 +              {queue.saving.cancelling ? t("Cancelling…")
 +                : queue.saving.paused ? t("Export paused at {done} of {total}", { done: queue.saving.done, total: queue.saving.total })
++                  : fixingPreviews ? t("Updating songs: {number} of {total}…", { number: Math.min(queue.saving.done + 1, queue.saving.total), total: queue.saving.total })
 +                  : t("Exporting {number} of {total}…", { number: Math.min(queue.saving.done + 1, queue.saving.total), total: queue.saving.total })}
 +            </div>
 +            <progress className="batch-bar" max={queue.saving.total || 1} value={queue.saving.done} />
@@ -5843,7 +6428,7 @@ index 0000000..35cb1cb
 +];
 diff --git a/src/services/batchExported.js b/src/services/batchExported.js
 new file mode 100644
-index 0000000..4c43276
+index 0000000..54df22b
 --- /dev/null
 +++ b/src/services/batchExported.js
 @@ -0,0 +1,87 @@
@@ -5853,7 +6438,7 @@ index 0000000..4c43276
 +import { sameArtist } from "./songSearch.js";
 +
 +const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
-+const CACHE = "autochart.batch.finished.v1";
++const CACHE = "autochart.batch.finished.v2";
 +
 +export const songName = (title, artist) => `${title}|${artist}`.toLowerCase().replace(/[^\p{L}\p{N}|]+/gu, "");
 +
@@ -5922,10 +6507,10 @@ index 0000000..4c43276
 +    if (!found) {
 +      const song = await readSong(entry);
 +      if (!song.filled) continue;
-+      found = { title: song.title, artist: song.artist, filled: song.filled, videoBytes: song.videoBytes || 0 };
++      found = { title: song.title, artist: song.artist, filled: song.filled, videoBytes: song.videoBytes || 0, previewReady: song.previewReady };
 +    }
 +    next[entry.signature] = found;
-+    songs.set(songName(found.title, found.artist), found);
++    songs.set(songName(found.title, found.artist), { ...found, path: entry.path });
 +  }
 +  try {
 +    localStorage.setItem(CACHE, JSON.stringify(next));
@@ -5936,7 +6521,7 @@ index 0000000..4c43276
 +}
 diff --git a/src/services/batchScan.js b/src/services/batchScan.js
 new file mode 100644
-index 0000000..e6b2c7e
+index 0000000..ed9a547
 --- /dev/null
 +++ b/src/services/batchScan.js
 @@ -0,0 +1,146 @@
@@ -5979,7 +6564,7 @@ index 0000000..e6b2c7e
 +  const filled = Object.fromEntries(["guitar", "bass", "drums"].map((part) => [part, parts[part].filled]));
 +  filled.vocals = Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, vocals]));
 +  const videoBytes = folder.files.filter((file) => VIDEO_FILE.test(file.name)).reduce((sum, file) => sum + file.size, 0);
-+  return { title: ini.name || folder.name, artist: ini.artist || "", filled, ...(videoBytes ? { videoBytes } : {}) };
++  return { title: ini.name || folder.name, artist: ini.artist || "", filled, previewReady: ini.autochart_preview_ready === "1", ...(videoBytes ? { videoBytes } : {}) };
 +}
 +
 +export const VIDEO_FILE = /^video\.(mp4|m4v|mov|webm|ogv|mkv)$/i;
@@ -6740,10 +7325,19 @@ index 0000000..07f00b5
 +  return out;
 +}
 diff --git a/src/services/songImport.js b/src/services/songImport.js
-index eca65a9..7ab77fa 100644
+index eca65a9..9c76dc9 100644
 --- a/src/services/songImport.js
 +++ b/src/services/songImport.js
-@@ -739,8 +739,10 @@ export async function saveImportedSong(result) {
+@@ -361,6 +361,8 @@ export function parseSongIni(text) {
+     // the app shows the plain words.
+     meta[line.slice(0, eq).trim().toLowerCase()] = line.slice(eq + 1).replace(/<\/?(?:color|b|i|u|s|size|sub|sup|mark|alpha|lowercase|uppercase|smallcaps)(?:=[^>]*)?>/gi, "").trim();
+   }
++  // Batch charting cuts a title too long for Guitar Hero's list (electron/finishSong.cjs).
++  if (meta.autochart_full_title && /\.\.\.$/.test(meta.name || "")) meta.name = meta.autochart_full_title;
+   return meta;
+ }
+ 
+@@ -739,8 +741,10 @@ export async function saveImportedSong(result) {
  
  // Saves a song's audio or video as a project with no chart yet, ready to
  // generate from the Library.
