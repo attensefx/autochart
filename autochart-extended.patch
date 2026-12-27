@@ -15,10 +15,10 @@ index 0000000..db3c260
 +  altDone:
 +!macroend
 diff --git a/config/public-source-files.json b/config/public-source-files.json
-index 79166ce..bbdadca 100644
+index 79166ce..a435f0f 100644
 --- a/config/public-source-files.json
 +++ b/config/public-source-files.json
-@@ -2,6 +2,32 @@
+@@ -2,6 +2,31 @@
    "schemaVersion": 1,
    "description": "Explicit public Autochart source inventory. Review additions before preparing a new snapshot. Only the listed files are included.",
    "files": [
@@ -35,7 +35,6 @@ index 79166ce..bbdadca 100644
 +    "src/pages/studio/apply.js",
 +    "src/pages/studio/chartData.js",
 +    "src/pages/studio/deps.js",
-+    "src/pages/studio/Home.jsx",
 +    "src/pages/studio/houseStyle.js",
 +    "src/pages/studio/presets.js",
 +    "src/pages/studio/Preview.jsx",
@@ -51,6 +50,23 @@ index 79166ce..bbdadca 100644
      ".gitattributes",
      ".github/ISSUE_TEMPLATE/bug_report.yml",
      ".github/ISSUE_TEMPLATE/feature_request.yml",
+@@ -89,6 +114,7 @@
+     "electron/generatedTake.cjs",
+     "electron/gpuFailure.cjs",
+     "electron/hardwareProbe.cjs",
++    "electron/dataHome.cjs",
+     "electron/hostContext.cjs",
+     "electron/jaRomaji.cjs",
+     "electron/libraryPayload.cjs",
+@@ -715,6 +741,7 @@
+     "src/web/webEngine.js",
+     "vite.config.js",
+     "vite.web.config.js",
+-    "web.html"
++    "web.html",
++    "src/services/newSongs.js"
+   ]
+ }
 diff --git a/electron/appUpdates.cjs b/electron/appUpdates.cjs
 index 9d82732..48297c3 100644
 --- a/electron/appUpdates.cjs
@@ -2338,6 +2354,55 @@ index e6d1ade..6cd98e7 100644
    for (const [label, executable] of [["Bundled Node", nodeExe], ["Electron-as-node", electronExe]]) {
      if (!fs.existsSync(executable)) throw new Error(`${label} executable is missing: ${executable}`);
    }
+diff --git a/shared/chartProvenance.js b/shared/chartProvenance.js
+index 572114d..ed2d7ac 100644
+--- a/shared/chartProvenance.js
++++ b/shared/chartProvenance.js
+@@ -30,6 +30,32 @@ export function provenanceFromMetadata(metadata, text = "") {
+   };
+ }
+ 
++// A copy made by a playing style, and not changed since. The editor's own edits
++// of one carry its altStyle too, with a count of the edits.
++export const isStyledCopy = (take) => Boolean(take?.meta?.altStyle) && !(Number(take.meta.editCount) > 0);
++
++/** Whether a person changed this take, or the one a playing style copied. */
++export function handEdited(take, takes = [], mark = "") {
++  const seen = new Set();
++  for (let at = take; at && !seen.has(at.id); at = takes.find((other) => other.id === (at.meta?.editedFromId || at.provenance?.editedFromId))) {
++    seen.add(at.id);
++    if (at.meta?.edited && !isStyledCopy(at)) return true;
++    // An exported song brought back in says so itself.
++    if (mark && editedTracks(chartSongMetadata(at.chart?.text)).includes(mark)) return true;
++    if (!isStyledCopy(at)) return false;
++  }
++  return false;
++}
++
++/** "guitar:expert", …: what an exported song says was changed by hand. */
++export const editedTracks = (metadata) => String(metadata.autochart_edited_tracks || "").toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
++
++function editedGuitar(version, versions) {
++  const slots = version.meta?.slotVersionIds || version.settings?.arrangement?.slots;
++  if (slots) return DIFFICULTIES.filter((d) => slots[d] && handEdited(versions.find((v) => v.id === slots[d]), versions, `guitar:${d}`));
++  return chartDifficulties(version.chart?.text).filter((d) => handEdited(version, versions, `guitar:${d}`));
++}
++
+ // Explicit lineage takes precedence over the legacy source flag: final charts
+ // and handmade edits historically both used source: "generated".
+ export function chartProvenance(version, versions = [], visited = new Set()) {
+@@ -147,6 +173,11 @@ export function exportChartMetadata(version, songMeta = {}, versions = [], parts
+   const provenance = chartProvenance(version, versions);
+   const original = chartSongMetadata(text);
+   const { fields, generated } = exportFields(provenance, parts);
++  // Charting the song again leaves these alone, on any computer.
++  fields.autochart_edited_tracks = generated ? [
++    ...editedGuitar(version, versions).map((d) => `guitar:${d}`),
++    ...MARKED_PARTS.flatMap((part) => (parts[part]?.editedDifficulties || []).map((d) => `${part}:${d}`)),
++  ].join(",") : "";
+   const mixed = generated && hasHumanTracks(text, provenance, parts);
+   const originalCredit = clean(songMeta.charter || original.charter);
+   let charter = originalCredit;
 diff --git a/shared/chartRating.js b/shared/chartRating.js
 new file mode 100644
 index 0000000..0531fe1
@@ -3103,10 +3168,18 @@ index 9668f74..9b5291d 100644
      slots[slot] = (input.replaceFinal ? "" : slots[slot]) || savedVersion.id;
    }
 diff --git a/shared/partTracks.js b/shared/partTracks.js
-index 96b122a..dd78a63 100644
+index 96b122a..76be9eb 100644
 --- a/shared/partTracks.js
 +++ b/shared/partTracks.js
-@@ -68,7 +68,7 @@ export function findSection(lines, name) {
+@@ -7,6 +7,7 @@
+ // the browser export. Kept dependency-free apart from projectFile.js.
+ 
+ import { versionLeadInMs } from "./projectFile.js";
++import { handEdited } from "./chartProvenance.js";
+ import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "./fiveLaneDrums.js";
+ 
+ // What varies by part, in one place (the UI's wording for each part is in
+@@ -68,7 +69,7 @@ export function findSection(lines, name) {
    return null;
  }
  
@@ -3115,7 +3188,7 @@ index 96b122a..dd78a63 100644
    const lines = String(text || "").split(/\r?\n/);
    const section = findSection(lines, name);
    return section ? lines.slice(section.open + 1, section.close) : null;
-@@ -190,6 +190,37 @@ function retimeBody(body, from, to, shiftMs) {
+@@ -190,6 +191,37 @@ function retimeBody(body, from, to, shiftMs) {
    return out;
  }
  
@@ -3153,6 +3226,31 @@ index 96b122a..dd78a63 100644
  // ---------- star power and solos ----------
  
  // A part's final chart uses one take's star power and solos for every
+@@ -443,6 +475,7 @@ function vocalsInfo(record) {
+   const origin = takeOrigin(slotted.take, takes);
+   if (origin.generated) {
+     info.generatedDifficulties = slotted.difficulties;
++    if (handEdited(slotted.take, takes)) info.editedDifficulties = slotted.difficulties;
+     if (origin.generator) info.generators.push(origin.generator);
+   }
+   return info;
+@@ -850,13 +883,15 @@ export function withPartTracks(chartText, record, leadInMs = 0) {
+     const sourceDifficulty = phraseSourceDifficulty(Object.fromEntries(tracks.map((track) => [track.difficulty, track.id])));
+     const phrasesFrom = tracks.find((track) => track.difficulty === sourceDifficulty);
+     const sections = [];
+-    for (const { difficulty, source, moved: own } of tracks) {
++    for (const { difficulty, source, id, moved: own } of tracks) {
+       const moved = phrasesFrom && phrasesFrom.difficulty !== difficulty ? withPhrasesOf(own, phrasesFrom.moved, part) : own;
+       // Tracks can be very long: joined as text, never spread into a call.
+       sections.push(`[${partSectionName(part, difficulty)}]\n{\n${moved.join("\n")}\n}`);
+       info.difficulties.unshift(difficulty);
+       if (source.generated) {
+         info.generatedDifficulties.unshift(difficulty);
++        const takes = record?.parts?.[part]?.takes || [];
++        if (handEdited(takes.find((take) => take.id === id), takes)) (info.editedDifficulties ||= []).unshift(difficulty);
+         if (source.generator && !info.generators.includes(source.generator)) info.generators.push(source.generator);
+       }
+       if (part === "drums" && moved.some((line) => /^\s*\d+\s*=\s*N\s+5\s/.test(line))) info.orange = true;
 diff --git a/shared/projectFile.js b/shared/projectFile.js
 index 4c77627..f5db820 100644
 --- a/shared/projectFile.js
@@ -3417,7 +3515,7 @@ index 0000000..03b1af7
 +  return lines.map((line) => `  ${line.tick} = ${line.text}`);
 +}
 diff --git a/shared/songIni.js b/shared/songIni.js
-index 34ec7bd..2baa750 100644
+index 34ec7bd..3a77bd9 100644
 --- a/shared/songIni.js
 +++ b/shared/songIni.js
 @@ -2,6 +2,7 @@
@@ -3445,8 +3543,11 @@ index 34ec7bd..2baa750 100644
  export function buildSongIni(meta, resources = {}) {
    const lines = ["[song]"];
    const iniValue = (value) => String(value ?? "").replace(/\r\n?|[\n\u2028\u2029]/g, " ").trim();
-@@ -80,7 +91,11 @@ export function buildSongIni(meta, resources = {}) {
+@@ -78,9 +89,14 @@ export function buildSongIni(meta, resources = {}) {
+     ["autochart_generated_drums", meta.autochart_generated_drums],
+     ["autochart_generated_bass", meta.autochart_generated_bass],
      ["autochart_generated_vocals", meta.autochart_generated_vocals],
++    ["autochart_edited_tracks", meta.autochart_edited_tracks],
      ["autochart_generator", meta.autochart_generator],
      // Marks the folder as an Autochart export so a later export may replace it.
 +    // Read by the edited Guitar Hero launcher, which places them otherwise.
@@ -3457,7 +3558,7 @@ index 34ec7bd..2baa750 100644
      ["loading_phrase", meta.autochart_ai_generated === "true" ? aiLoadingPhrase(meta) : ""],
      // Drums are 4-lane pro: the games read the cymbal marks only with this.
      ["pro_drums", resources.proDrums ? "True" : ""],
-@@ -93,6 +108,7 @@ export function buildSongIni(meta, resources = {}) {
+@@ -93,6 +109,7 @@ export function buildSongIni(meta, resources = {}) {
      // chart has no honest tier, so only an imported song's own go out, and the
      // games fall back to their "unset" display for the rest.
      ...importedTiers(meta, resources),
@@ -3540,30 +3641,31 @@ index 0000000..7725f47
 +  return { ...vocals, slots };
 +}
 diff --git a/src/App.jsx b/src/App.jsx
-index c7b4ae7..e496a66 100644
+index c7b4ae7..804500c 100644
 --- a/src/App.jsx
 +++ b/src/App.jsx
-@@ -11,7 +11,10 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
+@@ -11,7 +11,9 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
  import { importRbSongEntry } from "./services/rbImport.js";
  import Generate from "./pages/generate/GeneratePage.jsx";
  import Library from "./pages/Library.jsx";
 +import BatchChart from "./pages/BatchChart.jsx";
  import Start from "./pages/Start.jsx";
 +import Studio from "./pages/studio/Studio.jsx";
-+import Home from "./pages/studio/Home.jsx";
  import Setup from "./pages/Setup.jsx";
  import Settings from "./pages/Settings.jsx";
  import useResolvedTheme from "./hooks/useResolvedTheme.js";
-@@ -38,7 +41,7 @@ export default function App() {
+@@ -38,7 +40,9 @@ export default function App() {
    const [themePreference, setThemePreference] = useState("system");
    const theme = useResolvedTheme(themePreference);
    // The browser version has no library: it opens on Start, where a project begins.
 -  const [page, setPage] = useState(isWebApp() ? "start" : "library");
-+  const [page, setPage] = useState(isWebApp() ? "start" : "home");
++  const [page, setPage] = useState(isWebApp() ? "start" : "songs");
++  // The song My songs opened Change style on.
++  const [styleSong, setStyleSong] = useState(null);
    // Stable workspace keys keep in-flight jobs attached to their project even
    // when a new project's saved song id arrives, or another song is opened.
    const [workspace, setWorkspace] = useState({
-@@ -78,13 +81,10 @@ export default function App() {
+@@ -78,13 +82,10 @@ export default function App() {
    useEffect(() => {
      if (!updateState || page === "setup" || sheet) return;
      if (updateState.whatsNewSince) {
@@ -3579,25 +3681,24 @@ index c7b4ae7..e496a66 100644
        return;
      }
      if (updateState.announce) {
-@@ -440,7 +440,7 @@ export default function App() {
+@@ -440,7 +441,7 @@ export default function App() {
    };
  
    const handleSetupDone = () => {
 -    setPage("generate");
-+    setPage(isWebApp() ? "generate" : "home");
++    setPage(isWebApp() ? "generate" : "songs");
    };
  
    return (
-@@ -506,6 +506,15 @@ export default function App() {
+@@ -506,6 +507,14 @@ export default function App() {
                onVideoRequestHandled={() => setVideoRequest(null)}
              />
            ))}
-+          {!isWebApp() && <BatchChart active={page === "batch" || page === "quick"} view={page} onProjectDeleted={handleProjectDeleted} onOpenSong={async (songId) => {
++          {!isWebApp() && <BatchChart active={page === "songs"} onProjects={() => setPage("library")} onChangeStyle={(songId) => { setStyleSong({ songId }); setPage("studio"); }} onProjectDeleted={handleProjectDeleted} onOpenSong={async (songId) => {
 +            const record = await getSongRecord(songId);
 +            if (record) handleImport(await recordToImported(record));
 +          }} />}
-+          {page === "home" && <Home onNav={setPage} />}
-+          {!isWebApp() && <Studio active={page === "studio"} onOpenProject={async (songId) => {
++          {!isWebApp() && <Studio active={page === "studio"} request={styleSong} onBack={() => setPage("songs")} onOpenProject={async (songId) => {
 +            const record = await getSongRecord(songId);
 +            if (record) handleImport(await recordToImported(record));
 +          }} />}
@@ -3618,32 +3719,34 @@ index e03bb68..46f6a0f 100644
              <button
                type="button"
 diff --git a/src/components/index.jsx b/src/components/index.jsx
-index cd3ad47..d09acf4 100644
+index cd3ad47..838ebfc 100644
 --- a/src/components/index.jsx
 +++ b/src/components/index.jsx
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
++import { getNewSongs, subscribeNewSongs } from "../services/newSongs.js";
 +import { PAGES } from "../pages/studio/pages.js";
  import { I } from "../icons.jsx";
  import { isWebApp } from "../services/runtimeBridge.js";
  import { SITE_LINKS } from "../data/siteLinks.js";
-@@ -75,10 +76,14 @@ export function Rail({
+@@ -71,14 +73,15 @@ export function Rail({
+   // Start takes the library's place, and the open song gets its own slot.
+   const web = isWebApp();
+   const queue = useSyncExternalStore(subscribeQueue, getQueue);
++  const newSongs = useSyncExternalStore(subscribeNewSongs, getNewSongs);
+   const queueRunning = queue.running;
    const queuePercent = queueRunning ? queueSummary(queue).percent : 0;
    const home = web
      ? { id: "start", name: t("Start"), icon: <I.home /> }
 -    : { id: "library", name: t("Library"), icon: <I.music /> };
-+    : { id: "library", name: PAGES.library, icon: <I.music /> };
++    : { id: "songs", name: PAGES.songs, icon: <I.music /> };
    const pages = [
-+    ...(web ? [] : [{ id: "home", name: "Start here", icon: <I.home /> }]),
      home,
 -    ...(web ? [] : [{ id: "generate", name: t("Project"), icon: <I.bolt /> }]),
 +    ...(web ? [] : [{ id: "generate", name: PAGES.generate, icon: <I.bolt /> }]),
-+    ...(web ? [] : [{ id: "batch", name: PAGES.batch, icon: <I.queue /> }]),
-+    ...(web ? [] : [{ id: "quick", name: PAGES.quick, icon: <I.boltFill /> }]),
-+    ...(web ? [] : [{ id: "studio", name: PAGES.studio, icon: <I.star /> }]),
      { id: "settings", name: t("Settings"), icon: <I.gear /> },
    ];
    const themeLabel = theme === "system" ? t("System theme") : theme === "light" ? t("Light mode") : t("Dark mode");
-@@ -91,7 +96,7 @@ export function Rail({
+@@ -91,7 +94,7 @@ export function Rail({
              <span className="logo-star">
                <I.star />
              </span>
@@ -3652,7 +3755,7 @@ index cd3ad47..d09acf4 100644
            </a>
          ) : (
            <button
-@@ -104,7 +109,7 @@ export function Rail({
+@@ -104,7 +107,7 @@ export function Rail({
              <span className="logo-star">
                <I.star />
              </span>
@@ -3661,7 +3764,26 @@ index cd3ad47..d09acf4 100644
            </button>
          )}
          {/* the signature fret strip doubles as the collapse handle */}
-@@ -219,6 +224,7 @@ export function Rail({
+@@ -124,14 +127,15 @@ export function Rail({
+           <button
+             key={it.id}
+             type="button"
+-            className={"rail-item" + (page === it.id ? " active" : "")}
++            className={"rail-item" + (page === it.id || (it.id === "songs" && ["library", "studio"].includes(page)) ? " active" : "")}
+             onClick={() => onNav(it.id)}
+             title={it.name}
+             aria-current={page === it.id ? "page" : undefined}
+           >
+-            {it.id === "library" && queueRunning ? <ProgressRing value={queuePercent} /> : it.icon}
++            {it.id === "songs" && queueRunning ? <ProgressRing value={queuePercent} /> : it.icon}
+             <span className="rail-item-label">{it.name}</span>
+-            {it.id === "library" && queueRunning && <span className="rail-count">{queuePercent}%</span>}
++            {it.id === "songs" && queueRunning && <span className="rail-count">{queuePercent}%</span>}
++            {it.id === "songs" && !queueRunning && newSongs > 0 && <span className="rail-new" title={`${newSongs} new`}>{newSongs}</span>}
+           </button>
+         ))}
+       </nav>
+@@ -219,6 +223,7 @@ export function Rail({
            </span>
          </button>
        )}
@@ -4076,13 +4198,14 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..da9b0e7
+index 0000000..e019f37
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1839 @@
+@@ -0,0 +1,1972 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
-+import { StatusMark } from "./studio/Glyphs.jsx";
++import { StatusMark, Tabs } from "./studio/Glyphs.jsx";
++import { setNewSongs } from "../services/newSongs.js";
 +import { PAGES } from "./studio/pages.js";
 +import { houseLevel, houseMoments, houseStyle, markFromAudio, setHouseLevel, songLevel, songStyle, styleKeyOf, hasSongStyle } from "./studio/houseStyle.js";
 +import { FineTune, StyleCards } from "./studio/StyleCards.jsx";
@@ -4232,16 +4355,34 @@ index 0000000..da9b0e7
 +  }));
 +}
 +
-+// Two tabs, one component, so they share the queue bookkeeping: `view` is
-+// "batch" (the songs folder) or "quick" (the MP3 folder).
-+export default function BatchChart({ active, view, onOpenSong, onProjectDeleted }) {
++// My songs. `view` is what's being shown: "library" (every charted song), or the
++// new ones from "batch" (the songs folder) or "quick" (the MP3 folder).
++const SEEN = "autochart.songs.seen";
++const LOOK_EVERY = 5 * 60 * 1000;
++export default function BatchChart({ active, onOpenSong, onChangeStyle, onProjects, onProjectDeleted }) {
++  const [tab, setTab] = useState("library");
++  const [newFrom, setNewFrom] = useState("batch");
++  const view = tab === "library" ? "library" : newFrom;
++  const inTheLibrary = view === "library";
 +  const quick = view === "quick";
++  const [query, setQuery] = useState("");
++  // New songs already looked at, so the alert is only about later ones.
++  const [seen, setSeen] = useState(() => {
++    try {
++      return new Set(JSON.parse(localStorage.getItem(SEEN) || "[]"));
++    } catch {
++      return new Set();
++    }
++  });
++  // Songs still being copied into the folder: key -> how they looked last time.
++  const arriving = useRef(new Map());
 +  const queue = useSyncExternalStore(subscribeQueue, getQueue);
 +  const [rows, setRows] = useState([]);
 +  // Each page keeps its own line: what started on one isn't shown on the other.
 +  const [statuses, setStatuses] = useState({});
 +  const status = statuses[view] || "";
-+  const setStatus = (text) => setStatuses((all) => ({ ...all, [view]: typeof text === "function" ? text(all[view] || "") : text }));
++  const say = (text) => setStatuses((all) => ({ ...all, [view]: typeof text === "function" ? text(all[view] || "") : text }));
++  const setStatus = say;
 +  const [busy, setBusy] = useState(false);
 +  // Songs whose lyrics weren't certain, and which one is open for checking.
 +  const [review, setReview] = useState(() => loadSaved().review);
@@ -4272,6 +4413,8 @@ index 0000000..da9b0e7
 +  // The row that's open, and whether the options are.
 +  const [openRow, setOpenRow] = useState("");
 +  const [optionsOpen, setOptionsOpen] = useState(false);
++  // Whether the library's small fixes are open.
++  const [fixing, setFixing] = useState(false);
 +  const optionsDialog = useRef(null);
 +  useEffect(() => {
 +    if (optionsOpen && active && !optionsDialog.current?.open) optionsDialog.current?.showModal();
@@ -4462,7 +4605,8 @@ index 0000000..da9b0e7
 +  }, [done]);
 +
 +  // Reads what's new or changed in the folder; the rest keeps its row.
-+  const scan = async () => {
++  const scan = async ({ quiet = false } = {}) => {
++    const setStatus = quiet ? () => {} : say;
 +    const bridge = getAutochartBridge()?.batch;
 +    if (!bridge) return;
 +    if (scanning.current) {
@@ -4475,7 +4619,7 @@ index 0000000..da9b0e7
 +      setFinishedFolder((await bridge.folder?.("finished")) || "");
 +      setSourceFolders({ songs: (await bridge.folder?.("songs")) || "", mp3: (await bridge.folder?.("mp3")) || "" });
 +      // Videos in the MP3 folder become songs before it's listed.
-+      if (quick && bridge.importVideos) {
++      if (bridge.importVideos && (await bridge.folder?.("mp3"))) {
 +        setStatus(t("Getting the audio from your videos…"));
 +        try {
 +          const { failed } = await bridge.importVideos();
@@ -4494,6 +4638,15 @@ index 0000000..da9b0e7
 +      const fresh = [];
 +      for (const [index, entry] of entries.entries()) {
 +        const old = before.get(entry.key);
++        // One that just turned up may still be syncing: it waits until two
++        // looks in a row find it the same.
++        if (quiet && !entry.mp3 && old?.signature !== entry.signature && arriving.current.get(entry.key) !== entry.signature) {
++          arriving.current.set(entry.key, entry.signature);
++          setTimeout(() => rescan.current({ quiet: true }), 30000);
++          if (old) next.push(old);
++          continue;
++        }
++        arriving.current.delete(entry.key);
 +        if (old && old.signature === entry.signature) {
 +          next.push({ ...old, isNew: false });
 +          continue;
@@ -4516,9 +4669,9 @@ index 0000000..da9b0e7
 +      } else {
 +        finishedSongs.current = new Map();
 +      }
-+      const added = next.filter((row) => row.isNew && Boolean(row.mp3) === quick).length;
++      const added = next.filter((row) => row.isNew).length;
 +      if (added) setStatus(tn(added, "{count} new song found", "{count} new songs found"));
-+      else if (!next.some((row) => Boolean(row.mp3) === quick)) setStatus(t("No songs found in this folder."));
++      else if (!next.length) setStatus(t("No songs found in this folder."));
 +      else if (fresh.length) setStatus("");
 +    } catch (error) {
 +      setStatus(error?.message || String(error));
@@ -4597,7 +4750,7 @@ index 0000000..da9b0e7
 +    setStatus(problem || `Removed ${removed} ${removed === 1 ? "song" : "songs"}.`);
 +  };
 +  const showHidden = async () => {
-+    for (const key of [...hidden.current]) if (key.startsWith("mp3:") === quick) hidden.current.delete(key);
++    hidden.current.clear();
 +    persist();
 +    await scan();
 +  };
@@ -4618,8 +4771,9 @@ index 0000000..da9b0e7
 +    });
 +  };
 +  // Only what Autochart made in these songs is charted again.
-+  const chartAgainNow = async () => {
-+    const { songs, parts, style, level, moments } = rechart;
++  const chartAgainNow = async (most = Infinity) => {
++    const { songs: all, parts, style, level, moments } = rechart;
++    const songs = all.slice(0, most);
 +    closeRechart();
 +    setBusy(true);
 +    let queued = 0;
@@ -4648,7 +4802,7 @@ index 0000000..da9b0e7
 +        }
 +      }
 +      persist();
-+      setStatus(problem || (queued + made ? "" : "Nothing here was made by Autochart."));
++      setStatus(problem || (!(queued + made) ? "Nothing here was made by Autochart." : most === 1 ? `Trying ${songs[0].title} first. Listen to it with Change style or in the editor, then do the rest.` : ""));
 +      if (queued) void startQueue();
 +    } catch (error) {
 +      setStatus(error?.message || String(error));
@@ -4708,15 +4862,20 @@ index 0000000..da9b0e7
 +  };
 +
 +  // Looks again on opening the page and on coming back to the app.
-+  rescan.current = busy ? () => {} : scan;
++  rescan.current = busy || queue.running || queue.saving ? () => {} : scan;
 +  useEffect(() => {
 +    if (!active) return undefined;
-+    const look = () => rescan.current();
++    const look = () => rescan.current({ quiet: rowsRef.current.length > 0 });
 +    setStatus((text) => (scanning.current || busy ? text : ""));
 +    look();
 +    window.addEventListener("focus", look);
 +    return () => window.removeEventListener("focus", look);
 +  }, [active, view]);
++  // And every few minutes, whatever page is open: friends add songs too.
++  useEffect(() => {
++    const timer = setInterval(() => rescan.current({ quiet: true }), LOOK_EVERY);
++    return () => clearInterval(timer);
++  }, []);
 +
 +  // Nothing left to do: fully charted, or only missing vocals that were
 +  // skipped or have no lyrics.
@@ -4727,8 +4886,9 @@ index 0000000..da9b0e7
 +  // What the finished folder doesn't have yet: complete originals to copy, and
 +  // charted projects to write, each again only when it has more in it.
 +  const waitingToSend = () => {
++    const mine = rowsRef.current.filter(inView);
 +    const duplicated = new Set(duplicateGroups(rowsRef.current).flatMap((group) => group.slice(1)).map((row) => row.key));
-+    const copies = rowsRef.current.filter((row) => Boolean(row.mp3) === quick && !replacing && !row.mp3 && row.path && settled(row) && !duplicated.has(row.key)
++    const copies = mine.filter((row) => !replacing && !row.mp3 && row.path && settled(row) && !duplicated.has(row.key)
 +      && !imported.current.has(row.key) && !alreadyThere(row)
 +      // Songs with a video wait until it's been decided.
 +      && !(row.videoBytes && !video));
@@ -4736,10 +4896,10 @@ index 0000000..da9b0e7
 +    const done = new Set(getQueue().items
 +      .filter((item) => item.runs.length && item.runs.every((run) => run.status === "done") && !waiting.has(item.songId))
 +      .map((item) => item.songId));
-+    const ready = new Map(rowsRef.current
++    const ready = new Map(mine
 +      // A song brought in here is ready once nothing picked is missing, even
 +      // when other instruments still are.
-+      .filter((row) => Boolean(row.mp3) === quick && imported.current.has(row.key) && (settled(row) || (!quick && !wanted(row)) || done.has(imported.current.get(row.key))))
++      .filter((row) => imported.current.has(row.key) && (settled(row) || (!row.mp3 && !wanted(row)) || done.has(imported.current.get(row.key))))
 +      .filter((row) => video || !row.videoBytes)
 +      .map((row) => [imported.current.get(row.key), sentMark(row)]));
 +    const todo = [...ready.keys()].filter((id) => !alreadyThere(rowsRef.current.find((row) => imported.current.get(row.key) === id)));
@@ -4773,6 +4933,20 @@ index 0000000..da9b0e7
 +    const id = imported.current.get(row.key);
 +    return alreadyThere(row) && (settled(row) || sent.current.has(id || row.key));
 +  };
++  // The library is every song that's finished: whole when it was added, or
++  // exported from here at least once. Anything else is new. An MP3 whose song is
++  // in the songs folder is shown once, as that song.
++  const twins = useRef({});
++  const hasTwin = (row) => {
++    if (!row.mp3 || again.current.has(row.key)) return false;
++    if (twins.current.rows !== rowsRef.current) {
++      twins.current = { rows: rowsRef.current, index: indexCharted(rowsRef.current.filter((other) => !other.mp3 && other.filled).map(({ title, artist, filled }) => ({ title, artist, filled }))) };
++    }
++    return Boolean(row.filled && findCharted(twins.current.index, row));
++  };
++  const inLibrary = (row) => Boolean(row.filled) && !again.current.has(row.key) && (isExported(row) || marks.current.has(imported.current.get(row.key))
++    || (!row.mp3 && Boolean(row.disk) && settled({ ...row, filled: row.disk })));
++  const inView = (row) => !hasTwin(row) && (inTheLibrary ? inLibrary(row) : Boolean(row.mp3) === quick && !inLibrary(row));
 +  // Remembered one by one, so closing the app midway doesn't forget them.
 +  const [, setSentCount] = useState(0);
 +  const markSent = (key, value) => {
@@ -4832,7 +5006,7 @@ index 0000000..da9b0e7
 +    if (!finishedFolder || getQueue().saving || getQueue().running) return;
 +    const library = new Map((await getAllSongRecords()).map((record) => [record.id, record]));
 +    const changed = [];
-+    for (const row of rowsRef.current.filter((other) => Boolean(other.mp3) === quick)) {
++    for (const row of rowsRef.current.filter(inView)) {
 +      const id = imported.current.get(row.key);
 +      const listed = library.get(id);
 +      if (!listed || !sent.current.has(id)) continue;
@@ -5288,7 +5462,7 @@ index 0000000..da9b0e7
 +    }
 +  };
 +
-+  const fill = async (mp3) => {
++  const fill = async () => {
 +    setBusy(true);
 +    let answers = new Map();
 +    try {
@@ -5309,7 +5483,7 @@ index 0000000..da9b0e7
 +        if (!go) return;
 +      }
 +      const wantsVocals = picked.parts.includes("vocals") && !unready.some(([part]) => part === "vocals");
-+      const todo = rows.filter((row) => Boolean(row.mp3) === mp3 && wanted(row));
++      const todo = rows.filter((row) => inView(row) && wanted(row));
 +      const records = [];
 +      const skipVocals = new Set();
 +      let failed = 0;
@@ -5321,11 +5495,11 @@ index 0000000..da9b0e7
 +      stopPreparing.current = false;
 +      setPreparing(view);
 +      // MP3s are looked up several at a time before anything is charted.
-+      if (mp3) answers = await lookUpAll(todo.filter((row) => !imported.current.has(row.key)), { importNew: true, lyrics: wantsVocals });
++      answers = await lookUpAll(todo.filter((row) => row.mp3 && !imported.current.has(row.key)), { importNew: true, lyrics: wantsVocals });
 +      for (const [index, row] of todo.entries()) {
 +        if (stopPreparing.current) break;
 +        setStatus([
-+          t("Preparing {number} of {total} songs that need charts ({all} in folder)", { number: index + 1, total: todo.length, all: rows.filter((other) => Boolean(other.mp3) === mp3).length }),
++          t("Preparing {number} of {total} songs that need charts ({all} in folder)", { number: index + 1, total: todo.length, all: rows.filter(inView).length }),
 +          timeLeft(startedAt, index, todo.length),
 +        ].filter(Boolean).join(" · "));
 +        let record = imported.current.has(row.key) ? await getSongRecord(imported.current.get(row.key)) : null;
@@ -5405,9 +5579,29 @@ index 0000000..da9b0e7
 +    }
 +  };
 +
++  const library = rows.filter((row) => !hasTwin(row) && inLibrary(row));
++  const fromFolder = rows.filter((row) => !row.mp3 && !inLibrary(row));
++  const fromMp3 = rows.filter((row) => row.mp3 && !hasTwin(row) && !inLibrary(row));
++  const unseen = [fromFolder, fromMp3].map((list) => list.filter((row) => !seen.has(row.key)).length);
++  useEffect(() => { setNewSongs(fromFolder.length + fromMp3.length); }, [fromFolder.length, fromMp3.length]);
++  const saveSeen = () => {
++    const next = new Set([...fromFolder, ...fromMp3].map((row) => row.key));
++    setSeen(next);
++    try {
++      localStorage.setItem(SEEN, JSON.stringify([...next]));
++    } catch {
++      // Told about them again next time.
++    }
++  };
++  const showNew = () => {
++    setTab("new");
++    setNewFrom(fromFolder.length || !fromMp3.length ? "batch" : "quick");
++    saveSeen();
++  };
++
 +  if (!active) return null;
 +
-+  const shown = rows.filter((row) => Boolean(row.mp3) === quick);
++  const shown = inTheLibrary ? library : quick ? fromMp3 : fromFolder;
 +  const before = new Map(shown.map((row) => [row.key, chartedBefore(row)]).filter(([, song]) => song));
 +  // The project's own, else the one its exported copy has.
 +  const ratingOf = (row) => [row, before.get(row.key), finishedSongs.current.get(songName(row.title, row.artist))].map((song) => song?.rating?.guitar).find(Boolean) || 0;
@@ -5432,7 +5626,7 @@ index 0000000..da9b0e7
 +    if (gone.length === TONES.length) return [t(name)];
 +    return gone.length ? [`${t(name)} (${gone.join(", ")})`] : [];
 +  }).join(", ") : "");
-+  const toCheck = review.filter((entry) => entry.key.startsWith("mp3:") === quick);
++  const toCheck = review.filter((entry) => shown.some((row) => row.key === entry.key));
 +  const unsent = finishedFolder ? waitingToSend() : null;
 +  const pending = unsent ? unsent.copies.length + unsent.todo.length : 0;
 +  const duplicates = duplicateGroups(shown);
@@ -5448,7 +5642,7 @@ index 0000000..da9b0e7
 +  // The one thing keeping each song out of the finished folder, grouped so
 +  // songs with the same answer share one button.
 +  // Exported as they were, so the library has no copy to edit.
-+  const unkept = finishedFolder && !quick ? shown.filter((row) => row.path && !imported.current.has(row.key) && isExported(row)) : [];
++  const unkept = finishedFolder && inTheLibrary ? shown.filter((row) => row.path && !imported.current.has(row.key) && isExported(row)) : [];
 +  const readyKeys = new Set(unsent ? [...unsent.copies.map((row) => row.key), ...unsent.todo.map(rowKeyFor)] : []);
 +  const extraKeys = new Set(duplicates.flatMap((group) => group.slice(1)).map((row) => row.key));
 +  const blockerOf = (row) => {
@@ -5460,7 +5654,7 @@ index 0000000..da9b0e7
 +    if (readyKeys.has(row.key)) return ["ready", ""];
 +    if (extraKeys.has(row.key)) return ["copy", ""];
 +    if (row.videoBytes && !video && !wanted(row)) return ["video", ""];
-+    if (quick) return ["charts", filledCount(row) ? t("Only partly charted") : ""];
++    if (row.mp3) return ["charts", filledCount(row) ? t("Only partly charted") : ""];
 +    return ["charts", missingOf(row) && t("Missing: {parts}", { parts: missingOf(row) })];
 +  };
 +  const runningNow = (row) => itemFor(row)?.runs.find((run) => run.status === "running");
@@ -5487,10 +5681,22 @@ index 0000000..da9b0e7
 +    return kind === "ready" ? "ready" : kind === "copy" || kind === "video" ? "help" : "todo";
 +  };
 +  const groups = new Map(shown.map((row) => [row.key, groupOf(row)]));
-+  const GROUPS = [["done", "Exported"], ["ready", "Ready to export"], ["part", "Exported, but not full"], ["busy", "Charting"], ["todo", "To chart"], ["help", "Need you"]]
++  const GROUPS = [["done", inTheLibrary ? "Finished" : "Exported"], ["ready", "Ready to export"], ["part", "Not full"], ["busy", "Charting"], ["todo", "To chart"], ["help", "Need you"]]
 +    .map(([id, name]) => ({ id, name, count: [...groups.values()].filter((group) => group === id).length }));
 +  const aiMade = shown.filter((row) => !before.has(row.key) && aiCount(row.ai) > 0);
-+  const listed = filter === "ai" && aiMade.length ? aiMade : GROUPS.some((group) => group.id === filter && group.count) ? shown.filter((row) => groups.get(row.key) === filter) : shown;
++  // Who charted a song: "ai", "hand", or "both".
++  const madeBy = (row) => {
++    if (before.has(row.key)) return imported.current.has(row.key) ? "ai" : "hand";
++    const made = aiCount(row.ai);
++    return !made ? "hand" : made >= filledCount(row) ? "ai" : "both";
++  };
++  const byHand = inTheLibrary ? shown.filter((row) => madeBy(row) === "hand") : [];
++  const words = query.trim().toLowerCase();
++  const chosen = filter === "ai" && aiMade.length ? aiMade : filter === "hand" && byHand.length ? byHand
++    : GROUPS.some((group) => group.id === filter && group.count) ? shown.filter((row) => groups.get(row.key) === filter) : shown;
++  const narrowed = chosen !== shown || Boolean(words);
++  const listed = (words ? chosen.filter((row) => `${row.title} ${row.artist}`.toLowerCase().includes(words)) : chosen).slice()
++    .sort((a, b) => (inTheLibrary ? a.title.localeCompare(b.title) : 0));
 +  const rechartable = listed.filter((row) => aiMade.includes(row));
 +  const setFilter = (id) => setFilters((all) => ({ ...all, [view]: all[view] === id ? "" : id }));
 +  const toChart = shown.filter(wanted).length;
@@ -5515,8 +5721,14 @@ index 0000000..da9b0e7
 +    unkept.length > 0 && ["Exported songs not in your library", `${unkept.length} ${unkept.length === 1 ? "song" : "songs"}`, "Add", () => keepInLibrary(unkept)],
 +    extras.length > 0 && ["Duplicates", `${extras.length} ${extras.length === 1 ? "copy" : "copies"}`, "Remove", () => setRemoving(new Set(extras.map((row) => row.key)))],
 +  ].filter(Boolean);
-+  const hiddenHere = [...hidden.current].filter((key) => key.startsWith("mp3:") === quick).length;
++  const hiddenHere = hidden.current.size;
 +  if (hiddenHere) tidy.push(["Songs you removed", `${hiddenHere} ${hiddenHere === 1 ? "song" : "songs"}`, "Bring back", showHidden]);
++  const passOf = { redo: 0, keep: 0 };
++  for (const row of rechart?.songs || []) for (const part of rechart.parts) {
++    const redo = row.ai?.[part]?.length || 0;
++    passOf.redo += redo;
++    passOf.keep += Math.max(0, DIFFICULTIES.filter((d) => row.filled?.[part]?.[d]).length - redo);
++  }
 +  const closeOptions = () => { optionsDialog.current?.close(); setOptionsOpen(false); };
 +  // What a song can be told to do, as [icon, text, action].
 +  const actionsOf = (row) => {
@@ -5531,7 +5743,8 @@ index 0000000..da9b0e7
 +      noVocals && ["close", "No vocals", () => ignore(row)],
 +      ...missingParts.map((part) => ["close", `No ${part}`, () => leaveOut(row, part)]),
 +      blockerOf(row)[0] === "video" && ["film", "Choose", () => setVideoLater(false)],
-+      row.mp3 && !row.error && !before.has(row.key) && ["pencil", "Edit details", () => editDetails(row)],
++      known && onChangeStyle && ["star", "Change style", () => onChangeStyle(id)],
++      (row.mp3 || known) && !row.error && !before.has(row.key) && ["pencil", "Edit details", () => editDetails(row)],
 +      before.has(row.key) && ["loop", "Chart again", () => chartAgain(row)],
 +      known && onOpenSong && ["open", "Open in editor", () => onOpenSong(id)],
 +      aiCount(row.ai) > 0 && !before.has(row.key) && ["loop", "Chart again", () => openRechart([row])],
@@ -5542,43 +5755,76 @@ index 0000000..da9b0e7
 +  return (
 +    <div className="flow">
 +      <header className="flow-head">
-+        <h1>{quick ? PAGES.quick : PAGES.batch}</h1>
-+        <button type="button" className="btn-quiet" onClick={() => setOptionsOpen(true)}><I.gear /><span>Options</span>{tidy.length > 0 && <i className="dot" />}</button>
++        <h1>{PAGES.songs}</h1>
++        <div className="songs-tools">
++          <label className="song-search"><I.search /><input type="search" placeholder="Search" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
++          <button type="button" className="btn-quiet" onClick={() => setOptionsOpen(true)}><I.gear /><span>Options</span></button>
++        </div>
 +      </header>
++      <Tabs label="Songs" value={tab} onChange={(next) => (next === "new" ? showNew() : setTab(next))}
++        items={[["library", `Library (${library.length})`], ["new", "New", fromFolder.length + fromMp3.length]]} />
 +
-+      <div className="flow-folders">
-+        <FolderPanel kind="in" name={quick ? t("MP3 folder") : t("Songs folder")} path={source} disabled={busy}
-+          onChoose={() => chooseFolder(quick ? "mp3" : "songs")} onScan={rescanFolder} />
-+        <svg className="flow-arrow" viewBox="0 0 40 16" aria-hidden="true"><path d={replacing && !quick ? "M4 8h32M29 2l7 6-7 6M11 2L4 8l7 6" : "M2 8h34M29 2l7 6-7 6"} /></svg>
-+        <FolderPanel kind="out" name={t("Finished folder")} path={finishedFolder} disabled={busy} onChoose={() => chooseFolder("finished")} />
-+      </div>
++      {inTheLibrary && unseen[0] + unseen[1] > 0 && !busy && (
++        <div className="songs-alert" role="status">
++          <I.music />
++          <span><b>{unseen[0] + unseen[1]} new {unseen[0] + unseen[1] === 1 ? "song" : "songs"} ready to chart.</b> {[unseen[0] && `${unseen[0]} in your songs folder`, unseen[1] && `${unseen[1]} from MP3s`].filter(Boolean).join(", ")}</span>
++          <button type="button" className="btn-quiet" onClick={showNew}>Show</button>
++          <button type="button" className="icon-button" aria-label="Dismiss" onClick={saveSeen}><I.close /></button>
++        </div>
++      )}
++      {!inTheLibrary && (
++        <div className="songs-from" role="group" aria-label="New songs from">
++          {[["batch", "Songs folder", fromFolder.length, "folder"], ["quick", "MP3s", fromMp3.length, "music"]].map(([id, name, count, icon]) => {
++            const Icon = I[icon];
++            return <button key={id} type="button" aria-pressed={newFrom === id} onClick={() => setNewFrom(id)}><Icon /><b>{name}</b><i>{count}</i></button>;
++          })}
++          {source && <button type="button" className="icon-button" disabled={busy} onClick={rescanFolder} aria-label="Scan folder" title={`Look in ${source} again`}><I.restart /></button>}
++        </div>
++      )}
++      {(!source || !finishedFolder) && (
++        <div className="flow-folders">
++          <FolderPanel kind="in" name={quick ? t("MP3 folder") : t("Songs folder")} path={source} disabled={busy}
++            onChoose={() => chooseFolder(quick ? "mp3" : "songs")} onScan={rescanFolder} />
++          <svg className="flow-arrow" viewBox="0 0 40 16" aria-hidden="true"><path d={replacing && !quick ? "M4 8h32M29 2l7 6-7 6M11 2L4 8l7 6" : "M2 8h34M29 2l7 6-7 6"} /></svg>
++          <FolderPanel kind="out" name={t("Finished folder")} path={finishedFolder} disabled={busy} onChoose={() => chooseFolder("finished")} />
++        </div>
++      )}
 +
++      <div className={inTheLibrary && !toChart ? "songs-bar" : "songs-stack"}>
 +      {shown.length > 0 && (
 +        <section className="flow-state">
-+          <div className="flow-bar" aria-hidden="true">
-+            {GROUPS.filter((group) => group.count).map((group) => <i key={group.id} className={`is-${group.id}`} style={{ flexGrow: group.count }} />)}
-+          </div>
 +          <div className="flow-chips" role="group" aria-label="Show">
-+            {GROUPS.filter((group) => group.count).map((group) => (
++            {inTheLibrary && <button type="button" aria-pressed={!filter} onClick={() => filter && setFilter(filter)}><b>{shown.length}</b> All</button>}
++            {inTheLibrary && aiMade.length > 0 && (
++              <button type="button" className="is-ai" aria-pressed={filter === "ai"} onClick={() => setFilter("ai")}><I.wand /><b>{aiMade.length}</b> Made by Autochart</button>
++            )}
++            {byHand.length > 0 && (
++              <button type="button" aria-pressed={filter === "hand"} onClick={() => setFilter("hand")}><I.pencil /><b>{byHand.length}</b> By hand</button>
++            )}
++            {GROUPS.filter((group) => group.count && !(inTheLibrary && group.id === "done")).map((group) => (
 +              <button key={group.id} type="button" className={`is-${group.id}`} aria-pressed={filter === group.id} onClick={() => setFilter(group.id)}>
 +                <i /><b>{group.count}</b> {group.name}
 +              </button>
 +            ))}
-+            {aiMade.length > 0 && (
-+              <button type="button" className="is-ai" aria-pressed={filter === "ai"} onClick={() => setFilter("ai")}><I.wand /><b>{aiMade.length}</b> Made by Autochart</button>
++            {inTheLibrary && tidy.length > 0 && (
++              <button type="button" className="is-help" aria-pressed={fixing} onClick={() => setFixing(!fixing)}><i /><b>{tidy.length}</b> Needs fixing</button>
 +            )}
-+            {listed !== shown && rechartable.length > 0 && filter !== "busy" && (
-+              <button type="button" className="flow-again" disabled={locked} onClick={() => openRechart(rechartable)}><I.loop />Chart {rechartable.length === 1 ? "it" : `these ${rechartable.length}`} again</button>
-+            )}
-+            {listed !== shown && filter !== "busy" && (
++            {narrowed && listed.length > 0 && filter !== "busy" && (
 +              <button type="button" className="flow-remove" disabled={locked} onClick={() => setGoodbye(listed.filter((row) => row.path))}><I.trash />Remove {listed.length === 1 ? "it" : `these ${listed.length}`}</button>
 +            )}
 +          </div>
++          {inTheLibrary && fixing && tidy.length > 0 && (
++            <div className="songs-fix">
++              {tidy.map(([name, count, action, run]) => (
++                <div key={name} className="switch-row"><span>{name}<small>{count}</small></span><button type="button" className="btn-quiet" disabled={locked} onClick={run}>{action}</button></div>
++              ))}
++            </div>
++          )}
 +        </section>
 +      )}
 +
 +      <section className="flow-do">
-+        <div className="flow-pick">
++        <div className="flow-pick" hidden={inTheLibrary && !toChart}>
 +          {PARTS.map(([part, name]) => (
 +            <button key={part} type="button" className="toggle" aria-pressed={picked.parts.includes(part)} aria-label={t(name)} title={t(name)}
 +              disabled={busy || queue.running} onClick={() => toggle("parts", part)}><PartIcon part={part} /></button>
@@ -5606,11 +5852,14 @@ index 0000000..da9b0e7
 +            {waitingRuns && !queue.running && (
 +              <button type="button" className="btn-quiet" onClick={async () => { setQueueManifest(await listGenerators()); void startQueue(); }}><I.play /><span>{t("Resume")}</span></button>
 +            )}
++            {inTheLibrary && narrowed && rechartable.length > 0 && filter !== "busy" && (
++              <button type="button" className={pending > 0 ? "btn-quiet" : "btn-primary"} disabled={locked} onClick={() => openRechart(rechartable)}><I.loop /><span>{rechartable.length === 1 ? "Give it another pass" : `Give all ${rechartable.length} another pass`}</span></button>
++            )}
 +            {quick && fresh > 0 && (
 +              <button type="button" className="btn-quiet" disabled={locked} onClick={getDetails} title="Finds titles, covers and lyrics online"><I.search /><span>Find details</span></button>
 +            )}
 +            {toChart > 0 && (
-+              <button type="button" className={pending > 0 ? "btn-quiet" : "btn-primary"} disabled={locked} onClick={() => fill(quick)}><I.boltFill aria-hidden="true" /><span>Chart {toChart} {toChart === 1 ? "song" : "songs"}</span></button>
++              <button type="button" className={pending > 0 || inTheLibrary ? "btn-quiet" : "btn-primary"} disabled={locked} onClick={fill}><I.boltFill aria-hidden="true" /><span>{inTheLibrary ? "Fill in" : "Chart"} {toChart} {toChart === 1 ? "song" : "songs"}</span></button>
 +            )}
 +            {finishedFolder && pending > 0 && (
 +              <button type="button" className="btn-primary" disabled={busy || Boolean(queue.saving) || sendingNow} onClick={exportNow}><I.upload aria-hidden="true" /><span>{replacing && !quick ? t("Replace originals ({count})", { count: pending }) : tn(pending, "Export {count} song", "Export {count} songs")}</span></button>
@@ -5618,8 +5867,9 @@ index 0000000..da9b0e7
 +          </div>
 +        )}
 +      </section>
++      </div>
 +
-+      {!everything && shown.length > 0 && !running && !saving && !preparing && (
++      {!everything && !inTheLibrary && shown.length > 0 && !running && !saving && !preparing && (
 +        <div className="flow-warn">
 +          <StatusMark kind="help" label="Note" />
 +          <span>Only charting <b>{PARTS.filter(([part]) => picked.parts.includes(part)).map(([, name]) => t(name).toLowerCase()).join(", ") || "nothing"}</b>
@@ -5642,7 +5892,7 @@ index 0000000..da9b0e7
 +      {quick && videoProblems.length > 0 && (
 +        <p className="flow-note">{videoProblems.map(({ video, error }) => t("Couldn't use {name}: {reason}", { name: video, reason: error === "no sound" ? t("it has no sound") : error })).join(" ")}</p>
 +      )}
-+      {filter === "help" && toCheck.length > 1 && listed !== shown && (
++      {filter === "help" && toCheck.length > 1 && narrowed && (
 +        <div className="flow-buttons is-left">
 +          <button type="button" className="btn-quiet" onClick={() => checkFor(toCheck[0])}><I.check /><span>Check all lyrics ({toCheck.length})</span></button>
 +          <button type="button" className="btn-quiet" disabled={busy} onClick={() => hearVocals(toCheck)}><Mic /><span>Vocals from the audio for all</span></button>
@@ -5652,6 +5902,7 @@ index 0000000..da9b0e7
 +      {listed.length > 0 && (
 +        <div className="song-heads" aria-hidden="true">
 +          <span className="song-name">Song</span>
++          {inTheLibrary && <span className="song-by">Charted by</span>}
 +          <span className="head-level" title="How hard the guitar is on Expert">Difficulty</span>
 +          {PARTS.map(([part, name]) => <span key={part} className={`head-part${part === "vocals" ? " is-single" : ""}`} title={part === "vocals" ? "Filled when it has vocals" : "One dot each for Easy, Medium, Hard and Expert"}>{t(name)}</span>)}
 +          <span className="head-state">Status</span>
@@ -5667,8 +5918,9 @@ index 0000000..da9b0e7
 +          return (
 +            <li key={row.key} className={`song is-${group}${isOpen ? " is-open" : ""}`}>
 +              <button type="button" className="song-row" aria-expanded={isOpen} onClick={() => setOpenRow(openRow === row.key ? "" : row.key)}>
-+                {quick && <span className="song-cover"><SongCover song={row.card || { artist: row.artist, artSeed: `${row.title} ${row.artist}` }} /></span>}
++                <span className="song-cover"><SongCover song={row.card || { artist: row.artist, artSeed: `${row.title} ${row.artist}` }} /></span>
 +                <span className="song-name"><b>{row.title}{row.isNew && <em>{t("New")}</em>}</b><span>{row.artist || row.name}</span></span>
++                {inTheLibrary && <span className={`song-by is-${madeBy(row)}`}>{{ ai: <><I.wand />Autochart</>, hand: <><I.pencil />By hand</>, both: <><I.wand />Both</> }[madeBy(row)]}</span>}
 +                <Rating value={ratingOf(row)} />
 +                {row.filled && PARTS.map(([part, name]) => {
 +                  const filled = chartsOf(row)[part];
@@ -5714,14 +5966,16 @@ index 0000000..da9b0e7
 +            </div>
 +            <h3>Expert difficulty for new charts</h3>
 +            <LevelMeter value={level} disabled={locked} onChange={(next) => { setLevel(next); setHouseLevel(next); }} />
-+            <StylePicker quick={quick} disabled={locked} onChange={() => setSentCount((count) => count + 1)} />
-+            {!quick && withVideo.length > 0 && (
++            <StylePicker disabled={locked} onChange={() => setSentCount((count) => count + 1)} />
++            {withVideo.length > 0 && (
 +              <label className="switch-row"><span>Keep background videos</span><input type="checkbox" className="switch" checked={video !== "drop"} disabled={busy} onChange={() => chooseVideo(video === "drop" ? "keep" : "drop")} /></label>
 +            )}
-+            {tidy.length > 0 && <h3>Tidy up</h3>}
-+            {tidy.map(([name, count, action, run]) => (
-+              <div key={name} className="switch-row"><span>{name}<small>{count}</small></span><button type="button" className="btn-quiet" disabled={locked} onClick={() => { closeOptions(); run(); }}>{action}</button></div>
-+            ))}
++            <h3>Folders</h3>
++            {[["songs", t("Songs folder")], ["mp3", t("MP3 folder")], ["finished", t("Finished folder")]].map(([kind, name]) => {
++              const path = kind === "finished" ? finishedFolder : sourceFolders[kind];
++              return <div key={kind} className="switch-row"><span>{name}<small title={path}>{path ? path.split(/[\\/]/).filter(Boolean).pop() : "Not chosen"}</small></span><button type="button" className="btn-quiet" disabled={locked} onClick={() => { closeOptions(); chooseFolder(kind); }}>{t("Change folder")}</button></div>;
++            })}
++            {onProjects && <div className="switch-row"><span>Projects<small>Import songs, or save in other formats</small></span><button type="button" className="btn-quiet" onClick={() => { closeOptions(); onProjects(); }}>Open</button></div>}
 +          </div>
 +        </dialog>
 +      )}
@@ -5752,7 +6006,8 @@ index 0000000..da9b0e7
 +            <StyleCards style={rechart.style} onChange={(style) => setRechart({ ...rechart, style })} />
 +            <button type="button" className="link-button" aria-expanded={rechart.fine} onClick={() => setRechart({ ...rechart, fine: !rechart.fine })}>{rechart.fine ? "Hide fine tune" : "Fine tune"}</button>
 +            {rechart.fine && <FineTune style={rechart.style} onChange={(style) => setRechart({ ...rechart, style })} />}
-+            <div className="sheet-foot"><button type="button" className="btn-primary" disabled={!rechart.parts.length} onClick={chartAgainNow}><I.boltFill /><span>Chart {rechart.songs.length === 1 ? "it" : `${rechart.songs.length} songs`} again</span></button></div>
++            <p className="flow-note">{passOf.redo} {passOf.redo === 1 ? "difficulty" : "difficulties"} will be charted again.{passOf.keep > 0 && ` ${passOf.keep} made or edited by hand ${passOf.keep === 1 ? "stays" : "stay"} as ${passOf.keep === 1 ? "it is" : "they are"}.`}</p>
++            <div className="sheet-foot">{rechart.songs.length > 1 && <button type="button" className="btn-quiet" disabled={!rechart.parts.length} onClick={() => chartAgainNow(1)}><span>Try one first</span></button>}<button type="button" className="btn-primary" disabled={!rechart.parts.length} onClick={() => chartAgainNow()}><I.boltFill /><span>Chart {rechart.songs.length === 1 ? "it" : `${rechart.songs.length} songs`} again</span></button></div>
 +          </div>
 +        </dialog>
 +      )}
@@ -6219,41 +6474,6 @@ index 0000000..2c4ddfe
 +    </div>
 +  );
 +}
-diff --git a/src/pages/studio/Home.jsx b/src/pages/studio/Home.jsx
-new file mode 100644
-index 0000000..4fd8777
---- /dev/null
-+++ b/src/pages/studio/Home.jsx
-@@ -0,0 +1,29 @@
-+// Start here: the four things the app does.
-+import { I } from "../../icons.jsx";
-+import { PAGES } from "./pages.js";
-+import "./studio.css";
-+
-+const TASKS = [
-+  ["quick", PAGES.quick, "Music files in, playable songs out", "boltFill", "p"],
-+  ["batch", PAGES.batch, "Add the difficulties and instruments a folder of songs lacks", "queue", "b"],
-+  ["studio", PAGES.studio, "Hammer-ons, chords, patterns and more", "star", "y"],
-+  ["library", PAGES.library, "Open, edit, play and export any song", "music", "g"],
-+];
-+
-+export default function Home({ onNav }) {
-+  return (
-+    <div className="flow home">
-+      <header className="flow-head"><h1>What do you want to do?</h1></header>
-+      <div className="home-cards">
-+        {TASKS.map(([page, title, blurb, icon, tone]) => {
-+          const Icon = I[icon];
-+          return (
-+            <button key={page} type="button" className={`home-card is-${tone}`} onClick={() => onNav(page)}>
-+              <i><Icon /></i><b>{title}</b><span>{blurb}</span>
-+            </button>
-+          );
-+        })}
-+      </div>
-+    </div>
-+  );
-+}
 diff --git a/src/pages/studio/LevelMeter.jsx b/src/pages/studio/LevelMeter.jsx
 new file mode 100644
 index 0000000..39056a8
@@ -6460,10 +6680,10 @@ index 0000000..e23c2a1
 +}
 diff --git a/src/pages/studio/Studio.jsx b/src/pages/studio/Studio.jsx
 new file mode 100644
-index 0000000..3b0a853
+index 0000000..af9e869
 --- /dev/null
 +++ b/src/pages/studio/Studio.jsx
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,336 @@
 +// Change playing style: pick a song, pick how it should play, watch it beside the
 +// original, and save it as a new "(styled)" take. Everything else is under More.
 +
@@ -6489,7 +6709,7 @@ index 0000000..3b0a853
 +const same = (a, b) => Object.keys(DEFAULT_STYLE).every((key) => a[key] === b[key]);
 +const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 +
-+export default function Studio({ active, onOpenProject }) {
++export default function Studio({ active, request, onBack, onOpenProject }) {
 +  const [songs, setSongs] = useState(null);
 +  const [query, setQuery] = useState("");
 +  const [record, setRecord] = useState(null);
@@ -6593,6 +6813,10 @@ index 0000000..3b0a853
 +    setFrom(Math.max(0, start - 1));
 +  };
 +
++  useEffect(() => {
++    if (active && request?.songId) open(request.songId).catch((error) => setMessage(`Couldn't open it: ${error.message}`));
++  }, [active, request]);
++
 +  // Saves the style as new takes: of the open take, or of the take each
 +  // difficulty exports.
 +  const save = async (every) => {
@@ -6600,15 +6824,16 @@ index 0000000..3b0a853
 +    setMessage("");
 +    try {
 +      const fresh = await getSongRecord(record.id);
-+      const { patch, made } = applyStyle(fresh, style, { takeId: every ? "" : take.id, assign });
-+      if (!made.length) throw new Error("This style doesn't change anything here.");
++      const { patch, made, kept } = applyStyle(fresh, style, { takeId: every ? "" : take.id, assign });
++      if (!made.length) throw new Error(kept.length ? "you've edited this by hand, so styles leave it alone." : "this style doesn't change anything here.");
 +      await updateSongRecord(fresh.id, patch);
 +      setRecord(await getSongRecord(fresh.id));
 +      // The original stays open, so the next style starts from it.
 +      setTakeId(take.id);
 +      setStyle(DEFAULT_STYLE);
 +      setMessage(`Saved ${made.map((item) => `${item.name} (${NAMES[item.settings.difficulty]})`).join(", ")}.`
-+        + `${assign ? " It's now the chart that gets exported." : ""} Your original is unchanged.`);
++        + `${assign ? " It's now the chart that gets exported." : ""} Your original is unchanged.`
++        + (kept.length ? ` ${kept.map((item) => NAMES[item.settings?.difficulty || "expert"]).join(" and ")} stayed as you edited ${kept.length === 1 ? "it" : "them"}.` : ""));
 +    } catch (error) {
 +      setMessage(`Couldn't save: ${error.message}`);
 +    } finally {
@@ -6620,7 +6845,7 @@ index 0000000..3b0a853
 +  const saveAll = async () => {
 +    const sure = await askConfirm({
 +      title: `Apply this style to all ${songs.length} songs?`,
-+      body: "Each song with a guitar chart gets new copies, and those are what gets exported. Your original takes stay in each project.",
++      body: "Only charts Autochart made change. Anything charted or edited by hand stays, and the originals stay in each project.",
 +      confirmLabel: "Apply to all",
 +    });
 +    if (!sure) return;
@@ -6631,7 +6856,7 @@ index 0000000..3b0a853
 +      setBulk({ done: i, total: songs.length, title: songs[i].title });
 +      try {
 +        const item = await getSongRecord(songs[i].id);
-+        const { patch, made } = item ? applyStyle(item, style) : { made: [] };
++        const { patch, made } = item ? applyStyle(item, style, { onlyMade: true }) : { made: [] };
 +        if (made.length) {
 +          await updateSongRecord(item.id, patch);
 +          changedSongs += 1;
@@ -6686,6 +6911,7 @@ index 0000000..3b0a853
 +  return (
 +    <div className="ac-body studio">
 +      <aside className="studio-songs" aria-label="Songs">
++        {onBack && <button type="button" className="studio-back" onClick={onBack}><I.back />{PAGES.songs}</button>}
 +        <h1>{PAGES.studio}</h1>
 +        <label className="song-search"><I.search /><input type="search" placeholder="Search" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
 +        <ul>
@@ -6899,11 +7125,12 @@ index 0000000..96f3aea
 +}
 diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
 new file mode 100644
-index 0000000..b3f4c71
+index 0000000..8c3f144
 --- /dev/null
 +++ b/src/pages/studio/apply.js
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,328 @@
 +// Making ALT takes of a song in a style. Pure: the caller saves the patch.
++import { handEdited, isStyledCopy } from "../../../shared/chartProvenance.js";
 +import { DEFAULT_STYLE, matchStyle, styleTrack, trackStats } from "../../../shared/chartStyle.js";
 +import { reduceDrums, reduceTrack } from "../../../shared/reduce.js";
 +import { lowerDensity } from "./houseStyle.js";
@@ -6944,7 +7171,7 @@ index 0000000..b3f4c71
 +function original(take, all) {
 +  let source = take;
 +  const seen = new Set();
-+  while (source.meta?.altStyle && !seen.has(source.id)) {
++  while (isStyledCopy(source) && !seen.has(source.id)) {
 +    seen.add(source.id);
 +    const parent = all.find((item) => item.id === source.meta.editedFromId);
 +    if (!parent) break;
@@ -6955,13 +7182,14 @@ index 0000000..b3f4c71
 +
 +/**
 + * ALT takes of `record` in `style`: of the take `takeId`, or, without one, of
-+ * the take each difficulty exports. Returns { patch, made }; `made` is empty
-+ * when there's nothing new to make.
++ * the take each difficulty exports. Returns { patch, made, kept }; `made` is
++ * empty when there's nothing new to make, `kept` is what a person edited.
 + */
-+export function applyStyle(record, chosenStyle, { takeId = "", assign = true, now = Date.now(), newId = () => newVersionId("alt") } = {}) {
++export function applyStyle(record, chosenStyle, { takeId = "", assign = true, now = Date.now(), onlyMade = false, newId = () => newVersionId("alt") } = {}) {
 +  const { style } = resolveStyle(record, chosenStyle);
 +  const all = guitarTakes(record);
 +  const slots = finalSlotsFromRecord(record, record.versions || []);
++  const kept = [];
 +  const chosen = takeId
 +    ? all.filter((item) => item.id === takeId)
 +    : DIFFICULTIES.map((difficulty) => all.find((item) => item.id === slots[difficulty])
@@ -6971,7 +7199,9 @@ index 0000000..b3f4c71
 +  const made = [];
 +  for (const slotted of chosen) {
 +    // Already in this style: nothing to add.
-+    if (!takeId && slotted.meta?.altStyle === styleKey) continue;
++    if (!takeId && isStyledCopy(slotted) && slotted.meta.altStyle === styleKey) continue;
++    // Hand edits stay, and with `onlyMade` so does whatever Autochart didn't make.
++    if (handEdited(slotted, all) || (onlyMade && !isFresh(original(slotted, all)))) { kept.push(slotted); continue; }
 +    const source = takeId ? slotted : original(slotted, all);
 +    const difficulty = slotted.settings?.difficulty || "expert";
 +    const part = takeTrack(source);
@@ -6983,6 +7213,7 @@ index 0000000..b3f4c71
 +    taken.add(name);
 +    const meta = { ...(source.meta || {}) };
 +    delete meta.customName;
++    delete meta.editCount;
 +    made.push({
 +      id: newId(),
 +      name,
@@ -7003,7 +7234,7 @@ index 0000000..b3f4c71
 +    for (const item of made) next[item.settings.difficulty] = item.id;
 +    patch.arrangements = buildFinalArrangementList(record, next, versions);
 +  }
-+  return { patch, made };
++  return { patch, made, kept };
 +}
 +
 +// A take straight from the generator: not from the song's own chart, and not
@@ -7090,6 +7321,7 @@ index 0000000..b3f4c71
 +    const name = altName(source, new Set(takes.map((item) => item.name)));
 +    const meta = { ...(source.meta || {}) };
 +    delete meta.customName;
++    delete meta.editCount;
 +    const made = {
 +      ...source,
 +      id: newId(),
@@ -7449,13 +7681,14 @@ index 0000000..5eaec9a
 +export const followsExpert = (songId) => lowerFromExpert() && !audioSongs().has(songId);
 diff --git a/src/pages/studio/pages.js b/src/pages/studio/pages.js
 new file mode 100644
-index 0000000..704e82e
+index 0000000..0954cf1
 --- /dev/null
 +++ b/src/pages/studio/pages.js
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,9 @@
 +// What each page is called, everywhere it's named.
 +export const PAGES = {
-+  library: "Song library",
++  songs: "My songs",
++  library: "Projects",
 +  generate: "Single song editor",
 +  batch: "Chart my songs",
 +  quick: "Chart from MP3s",
@@ -7570,10 +7803,10 @@ index 0000000..c9c5e8f
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..31d5bfe
+index 0000000..2b30b94
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,258 @@
 +/* ALT's own pages: one quiet look. Colour only ever means a state or a fret. */
 +.flow, .studio, .sheet { --done: #4fbf7a; --ready: var(--orange); --busy: #5aa9f0; --help: #e9a24b; --todo: var(--text-faint); --line: var(--border-soft); }
 +.flow { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; gap: 18px; padding: 28px 36px 0; box-sizing: border-box; color: var(--text); overflow: hidden; }
@@ -7766,16 +7999,6 @@ index 0000000..31d5bfe
 +.studio-save { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -32px; padding: 14px 32px; border-top: 1px solid var(--line); }
 +@media (max-width: 1080px) { .studio { grid-template-columns: 200px minmax(0, 1fr); } .studio-work { grid-template-columns: 1fr; overflow: auto; } .studio-choose, .studio-watch { overflow: visible; } }
 +
-+.home { justify-content: center; align-items: center; gap: 32px; padding-bottom: 60px; overflow: auto; }
-+.home h1 { font-size: 30px; }
-+.home-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 330px)); gap: 18px; }
-+.home-card { --c: var(--ready); display: grid; grid-template-columns: auto 1fr; gap: 2px 18px; align-items: center; padding: 26px 24px; border: 0; border-radius: 18px; background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: transform .15s, background .15s; }
-+.home-card:hover { background: var(--surface-2); transform: translateY(-2px); }
-+.home-card.is-b { --c: #5aa9f0; } .home-card.is-y { --c: #f2c531; } .home-card.is-g { --c: #4fbf7a; }
-+.home-card i { grid-row: 1 / 3; display: grid; place-items: center; width: 58px; height: 58px; border-radius: 16px; background: color-mix(in srgb, var(--c) 20%, transparent); color: var(--c); }
-+.home-card svg { width: 28px; height: 28px; }
-+.home-card b { align-self: end; font-family: var(--font-display); font-size: 18px; }
-+.home-card span { align-self: start; color: var(--text-dim); font-size: 13px; }
 +.sheet .cards.is-styles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 +.sheet .cards.is-styles .card { padding: 12px 4px; }
 +.sheet .cards.is-styles .card b { font-size: 13px; }
@@ -7815,6 +8038,33 @@ index 0000000..31d5bfe
 +.song-heads .head-level { width: 30px; margin-right: 10px; display: flex; justify-content: center; }
 +.song-heads .head-part { width: 62px; }
 +.song-heads .head-state { width: 24px; display: flex; justify-content: center; }
++
++/* My songs */
++.songs-tools { display: flex; align-items: center; gap: 10px; }
++.songs-tools .song-search { width: 240px; }
++.flow > .tabs { gap: 4px 22px; } .flow > .tabs button { font-size: 15px; }
++.songs-alert { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; border-radius: 12px; background: color-mix(in srgb, var(--busy) 16%, transparent); font-size: 14px; }
++.songs-alert > svg { width: 18px; height: 18px; color: var(--busy); flex: none; }
++.songs-alert > span { flex: 1; color: var(--text-dim); } .songs-alert b { color: var(--text); }
++.songs-from { display: flex; gap: 10px; }
++.songs-from button { display: flex; align-items: center; gap: 10px; padding: 9px 16px; border: 0; border-radius: 12px; background: var(--surface); color: var(--text-dim); font: inherit; cursor: pointer; }
++.songs-from button[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 0 0 1.5px var(--ready); }
++.songs-from svg { width: 17px; height: 17px; color: var(--busy); }
++.songs-from i { min-width: 20px; padding: 1px 7px; box-sizing: border-box; border-radius: 99px; background: var(--surface-2); font-size: 12px; font-style: normal; text-align: center; }
++.songs-fix { display: grid; gap: 4px; margin-top: 10px; padding: 8px 16px; border-radius: 12px; background: var(--surface); }
++.song-by { width: 104px; flex: none; display: inline-flex; align-items: center; gap: 7px; color: var(--text-dim); font-size: 13px; }
++.song-by svg { width: 15px; height: 15px; flex: none; }
++.song-by.is-ai, .song-by.is-both { color: var(--purple); }
++.song-heads { padding-left: 70px; } .song-heads .song-by { font-size: inherit; }
++.flow-pick[hidden] { display: none; } .flow-pick[hidden] + .flow-buttons { margin-left: auto; }
++.rail-new { margin-left: auto; min-width: 20px; padding: 1px 6px; box-sizing: border-box; border-radius: 99px; background: var(--help, #eba04a); color: #2b1d08; font-size: 11px; font-weight: 700; text-align: center; }
++.rail.collapsed .rail-new { display: none; }
++.studio-back { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 4px 0; border: 0; background: none; color: var(--text-dim); font: inherit; font-size: 13px; cursor: pointer; }
++.studio-back:hover { color: var(--text); } .studio-back svg { width: 15px; height: 15px; }
++.songs-stack { display: contents; }
++.songs-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
++.songs-bar .flow-state { flex: 1; min-width: 0; } .songs-bar .flow-chips { margin-top: 0; }
++.songs-from .icon-button { padding: 8px; background: none; } .songs-from .icon-button svg { color: var(--text-dim); }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
 index 0000000..35cb1cb
@@ -7842,13 +8092,13 @@ index 0000000..35cb1cb
 +];
 diff --git a/src/services/aiParts.js b/src/services/aiParts.js
 new file mode 100644
-index 0000000..fe0e839
+index 0000000..ea259ee
 --- /dev/null
 +++ b/src/services/aiParts.js
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,58 @@
 +// Which difficulties of a song Autochart made. What a person charted, or
 +// changed by hand, is never listed.
-+import { chartSongMetadata, provenanceFromMetadata } from "../../shared/chartProvenance.js";
++import { chartSongMetadata, editedTracks, isStyledCopy, provenanceFromMetadata } from "../../shared/chartProvenance.js";
 +import { importedSource, partSlotIds } from "../../shared/partTracks.js";
 +import { finalSlotsFromRecord } from "./finalChart.js";
 +import { guitarTakes } from "../pages/studio/chartData.js";
@@ -7862,14 +8112,18 @@ index 0000000..fe0e839
 +  const found = provenanceFromMetadata(marks, text);
 +  if (!found) return none();
 +  const listed = (part) => String(marks[`autochart_generated_${part}`] || "").toLowerCase().split(",").map((d) => d.trim()).filter((d) => DIFFICULTIES.includes(d));
-+  return { guitar: found.generatedDifficulties, bass: listed("bass"), drums: listed("drums"), vocals: listed("vocals").length ? ["expert"] : [] };
++  const edited = new Set(editedTracks(marks));
++  const left = (part, list) => list.filter((d) => !edited.has(`${part}:${d}`));
++  const vocals = listed("vocals");
++  return { guitar: left("guitar", found.generatedDifficulties), bass: left("bass", listed("bass")), drums: left("drums", listed("drums")),
++    vocals: vocals.length && left("vocals", vocals).length === vocals.length ? ["expert"] : [] };
 +}
 +
 +// Straight from Autochart: styled and reduced copies count, hand edits don't.
 +function madeHere(take, takes) {
 +  const seen = new Set();
 +  let source = take;
-+  while (source?.meta?.altStyle && !seen.has(source.id)) {
++  while (isStyledCopy(source) && !seen.has(source.id)) {
 +    seen.add(source.id);
 +    source = takes.find((item) => item.id === source.meta.editedFromId);
 +  }
@@ -8373,7 +8627,7 @@ index 2693f9d..527a0ea 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..a0a029d 100644
+index 2868825..e2fabec 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
 @@ -17,11 +17,16 @@ import { isJapaneseText } from "../../shared/jaLyrics.js";
@@ -8456,7 +8710,7 @@ index 2868825..a0a029d 100644
    let stored = text;
    let extra = null;
    if (isJapaneseText(text)) {
-@@ -1132,6 +1146,245 @@ export async function queueMissingDifficulties(songId, missing = {}) {
+@@ -1132,6 +1146,247 @@ export async function queueMissingDifficulties(songId, missing = {}) {
    return queueMissingDifficultiesBatch([{ songId, missing }]);
  }
  
@@ -8589,7 +8843,9 @@ index 2868825..a0a029d 100644
 +  for (const part of parts) {
 +    let difficulties = ai[part] || [];
 +    if (!difficulties.length) continue;
-+    if (part !== "vocals" && followsExpert(record.id)) {
++    // A hand-made or hand-edited Expert is what the others are made from.
++    const theirExpert = part !== "vocals" && !difficulties.includes("expert") && reduceFromExpert(record, { parts: [part], difficulties, force: true }).made > 0;
++    if (part !== "vocals" && (followsExpert(record.id) || theirExpert)) {
 +      const rest = difficulties.filter((difficulty) => difficulty !== "expert");
 +      if (rest.length) lower[part] = rest;
 +      difficulties = difficulties.filter((difficulty) => difficulty === "expert");
@@ -8702,7 +8958,7 @@ index 2868825..a0a029d 100644
  // Turns a part off or on for one waiting song only.
  export function toggleQueueItemPart(songId, part) {
    const item = getQueue().items.find((candidate) => candidate.songId === songId);
-@@ -1186,12 +1439,12 @@ export function togglePauseAfterSong() {
+@@ -1186,12 +1441,12 @@ export function togglePauseAfterSong() {
  const WATCHED_EVENTS = new Set(["stage", "log", "partial_chart", "analysis_audio", "runtime_fallback", "song_map"]);
  
  export function queueJobIdFor(songId) {
@@ -8717,7 +8973,7 @@ index 2868825..a0a029d 100644
    const part = run.part || "guitar";
    const gen = state.generators[part];
    const cfg = state.settings.parts[part];
-@@ -1218,8 +1471,9 @@ export function queueRunByJob(jobId) {
+@@ -1218,8 +1473,9 @@ export function queueRunByJob(jobId) {
  // ---------- execution ----------
  
  function handleEvent(event) {
@@ -8729,7 +8985,7 @@ index 2868825..a0a029d 100644
    if (WATCHED_EVENTS.has(event.type)) {
      const key = event.type === "song_map"
        ? `song_map:${event.kind}:${event.final ? "final" : event.from || 0}`
-@@ -1399,6 +1653,7 @@ async function buildJobForRun(item, run) {
+@@ -1399,6 +1655,7 @@ async function buildJobForRun(item, run) {
    const controls = controlsForGenerationPreset(partCfg.presetId, {
      ...DEFAULT_GENERATION_CONTROLS,
      ...Object.fromEntries(styleEntries),
@@ -8737,7 +8993,7 @@ index 2868825..a0a029d 100644
      difficulty: run.difficulty,
    });
  
-@@ -1412,10 +1667,20 @@ async function buildJobForRun(item, run) {
+@@ -1412,10 +1669,20 @@ async function buildJobForRun(item, run) {
      jobId: run.jobId,
      hardwareMode: item.hardwareMode,
      // Guitar keeps queue replacement behavior; drums/bass/vocals fill empty slots.
@@ -8759,7 +9015,7 @@ index 2868825..a0a029d 100644
  async function runPartJob(item, run) {
    if (run.part === "vocals" && state.settings.parts.vocals.mode === "timed") {
      await runTimedLyricsVocals(item, run);
-@@ -1426,7 +1691,7 @@ async function runPartJob(item, run) {
+@@ -1426,7 +1693,7 @@ async function runPartJob(item, run) {
    item.onCpu = false;
    item.saved = false;
    item.saveError = "";
@@ -8768,7 +9024,7 @@ index 2868825..a0a029d 100644
    emit();
    try {
      if (run.part === "vocals" && state.settings.parts.vocals.mode === "sing") {
-@@ -1465,7 +1730,7 @@ async function runPartJob(item, run) {
+@@ -1465,7 +1732,7 @@ async function runPartJob(item, run) {
        error: run.error,
      });
    } finally {
@@ -8777,7 +9033,7 @@ index 2868825..a0a029d 100644
      item.stage = "";
      plan(item);
      changed();
-@@ -1481,8 +1746,18 @@ async function saveItem(item) {
+@@ -1481,8 +1748,18 @@ async function saveItem(item) {
    item.saveError = "";
  }
  
@@ -8797,7 +9053,7 @@ index 2868825..a0a029d 100644
    if (!state.settings.saveWhenDone || item.saved) return;
    if (item.runs.some((run) => run.status === "waiting" || run.status === "running")) return;
    if (!item.runs.some((run) => run.status === "done")) return;
-@@ -1519,21 +1794,27 @@ export async function startQueue() {
+@@ -1519,21 +1796,27 @@ export async function startQueue() {
    keepAwake(true);
    const unsubscribe = subscribeGenerationEvents(handleEvent);
    try {
@@ -8838,7 +9094,7 @@ index 2868825..a0a029d 100644
    } finally {
      unsubscribe();
      keepAwake(false);
-@@ -1558,7 +1839,7 @@ export function stopQueue() {
+@@ -1558,7 +1841,7 @@ export function stopQueue() {
    state.pauseAfterSong = false;
    emit();
    wakeStop?.();
@@ -8847,7 +9103,7 @@ index 2868825..a0a029d 100644
  }
  
  export function retryQueueItem(songId, { cpu = false } = {}) {
-@@ -1612,6 +1893,86 @@ function rb3PackQueueFormat(formatId) {
+@@ -1612,6 +1895,86 @@ function rb3PackQueueFormat(formatId) {
  
  let exportQueueLock = false;
  
@@ -8934,7 +9190,7 @@ index 2868825..a0a029d 100644
  // Export all queued songs that aren't generating now and have a chart. RB3
  // formats pre-flight missing difficulties first; filling copies them in the
  // exported file only. One batch at a time, including the early returns.
-@@ -1632,6 +1993,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1632,6 +1995,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
    const targets = [];
    for (const item of getQueue().items) {
      if (item.runs.some((run) => run.status === "running")) continue;
@@ -8943,7 +9199,7 @@ index 2868825..a0a029d 100644
      let record = null;
      try {
        record = await getSongRecord(item.songId);
-@@ -1696,6 +2059,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1696,6 +2061,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
    let failed = 0;
    let filledTotal = 0;
    const total = targets.length;
@@ -8951,7 +9207,7 @@ index 2868825..a0a029d 100644
    state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
    emit();
    let unsubscribeProgress = () => {};
-@@ -1743,6 +2107,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1743,6 +2109,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
        done = total;
      } else {
        for (const target of targets) {
@@ -9040,6 +9296,25 @@ index 0000000..2717fec
 +  const saved = await saveMediaSong(file, { meta: details, albumBlob: cover });
 +  const missing = [!details.album && "album", !details.year && "year", !albumBlob && !cover && "cover"].filter(Boolean);
 +  return { id: saved.id, matched: Boolean(match), missing, lookupError, title: details.title, artist: details.artist };
++}
+diff --git a/src/services/newSongs.js b/src/services/newSongs.js
+new file mode 100644
+index 0000000..44e8a89
+--- /dev/null
++++ b/src/services/newSongs.js
+@@ -0,0 +1,13 @@
++// How many new songs are waiting on My songs, for the menu to show.
++let count = 0;
++const listeners = new Set();
++export const getNewSongs = () => count;
++export function setNewSongs(next) {
++  if (next === count) return;
++  count = next;
++  for (const listener of listeners) listener();
++}
++export function subscribeNewSongs(listener) {
++  listeners.add(listener);
++  return () => listeners.delete(listener);
 +}
 diff --git a/src/services/sngStrip.js b/src/services/sngStrip.js
 new file mode 100644
