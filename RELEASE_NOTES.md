@@ -1,3 +1,9 @@
+## 0.3.5
+
+**Fixed**
+- A song that failed to export and then worked kept showing the old error under "Need you". The message now goes, including ones left over from before.
+- Songs you'd already exported could come back as "Ready to export" once the folder was read again. The count now only has songs with something new to export.
+
 ## 0.3.4
 
 **Fixed**

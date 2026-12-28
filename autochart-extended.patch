@@ -2011,7 +2011,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..fd1d450 100644
+index d91adb4..800e04c 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2019,7 +2019,7 @@ index d91adb4..fd1d450 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.3.4",
++  "version": "0.3.5",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2027,12 +2027,12 @@ index d91adb4..fd1d450 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.3.4",
++      "version": "0.3.5",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..1362685 100644
+index 81301b9..f56c057 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2041,7 +2041,7 @@ index 81301b9..1362685 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.3.4",
++  "version": "0.3.5",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -4795,10 +4795,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..93ec766
+index 0000000..fd5db70
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1990 @@
+@@ -0,0 +1,2004 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import { StatusMark, Tabs } from "./studio/Glyphs.jsx";
@@ -4840,6 +4840,9 @@ index 0000000..93ec766
 +const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
 +// How many songs are looked up online at once.
 +const LOOKUPS = 8;
++// How a failed export's note starts, in the language in use.
++const exportFailures = () => ["Couldn't replace the original: {reason}", "Couldn't save to the finished folder: {reason}"]
++  .map((text) => t(text, { reason: "" }).trim()).filter(Boolean);
 +// Raised when songs are written differently, so exported ones are compared again.
 +const MARK = 2;
 +const PARTS = [["guitar", "Guitar"], ["drums", "Drums"], ["bass", "Bass"], ["vocals", "Vocals"]];
@@ -5507,17 +5510,25 @@ index 0000000..93ec766
 +  // Changing the charting style makes a sent song due again.
 +  // One with nothing made here has nothing to restyle.
 +  const sentMark = (row) => {
-+    const own = row.disk && filledCount({ filled: row.disk }) >= filledCount(row);
 +    const style = styleKeyOf(imported.current.get(row.key));
-+    return style && !own ? `${filledCount(row)} ${style}` : filledCount(row);
++    return style && aiCount(row.ai) ? `${filledCount(row)} ${style}` : filledCount(row);
++  };
++  // Whether the last export still stands. Replacing an original puts every chart
++  // in its own file, so what's in the file can't say who made it. Songs sent
++  // before styles were noted have the count alone.
++  const sentAsIs = (row, id) => {
++    const was = sent.current.get(id);
++    return was === sentMark(row)
++      || (was === filledCount(row) && Boolean(row.disk) && filledCount({ filled: row.disk }) >= filledCount(row))
++      || (was === `${filledCount(row)} ${styleKeyOf(id)}`);
 +  };
 +  // Whether the output folder holds everything this song has, going by what was
 +  // exported from here and by the files themselves.
 +  const alreadyThere = (row) => {
 +    const id = imported.current.get(row.key);
 +    if (id && dirty.current.has(id)) return false;
-+    if (id && styleKeyOf(id) && sent.current.has(id) && sent.current.get(id) !== sentMark(row)) return false;
-+    if (id ? sent.current.get(id) === sentMark(row) : sent.current.get(row.key) === row.signature) return true;
++    if (id ? sentAsIs(row, id) : sent.current.get(row.key) === row.signature) return true;
++    if (id && styleKeyOf(id) && sent.current.has(id)) return false;
 +    if (!filledCount(row) || again.current.has(row.key)) return false;
 +    const name = songName(row.title, row.artist);
 +    const inPlace = replacing
@@ -5674,6 +5685,7 @@ index 0000000..93ec766
 +          await replaceSong(bridge, row.path, id, { dropVideo: video === "drop" });
 +          markSent(id, ready.get(id));
 +          await remember(id);
++          note(row.key, "");
 +          setStatus("");
 +        } catch (error) {
 +          const reason = String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
@@ -6220,8 +6232,10 @@ index 0000000..93ec766
 +    if (before.has(row.key)) return "";
 +    if (row.error) return t("Couldn't be read: {reason}", { reason: row.error });
 +    const failed = failedRun(row);
-+    return failed ? t("Charting failed: {reason}", { reason: `${failed.part} ${failed.difficulty}: ${failed.error}` })
-+      : problems[row.key] || "";
++    if (failed) return t("Charting failed: {reason}", { reason: `${failed.part} ${failed.difficulty}: ${failed.error}` });
++    const problem = problems[row.key] || "";
++    // An export that failed and then worked: older versions left the first message up.
++    return problem && exportFailures().some((start) => problem.startsWith(start)) && isExported(row) ? "" : problem;
 +  };
 +  const lyricsOf = (row) => (!before.has(row.key) && row.filled && !row.filled.vocals.expert && !ignored.has(row.key) && problems[lyricsKey(row.key)]) || "";
 +  const detailsOf = (row) => (!before.has(row.key) && problems[detailsKey(row.key)]) || "";
