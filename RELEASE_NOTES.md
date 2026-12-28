@@ -1,3 +1,8 @@
+## 0.3.3
+
+**Fixed**
+- Exporting could fail with "Couldn't replace the original: EPERM: operation not permitted" when Google Drive or Windows had put a hidden desktop.ini in the song's folder. Those files are now left out. Songs that failed were left as they were, so just export them again.
+
 ## 0.3.2
 
 **New and Library chart separately**

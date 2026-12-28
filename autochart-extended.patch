@@ -88,14 +88,15 @@ index 9d82732..48297c3 100644
    const keepNames = () => [file()?.name, image()?.name].filter(Boolean);
 diff --git a/electron/batchFolder.cjs b/electron/batchFolder.cjs
 new file mode 100644
-index 0000000..5849878
+index 0000000..3f5b45d
 --- /dev/null
 +++ b/electron/batchFolder.cjs
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,107 @@
 +// Batch charting's folders (songs, MP3s, finished songs): remembered between launches, listed and read
 +// for the renderer. Only files inside the chosen folder can be read.
 +const fs = require("fs/promises");
 +const path = require("path");
++const { songOnly } = require("./replaceOriginal.cjs");
 +
 +const SONG_FILE = /\.(sng|chart|mid|midi|ini|ogg|opus|mp3|wav|flac|m4a|aac|png|jpe?g|mp4|webm)$/i;
 +const MAX_DEPTH = 8;
@@ -142,7 +143,7 @@ index 0000000..5849878
 +    const target = path.join(destination, path.basename(source));
 +    await fs.cp(source, target, {
 +      recursive: true, force: false, errorOnExist: false,
-+      filter: (from) => !(dropVideo && VIDEO_FILE.test(path.basename(from))),
++      filter: (from) => songOnly(from) && !(dropVideo && VIDEO_FILE.test(path.basename(from))),
 +    });
 +    if (dropVideo) await removeVideos(target);
 +    return target;
@@ -223,10 +224,10 @@ index 0000000..3ab39d3
 +module.exports = { dataName };
 diff --git a/electron/finishSong.cjs b/electron/finishSong.cjs
 new file mode 100644
-index 0000000..211fe4f
+index 0000000..fc7eff3
 --- /dev/null
 +++ b/electron/finishSong.cjs
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,316 @@
 +// The last step of putting a song in Batch charting's finished folder: what the
 +// Guitar Hero launcher needs to preview and list it properly.
 +//
@@ -237,6 +238,7 @@ index 0000000..211fe4f
 +// list is cut (the whole one is kept beside it).
 +const fs = require("fs/promises");
 +const path = require("path");
++const { songOnly } = require("./replaceOriginal.cjs");
 +const { pathToFileURL } = require("url");
 +const { chorusFrom } = require("./songChorus.cjs");
 +const { decodeF32le, encodeVorbis, rateOf, RATE } = require("./stemExport.cjs");
@@ -504,7 +506,7 @@ index 0000000..211fe4f
 +        for (const file of index.files) files.set(file.name, Buffer.from(sng.unmaskSngFile(Uint8Array.from(bytes.subarray(file.offset, file.offset + file.size)), index.mask)));
 +      } else {
 +        for (const entry of await fs.readdir(target, { withFileTypes: true })) {
-+          if (!entry.isFile()) continue;
++          if (!entry.isFile() || !songOnly(entry.name)) continue;
 +          const bytes = await fs.readFile(path.join(target, entry.name));
 +          if (/^song\.ini$/i.test(entry.name)) { iniName = entry.name; meta = sng.iniToSngMetadata(bytes.toString("utf8")); }
 +          else files.set(entry.name, bytes);
@@ -523,7 +525,7 @@ index 0000000..211fe4f
 +        return true;
 +      }
 +      const place = swap ? next : target;
-+      if (swap) await fs.cp(target, next, { recursive: true });
++      if (swap) await fs.cp(target, next, { recursive: true, filter: songOnly });
 +      // The new audio is in before the old goes.
 +      for (const [name, bytes] of done.files) {
 +        if (files.get(name) === bytes) continue;
@@ -1194,10 +1196,10 @@ index a116268..1845f75 100644
      request: (name, params) => invoke("lyrics:request", name, params),
 diff --git a/electron/replaceOriginal.cjs b/electron/replaceOriginal.cjs
 new file mode 100644
-index 0000000..a9665bc
+index 0000000..ad12cd4
 --- /dev/null
 +++ b/electron/replaceOriginal.cjs
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,200 @@
 +// Batch charting's "replace originals": puts the newly charted version where the
 +// original song is. As little as possible changes (the chart and its song.ini
 +// entries), a song that would lose a track or a stem is left alone, and the old
@@ -1210,6 +1212,10 @@ index 0000000..a9665bc
 +const AUDIO = /\.(ogg|opus|mp3|wav|flac|m4a|aac)$/i;
 +const VIDEO = /^video\.(mp4|m4v|mov|webm|ogv|mkv)$/i;
 +const INI = /^song\.ini$/i;
++// What Windows and Google Drive keep in a folder. Hidden, so Windows refuses to
++// write over a copy of one; it's made again wherever it's needed.
++const SYSTEM_FILE = /^(desktop\.ini|thumbs\.db|\.ds_store)$/i;
++const songOnly = (from) => !SYSTEM_FILE.test(path.basename(from));
 +
 +const CHART_PARTS = {
 +  Single: "PART GUITAR", DoubleBass: "PART BASS", Drums: "PART DRUMS", DoubleGuitar: "PART GUITAR COOP",
@@ -1250,7 +1256,7 @@ index 0000000..a9665bc
 +async function filesIn(folder) {
 +  const out = new Map();
 +  for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
-+    if (entry.isFile()) out.set(entry.name, await fs.readFile(path.join(folder, entry.name)));
++    if (entry.isFile() && songOnly(entry.name)) out.set(entry.name, await fs.readFile(path.join(folder, entry.name)));
 +  }
 +  return out;
 +}
@@ -1327,10 +1333,10 @@ index 0000000..a9665bc
 +/** Puts `next` where `original` is, the old version going to the Recycle Bin. */
 +async function swapIn({ original, next, work, keepFolder, trash }) {
 +  const spare = path.join(work, "spare");
-+  await fs.cp(original, spare, { recursive: true });
++  await fs.cp(original, spare, { recursive: true, filter: songOnly });
 +  await throwAway({ file: original, keepFolder, trash });
 +  try {
-+    await fs.cp(next, original, { recursive: true });
++    await fs.cp(next, original, { recursive: true, filter: songOnly });
 +  } catch (error) {
 +    await fs.cp(spare, original, { recursive: true, force: true });
 +    throw error;
@@ -1370,9 +1376,14 @@ index 0000000..a9665bc
 +      const beforeMeta = iniOf(before);
 +      for (const name of find(before, INI)) before.delete(name);
 +      const result = await finished({ before, beforeMeta, after: onlySong(after), afterMeta, leadInMs, dropVideo });
-+      await fs.cp(original, next, { recursive: true });
++      await fs.cp(original, next, { recursive: true, filter: songOnly });
 +      for (const name of before.keys()) if (!result.files.has(name)) await fs.rm(path.join(next, name), { force: true });
-+      for (const [name, data] of result.files) await fs.writeFile(path.join(next, name), data);
++      for (const [name, data] of result.files) {
++        if (before.get(name) === data) continue;
++        // Not written over: a hidden or read-only file would refuse.
++        await fs.rm(path.join(next, name), { force: true });
++        await fs.writeFile(path.join(next, name), data);
++      }
 +      for (const name of find(await filesIn(next), INI)) await fs.rm(path.join(next, name));
 +      await fs.writeFile(path.join(next, "song.ini"), sng.sngMetadataToIni(result.meta));
 +    }
@@ -1388,7 +1399,7 @@ index 0000000..a9665bc
 +  return new Map([...files].filter(([name]) => CHART.test(name) || AUDIO.test(name)));
 +}
 +
-+module.exports = { compose, replaceOriginal, swapIn, throwAway, tracksOf };
++module.exports = { compose, replaceOriginal, songOnly, swapIn, throwAway, tracksOf };
 diff --git a/electron/songChorus.cjs b/electron/songChorus.cjs
 new file mode 100644
 index 0000000..71e270f
@@ -1965,25 +1976,28 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..252b035 100644
+index d91adb4..b182326 100644
 --- a/package-lock.json
 +++ b/package-lock.json
-@@ -1,11 +1,11 @@
+@@ -1,12 +1,12 @@
  {
 -  "name": "autochart",
+-  "version": "0.3.2",
 +  "name": "autochart-extended",
-   "version": "0.3.2",
++  "version": "0.3.3",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
      "": {
 -      "name": "autochart",
+-      "version": "0.3.2",
 +      "name": "autochart-extended",
-       "version": "0.3.2",
++      "version": "0.3.3",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
+         "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..0d4db45 100644
+index 81301b9..697477c 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -1991,7 +2005,8 @@ index 81301b9..0d4db45 100644
 -  "name": "autochart",
 +  "name": "autochart-extended",
    "private": true,
-   "version": "0.3.2",
+-  "version": "0.3.2",
++  "version": "0.3.3",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
