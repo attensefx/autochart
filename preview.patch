@@ -161,7 +161,7 @@ index 2d29780..b80b5cf 100644
      b.Add("stem", playback + "|" + Utf8Of(span.path));
      if (!span.parts.empty()) {  // inside a .sng
 diff --git a/modules/guitar_hero/guitar_hero.cpp b/modules/guitar_hero/guitar_hero.cpp
-index 82ae8a0..3098b0a 100644
+index 82ae8a0..ed5c6d9 100644
 --- a/modules/guitar_hero/guitar_hero.cpp
 +++ b/modules/guitar_hero/guitar_hero.cpp
 @@ -12,6 +12,8 @@
@@ -189,6 +189,89 @@ index 82ae8a0..3098b0a 100644
  
  GuitarHero::~GuitarHero() = default;
  
+@@ -68,6 +77,7 @@ void GuitarHero::Poll() {
+   PollCharacters();
+   PollCloneHero();
+   PollRescan();
++  PollAutoUpdate();
+   PollSongGeneration();
+   PollDlcIndex();
+   PollDlcCharts();
+@@ -98,12 +108,12 @@ std::vector<const char*> GuitarHero::BusyWith() const {
+ 
+ bool GuitarHero::Progressing() const {
+   return songs_analysis_ || drum_speed_ || generation_job_ || songs_job_ || songs_rescan_ || songs_changes_job_ ||
+-         songs_rescan_job_ || charts_job_;
++         songs_rescan_job_ || songs_auto_ || charts_job_;
+ }
+ 
+ bool GuitarHero::HoldsPlay() const {
+   return character_import_ || songs_job_ || generation_job_ || songs_analysis_ || drum_speed_ || dlc_index_job_.valid() ||
+-         songs_rescan_job_ || charts_looking_.valid() || charts_job_;
++         songs_rescan_job_ || songs_auto_ || charts_looking_.valid() || charts_job_;
+ }
+ 
+ void GuitarHero::PreparePlay() {
+@@ -112,6 +122,7 @@ void GuitarHero::PreparePlay() {
+   if (songs_rescan_job_) songs_rescan_job_->cancel = true;
+   if (drum_speed_) drum_speed_->cancel = true;
+   if (songs_changes_job_) songs_changes_job_->cancel = true;
++  StartAutoUpdate();  // the songs as their folders have them now
+   // The content index of every package, before the game reads its downloadable content. Play is pressed again once
+   // it is done (a launcher with mod packs waits for HoldsPlay; without them it is made here, at once).
+   if (game::kDlcIndex && !dlc_index_job_.valid() &&
+@@ -129,6 +140,16 @@ void GuitarHero::DrawOverlay() {
+   DrawSongAnalysis();
+   DrawRescan();
+   DrawDlcCharts();
++  if (page_ == Page::kPlay && (songs_auto_ || songs_job_) && !generation_job_ && !app_.GameRunning()) {
++    const ImGuiViewport* viewport = ImGui::GetMainViewport();
++    const ImVec2 at = viewport->Pos + ImVec2(viewport->Size.x - Px(315), viewport->Size.y - Px(79));
++    char text[96] = "Checking your songs...";
++    if (songs_job_ && songs_job_->total.load() > 0) {
++      std::snprintf(text, sizeof text, "Updating your songs: %d of %d", int(songs_job_->done.load()), int(songs_job_->total.load()));
++    }
++    DrawIcon(Icon::kSparkles, at, 17.0f, col::kAccent);
++    DrawLabel({Font::kUiRegular, 15}, at + ImVec2(Px(25), 0), col::kTextMuted, text);
++  }
+   if (page_ == Page::kPlay && generation_job_ && !app_.GameRunning()) {
+     const ImGuiViewport* viewport = ImGui::GetMainViewport();
+     const ImVec2 at = viewport->Pos + ImVec2(viewport->Size.x - Px(315), viewport->Size.y - Px(79));
+@@ -154,6 +175,10 @@ void GuitarHero::WaitForTasks() {
+     songs_rescan_job_->cancel = true;
+     WaitLogged(songs_rescan_job_->result, "the song folders' comparison");
+   }
++  if (songs_auto_) {
++    songs_auto_->cancel = true;
++    WaitLogged(songs_auto_->result, "the songs kept up to date");
++  }
+   FinishSongGeneration();
+   WaitLogged(character_scan_, "the imported characters' reading");
+   WaitLogged(dlc_index_job_, "the DLC index of every package");
+diff --git a/modules/guitar_hero/guitar_hero.h b/modules/guitar_hero/guitar_hero.h
+index 2b7b70f..39b4ad7 100644
+--- a/modules/guitar_hero/guitar_hero.h
++++ b/modules/guitar_hero/guitar_hero.h
+@@ -409,6 +409,19 @@ class GuitarHero final : public Module {
+   void PollRescan();
+   void DrawRescan();
+   std::unique_ptr<RescanJob> songs_rescan_job_;
++  // The songs kept up to date without asking (added in this edited launcher): as it opens and at Play, the folders are
++  // compared with the library and what changed is converted. The game reads a song's audio from its folder but its
++  // notes from the library: a song replaced since (Autochart, a shared folder) played with its old notes.
++  struct AutoUpdate {
++    std::atomic<bool> cancel{false};
++    std::future<CloneHeroSurvey> result;
++  };
++  void StartAutoUpdate();
++  void PollAutoUpdate();
++  std::unique_ptr<AutoUpdate> songs_auto_;
++  bool songs_auto_converts_ = false;  // songs_job_ is its
++  bool songs_auto_opened_ = false;    // the launcher's opening looked
++  std::chrono::steady_clock::time_point songs_auto_at_{};
+   // The sheet that adds a folder (what it holds, then its drummers) or makes the drummers of songs already in the
+   // library (page_song_generation.cpp).
+   struct AnalysisJob {
 diff --git a/modules/guitar_hero/page_custom_songs.cpp b/modules/guitar_hero/page_custom_songs.cpp
 index ace4e9d..6e90e1e 100644
 --- a/modules/guitar_hero/page_custom_songs.cpp
@@ -232,6 +315,75 @@ index ace4e9d..6e90e1e 100644
    });
    if (job->choice) {
      Log("clone hero: converting %d songs chosen (%d again) in %s", int(job->choice->folders.size()),
+diff --git a/modules/guitar_hero/page_rescan.cpp b/modules/guitar_hero/page_rescan.cpp
+index 8143460..fed5e1e 100644
+--- a/modules/guitar_hero/page_rescan.cpp
++++ b/modules/guitar_hero/page_rescan.cpp
+@@ -115,6 +115,64 @@ void GuitarHero::PollRescan() {
+   job->survey = std::move(survey);
+ }
+ 
++void GuitarHero::StartAutoUpdate() {
++  // Play is pressed again by itself once this is done: not again right after.
++  constexpr auto kAgain = std::chrono::seconds(20);
++  if (songs_auto_ || songs_job_ || songs_rescan_job_ || songs_rescan_ || songs_analysis_ || generation_job_ ||
++      own_.clonehero_folders.empty() || app_.GameRunning() || !CloneHeroHasPlaylists(CloneHeroFolder(exe_dir_)) ||
++      (songs_auto_at_ != std::chrono::steady_clock::time_point{} &&
++       std::chrono::steady_clock::now() - songs_auto_at_ < kAgain)) {
++    return;
++  }
++  std::vector<fs::path> roots;
++  for (const std::string& f : own_.clonehero_folders) roots.push_back(PathOf(f));
++  auto job = std::make_unique<AutoUpdate>();
++  job->result = std::async(std::launch::async, [raw = job.get(), roots, folder = CloneHeroFolder(exe_dir_)] {
++    return SurveyCloneHero(roots, folder, raw->cancel);
++  });
++  songs_auto_ = std::move(job);
++}
++
++void GuitarHero::PollAutoUpdate() {
++  if (!songs_auto_opened_) {
++    songs_auto_opened_ = true;
++    StartAutoUpdate();
++  }
++  if (songs_auto_converts_ && !songs_job_) {
++    songs_auto_converts_ = false;
++    songs_auto_at_ = std::chrono::steady_clock::now();
++  }
++  if (!songs_auto_ || songs_auto_->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
++  CloneHeroSurvey survey;
++  try {
++    survey = songs_auto_->result.get();
++  } catch (const std::exception& e) {
++    survey.ok = false;
++    survey.error = e.what();
++  }
++  const bool cancelled = songs_auto_->cancel;
++  songs_auto_.reset();
++  songs_auto_at_ = std::chrono::steady_clock::now();
++  if (cancelled || !survey.ok || songs_job_ || songs_rescan_job_ || songs_rescan_ || songs_analysis_ || generation_job_) {
++    if (!survey.ok && !cancelled) Log("clone hero: not kept up to date: %s", survey.error.c_str());
++    return;
++  }
++  int gone = 0;
++  for (const CloneHeroPending& p : survey.pending) gone += p.reason == CloneHeroReason::kGone;
++  // Many songs gone at once is a drive not ready yet rather than songs deleted: those stay.
++  const bool take_out = survey.missing.empty() && gone * 4 <= survey.songs;
++  auto choice = std::make_shared<CloneHeroChoice>();
++  for (const CloneHeroPending& p : survey.pending) {
++    const bool changed = OnByDefault(p.reason) || p.reason == CloneHeroReason::kConverter;
++    if (changed && (p.reason != CloneHeroReason::kGone || take_out)) choice->folders.insert(CloneHeroFolderKey(p.folder));
++  }
++  Log("clone hero: %d songs looked at, %d to bring up to date (%d gone%s)", survey.songs, int(choice->folders.size()), gone,
++      take_out ? "" : ", left as they are");
++  if (choice->folders.empty()) return;
++  StartCloneHero(std::move(choice));
++  songs_auto_converts_ = songs_job_ != nullptr;
++}
++
+ void GuitarHero::DrawRescan() {
+   if (!songs_rescan_job_) return;
+   RescanJob& job = *songs_rescan_job_;
 diff --git a/modules/guitar_hero/small_deflate.h b/modules/guitar_hero/small_deflate.h
 new file mode 100644
 index 0000000..3a490f0
