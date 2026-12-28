@@ -1,3 +1,15 @@
+## 0.3.1
+
+**Band moments in the song editor**
+- A new **BAND** strip sits under Star Power and Solo in the guitar, bass and drums timelines. It shows where the band moments are.
+- Drag on the strip to add one, drag a block to move it, drag its ends to stretch it, and right-click to remove it.
+- They belong to the whole song, so every instrument shows the same ones.
+- Click **BAND** to go back to the automatic ones.
+- Exclusive to Guitar Hero: Warriors of Rock Ultimate Edition. Moments you place yourself need the newest edited launcher, and the song exported again.
+
+**Change playing style**
+- Before and After now use the same 3D highway as the song editor.
+
 ## 0.3.0
 
 **There's only one Autochart Extended now**

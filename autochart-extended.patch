@@ -15,7 +15,7 @@ index 0000000..db3c260
 +  altDone:
 +!macroend
 diff --git a/config/public-source-files.json b/config/public-source-files.json
-index 79166ce..a435f0f 100644
+index 79166ce..01ced48 100644
 --- a/config/public-source-files.json
 +++ b/config/public-source-files.json
 @@ -2,6 +2,31 @@
@@ -58,13 +58,16 @@ index 79166ce..a435f0f 100644
      "electron/hostContext.cjs",
      "electron/jaRomaji.cjs",
      "electron/libraryPayload.cjs",
-@@ -715,6 +741,7 @@
+@@ -715,6 +741,10 @@
      "src/web/webEngine.js",
      "vite.config.js",
      "vite.web.config.js",
 -    "web.html"
 +    "web.html",
-+    "src/services/newSongs.js"
++    "src/services/newSongs.js",
++    "src/services/bandMoments.js",
++    "src/pages/generate/edit/BandLane.jsx",
++    "shared/bandMoments.js"
    ]
  }
 diff --git a/electron/appUpdates.cjs b/electron/appUpdates.cjs
@@ -1777,7 +1780,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..9a2732a 100644
+index d91adb4..43bd6e5 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -1785,7 +1788,7 @@ index d91adb4..9a2732a 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.3.0",
++  "version": "0.3.1",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -1793,12 +1796,12 @@ index d91adb4..9a2732a 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.3.0",
++      "version": "0.3.1",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..85ba896 100644
+index 81301b9..b2c53e0 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -1807,7 +1810,7 @@ index 81301b9..85ba896 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.3.0",
++  "version": "0.3.1",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -1837,19 +1840,20 @@ index 81301b9..85ba896 100644
        "shared/generatedVersion.js",
        "shared/chartProvenance.js",
        "shared/finalSlots.js",
-@@ -163,6 +164,10 @@
+@@ -163,6 +164,11 @@
        "shared/takeMerge.js",
        "shared/songIni.js",
        "shared/jaLyrics.js",
 +      "shared/lyricText.js",
 +      "shared/chartRating.js",
++      "shared/bandMoments.js",
 +      "shared/startRoom.js",
 +      "shared/chartStyle.js",
        "shared/chartMidi.js",
        "shared/vocalsExport.js",
        "shared/stemSplit.js",
 diff --git a/scripts/assert-package-contents.cjs b/scripts/assert-package-contents.cjs
-index affc85f..61c92a9 100644
+index affc85f..53f97b3 100644
 --- a/scripts/assert-package-contents.cjs
 +++ b/scripts/assert-package-contents.cjs
 @@ -179,6 +179,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
@@ -1860,12 +1864,13 @@ index affc85f..61c92a9 100644
      "shared/generatedVersion.js",
      "shared/chartProvenance.js",
      "shared/finalSlots.js",
-@@ -191,6 +192,10 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
+@@ -191,6 +192,11 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
      "shared/partTracks.js",
      "shared/songIni.js",
      "shared/jaLyrics.js",
 +    "shared/lyricText.js",
 +    "shared/chartRating.js",
++    "shared/bandMoments.js",
 +    "shared/startRoom.js",
 +    "shared/chartStyle.js",
      "shared/chartMidi.js",
@@ -2354,6 +2359,123 @@ index e6d1ade..6cd98e7 100644
    for (const [label, executable] of [["Bundled Node", nodeExe], ["Electron-as-node", electronExe]]) {
      if (!fs.existsSync(executable)) throw new Error(`${label} executable is missing: ${executable}`);
    }
+diff --git a/shared/bandMoments.js b/shared/bandMoments.js
+new file mode 100644
+index 0000000..dd85c34
+--- /dev/null
++++ b/shared/bandMoments.js
+@@ -0,0 +1,111 @@
++// Where Guitar Hero shows band moments in a song: up to three, two bars each,
++// on the choruses first and then the busiest places. The edited launcher picks
++// them when it adds the song (song_rating.h, BandMoments): change both.
++import { readTrack } from "./chartStyle.js";
++import { chartTiming, partSectionName, sectionBody, tickToMs } from "./partTracks.js";
++
++const firstFrom = (list, value) => {
++  let low = 0;
++  let high = list.length;
++  while (low < high) {
++    const middle = (low + high) >> 1;
++    if (list[middle] < value) low = middle + 1;
++    else high = middle;
++  }
++  return low;
++};
++
++/** A song's own band moments, as it keeps them ("12.5-16.5 45-49", seconds of the song): a list,
++ * empty for none, or null where the launcher places them. */
++export function readMoments(text) {
++  const value = String(text || "").trim();
++  if (!value) return null;
++  if (value === "none") return [];
++  const list = value.split(/\s+/).map((item) => item.match(/^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/))
++    .filter((found) => found && Number(found[2]) > Number(found[1])).map((found) => ({ start: Number(found[1]), end: Number(found[2]) }));
++  return list.length ? list : null;
++}
++
++export const writeMoments = (list) => (list
++  ? joined(list).map(({ start, end }) => `${Math.round(start * 1000) / 1000}-${Math.round(end * 1000) / 1000}`).join(" ") || "none"
++  : "");
++
++/** In order, with ones that touch made one. */
++export function joined(list) {
++  const out = [];
++  for (const { start, end } of [...list].sort((a, b) => a.start - b.start)) {
++    const last = out.at(-1);
++    if (last && start <= last.end) last.end = Math.max(last.end, end);
++    else if (end > start) out.push({ start: Math.max(0, start), end });
++  }
++  return out;
++}
++
++/** song.ini's band_moments, for the launcher: "none", or "12500-16500,45000-49000" in ms of the chart. */
++export function iniMoments(text, leadInMs = 0) {
++  const list = readMoments(text);
++  if (!list) return "";
++  return list.map(({ start, end }) => `${Math.round(start * 1000 + leadInMs)}-${Math.round(end * 1000 + leadInMs)}`).join(",") || "none";
++}
++
++/** All in ms: `beats`, the choruses' starts, and each part's note times. Returns [{ at, length }]. */
++export function placeMoments(beats, choruses, parts) {
++  const out = [];
++  if (beats.length < 48 || !parts.length) return out;
++  const busy = (a, b) => Math.min(...parts.map((notes) => firstFrom(notes, b) - firstFrom(notes, a)));
++  const add = (beat) => {
++    let count = 8;
++    while (count > 2 && beat + count < beats.length && beats[beat + count] - beats[beat] > 4500) count /= 2;
++    if (beat + count >= beats.length) return;
++    const at = beats[beat];
++    const end = beats[beat + count];
++    if (busy(at, end) < 3 || out.some((other) => Math.abs(other.at - at) < 30000)) return;
++    out.push({ at, length: end - at });
++  };
++  for (const start of choruses) {
++    if (out.length === 3) break;
++    const beat = firstFrom(beats, Math.floor(Math.max(0, start - 60)));
++    if (beat < beats.length) add(beat);
++  }
++  if (out.length < 2) {
++    const places = [];
++    for (let beat = 16; beat + 8 < beats.length; beat += 4) places.push([-busy(beats[beat], beats[beat + 8]), beat]);
++    places.sort((a, b) => a[0] - b[0]);
++    for (const [, beat] of places) {
++      if (out.length >= 2) break;
++      add(beat);
++    }
++  }
++  return out.sort((a, b) => a.at - b.at);
++}
++
++/** The band moments of a whole song's .chart text, every part in it. */
++export function chartMoments(text, durationSec = 0) {
++  const timing = chartTiming(text);
++  const at = (tick) => tickToMs(timing, tick);
++  const parts = [];
++  let last = 0;
++  for (const part of ["guitar", "bass", "drums"]) {
++    for (const difficulty of ["expert", "hard", "medium", "easy"]) {
++      const body = sectionBody(text, partSectionName(part, difficulty));
++      if (!body?.some((line) => /=\s*N\s/.test(line))) continue;
++      const ticks = part === "drums"
++        ? [...new Set(body.map((line) => line.match(/^\s*(\d+)\s*=\s*N\s+(\d+)\s/)).filter((note) => note && (Number(note[2]) <= 5 || Number(note[2]) === 32)).map((note) => Number(note[1])))].sort((a, b) => a - b)
++        : readTrack(body).notes.map((note) => note.tick);
++      if (!ticks.length) continue;
++      parts.push(ticks.map(at));
++      last = Math.max(last, ticks.at(-1));
++      break;
++    }
++  }
++  const end = Math.max(durationSec * 1000, at(last) + 3000);
++  const beats = at(0) >= 1 ? [0] : [];
++  for (let tick = 0; beats.length < 100000; tick += timing.resolution) {
++    const ms = at(tick);
++    if (ms > end) break;
++    if (Math.round(ms) >= 0) beats.push(Math.round(ms));
++  }
++  const choruses = (sectionBody(text, "Events") || []).map((line) => line.match(/^\s*(\d+)\s*=\s*E\s+"\[?(?:section|prc)[ _](.*?)\]?"\s*$/i))
++    .filter((event) => event && /chorus/i.test(event[2]) && !/pre/i.test(event[2])).map((event) => at(Number(event[1])));
++  return placeMoments(beats, choruses, parts);
++}
 diff --git a/shared/chartProvenance.js b/shared/chartProvenance.js
 index 572114d..ed2d7ac 100644
 --- a/shared/chartProvenance.js
@@ -3515,18 +3637,19 @@ index 0000000..03b1af7
 +  return lines.map((line) => `  ${line.tick} = ${line.text}`);
 +}
 diff --git a/shared/songIni.js b/shared/songIni.js
-index 34ec7bd..3a77bd9 100644
+index 34ec7bd..4b171e5 100644
 --- a/shared/songIni.js
 +++ b/shared/songIni.js
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,8 @@
  // (CommonJS dynamic import) and the browser export, so both write the same
  // bytes for the same chart.
  
++import { iniMoments } from "./bandMoments.js";
 +import { ratePart, tierOf } from "./chartRating.js";
  import { chartDifficulties } from "./chartProvenance.js";
  
  // Lite charts say so in the loading phrase, so they aren't taken for
-@@ -61,6 +62,16 @@ function importedTiers(meta, { parts = {}, chartText = "" } = {}) {
+@@ -61,6 +63,16 @@ function importedTiers(meta, { parts = {}, chartText = "" } = {}) {
    });
  }
  
@@ -3543,7 +3666,7 @@ index 34ec7bd..3a77bd9 100644
  export function buildSongIni(meta, resources = {}) {
    const lines = ["[song]"];
    const iniValue = (value) => String(value ?? "").replace(/\r\n?|[\n\u2028\u2029]/g, " ").trim();
-@@ -78,9 +89,14 @@ export function buildSongIni(meta, resources = {}) {
+@@ -78,9 +90,14 @@ export function buildSongIni(meta, resources = {}) {
      ["autochart_generated_drums", meta.autochart_generated_drums],
      ["autochart_generated_bass", meta.autochart_generated_bass],
      ["autochart_generated_vocals", meta.autochart_generated_vocals],
@@ -3551,14 +3674,14 @@ index 34ec7bd..3a77bd9 100644
      ["autochart_generator", meta.autochart_generator],
      // Marks the folder as an Autochart export so a later export may replace it.
 +    // Read by the edited Guitar Hero launcher, which places them otherwise.
-+    ["band_moments", meta.bandMoments === "none" ? "none" : ""],
++    ["band_moments", iniMoments(meta.bandMoments, resources.leadInMs || 0)],
      ["autochart_export", "1"],
 +    // The silence the audio was given in front, for saving over this song later.
 +    ["autochart_lead_in", resources.leadInMs > 0 ? Math.round(resources.leadInMs) : ""],
      ["loading_phrase", meta.autochart_ai_generated === "true" ? aiLoadingPhrase(meta) : ""],
      // Drums are 4-lane pro: the games read the cymbal marks only with this.
      ["pro_drums", resources.proDrums ? "True" : ""],
-@@ -93,6 +109,7 @@ export function buildSongIni(meta, resources = {}) {
+@@ -93,6 +110,7 @@ export function buildSongIni(meta, resources = {}) {
      // chart has no honest tier, so only an imported song's own go out, and the
      // games fall back to their "unset" display for the rest.
      ...importedTiers(meta, resources),
@@ -6390,6 +6513,225 @@ index 57fe7a1..cdad82b 100644
          <div className="queue-action-row">
            <button
              type="button"
+diff --git a/src/pages/generate/drums/DrumRoll.jsx b/src/pages/generate/drums/DrumRoll.jsx
+index 24a8a69..fe2c05e 100644
+--- a/src/pages/generate/drums/DrumRoll.jsx
++++ b/src/pages/generate/drums/DrumRoll.jsx
+@@ -1,3 +1,5 @@
++import { useBandMoments } from "../../../services/bandMoments.js";
++import { BAND_H, BandLabel, BandLane } from "../edit/BandLane.jsx";
+ import { useCallback, useEffect, useMemo, useRef } from "react";
+ import useAppTheme from "../../../hooks/useAppTheme.js";
+ import { DRUM_COLORS, KICK_COLOR } from "../../../data/notePalette.js";
+@@ -291,7 +293,8 @@ function layoutFor(rowH) {
+   const rulerH = SECTION_ROW_H + BAR_ROW_H;
+   const noteAreaH = rowH * 5;
+   const spY = rulerH + noteAreaH;
+-  const editorH = spY + STRIP_H * STRIPS.length;
++  const bandY = spY + STRIP_H * STRIPS.length;
++  const editorH = bandY + BAND_H;
+   const laneH = rowH + 4;
+   const noteW = Math.round(laneH * 0.36);
+   return {
+@@ -300,6 +303,7 @@ function layoutFor(rowH) {
+     noteAreaH,
+     spY,
+     editorH,
++    bandY,
+     totalH: editorH + SCROLLBAR_H,
+     stripY: (index) => spY + index * STRIP_H,
+     // Full size of the kick and the least it shrinks to (the pads' are the
+@@ -336,6 +340,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom
+   const stripNotesRef = useRef(stripNotes);
+   stripNotesRef.current = stripNotes;
+   const doc = ed.doc;
++  const band = useBandMoments(project.songId, doc, Number(project.audioLeadInSeconds) || 0);
+   const {
+     pxPerBeat, pxPerTick, layout, rootRef, containerRef, canvasRef, scrollLeftRef, pxPerBeatRef, layoutRef,
+     drawRef, scheduleDraw, onScroll, toLocal,
+@@ -1361,7 +1366,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom
+ 
+   return (
+     <div className="piano-roll drum-roll-editor" ref={rootRef}>
+-      <div className="piano-roll-side" aria-hidden="true">
++      <div className="piano-roll-side">
+         <div className="pr-ruler-spacer" style={{ height: layout.rulerH }} />
+         {DRUM_ROWS.map((lane) => (
+           <div key={lane} className={"pr-lane-label" + (lane === "kick" ? " is-bar" : "")} style={{ height: layout.rowH, "--lane": rowColor(lane) }}>
+@@ -1371,6 +1376,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom
+         {STRIPS.map((strip) => (
+           <div key={strip.id} className={"pr-strip-label" + (stripNotes ? " is-dim" : "")} style={{ height: STRIP_H, color: strip.color }}>{strip.label}</div>
+         ))}
++        <BandLabel band={band} />
+       </div>
+       <div className="piano-roll-scroll" ref={containerRef} onScroll={onScroll}>
+         <div className="piano-roll-content" style={{ width: contentWidth, height: layout.totalH }}>
+@@ -1385,6 +1391,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom
+             onDoubleClick={onDoubleClick}
+             onContextMenu={(e) => e.preventDefault()}
+           />
++          <BandLane band={band} doc={doc} pxPerTick={pxPerTick} top={layout.bandY} still={ed.tab === "regen" || !ed.editable} />
+         </div>
+       </div>
+     </div>
+diff --git a/src/pages/generate/edit/BandLane.jsx b/src/pages/generate/edit/BandLane.jsx
+new file mode 100644
+index 0000000..efe4b2a
+--- /dev/null
++++ b/src/pages/generate/edit/BandLane.jsx
+@@ -0,0 +1,93 @@
++// The strip of band moments under the guitar, bass and drums rolls. They belong
++// to the whole song, so every part shows the same ones. It takes blocks as the
++// Star Power strip does: drag to add, move or stretch, right-click to remove.
++import { useRef, useState } from "react";
++import { createPortal } from "react-dom";
++
++export const BAND_H = 20;
++
++export function BandLabel({ band }) {
++  if (!band.placed) return <div className="pr-strip-label is-band" style={{ height: BAND_H }} title="Band moments">BAND</div>;
++  return (
++    <button type="button" className="pr-strip-label is-band" style={{ height: BAND_H }} onClick={() => band.save(null)}
++      aria-label="Place band moments automatically again" title="Click to place them automatically again">BAND</button>
++  );
++}
++
++export function BandLane({ band, doc, pxPerTick, top, still = false }) {
++  const lane = useRef(null);
++  const drag = useRef(null);
++  const [held, setHeld] = useState(null); // { index (-1: a new one), start, end } in ticks
++  const [tip, setTip] = useState(null);
++  if (!band.ready) return null;
++  const beat = doc.resolution || 192;
++  const ticks = band.moments.map(({ start, end }) => ({ start: Math.round(doc.tempoMap.secondsToTick(start)), end: Math.round(doc.tempoMap.secondsToTick(end)) }));
++  const tickAt = (event) => Math.max(0, (event.clientX - lane.current.getBoundingClientRect().left) / pxPerTick);
++  const toBeat = (tick) => Math.max(0, Math.round(tick / beat) * beat);
++  const save = (list) => band.save(list.map(({ start, end }) => ({ start: doc.tempoMap.tickToSeconds(start), end: doc.tempoMap.tickToSeconds(end) })));
++
++  const down = (event) => {
++    if (still || (event.button !== 0 && event.button !== 2)) return;
++    const index = Number(event.target.closest("i")?.dataset.index ?? -1);
++    if (event.button === 2) {
++      if (index >= 0) save(ticks.filter((_, i) => i !== index));
++      setTip(null);
++      return;
++    }
++    lane.current.setPointerCapture(event.pointerId);
++    const at = tickAt(event);
++    const edge = event.target.dataset.edge || "";
++    const was = index >= 0 ? ticks[index] : { start: Math.floor(at / beat) * beat, end: Math.floor(at / beat) * beat };
++    drag.current = { index, edge, at, was, now: was };
++    setTip(null);
++  };
++  const move = (event) => {
++    const held = drag.current;
++    if (!held) {
++      setTip({ x: event.clientX, y: lane.current.getBoundingClientRect().top });
++      return;
++    }
++    const at = tickAt(event);
++    const { was } = held;
++    let now;
++    if (held.index < 0) now = { start: Math.min(was.start, toBeat(at)), end: Math.max(was.start, toBeat(at)) };
++    else if (held.edge === "start") now = { start: Math.min(toBeat(at), was.end - beat), end: was.end };
++    else if (held.edge === "end") now = { start: was.start, end: Math.max(toBeat(at), was.start + beat) };
++    else {
++      const start = toBeat(was.start + at - held.at);
++      now = { start, end: start + was.end - was.start };
++    }
++    held.now = now;
++    setHeld({ index: held.index, ...now });
++  };
++  const up = () => {
++    const done = drag.current;
++    drag.current = null;
++    setHeld(null);
++    if (!done || done.now.end <= done.now.start || (done.now.start === done.was.start && done.now.end === done.was.end)) return;
++    save(done.index < 0 ? [...ticks, done.now] : ticks.map((item, i) => (i === done.index ? done.now : item)));
++  };
++  const cancel = () => {
++    drag.current = null;
++    setHeld(null);
++  };
++  const place = ({ start, end }) => ({ left: start * pxPerTick, width: Math.max(4, (end - start) * pxPerTick) });
++
++  return (
++    <>
++      <div ref={lane} className={"band-lane" + (still ? " is-still" : "")} style={{ top }} role="group" aria-label="Band moments"
++        onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onPointerLeave={() => setTip(null)} onContextMenu={(event) => event.preventDefault()}>
++        {ticks.map((item, index) => (
++          <i key={index} data-index={index} className={held?.index === index ? "is-held" : ""} style={place(held?.index === index ? held : item)}>
++            <u data-edge="start" /><u data-edge="end" />
++          </i>
++        ))}
++        {held?.index === -1 && held.end > held.start && <i className="is-new" style={place(held)} />}
++      </div>
++      {tip && createPortal(
++        <div className="band-tip" style={{ left: tip.x, top: tip.y }}><b>Band moment</b>Exclusive to Guitar Hero: Warriors of Rock Ultimate Edition</div>,
++        document.fullscreenElement || document.querySelector(".ac-app") || document.body
++      )}
++    </>
++  );
++}
+diff --git a/src/pages/generate/edit/PianoRollEditor.jsx b/src/pages/generate/edit/PianoRollEditor.jsx
+index 0b217e4..473c293 100644
+--- a/src/pages/generate/edit/PianoRollEditor.jsx
++++ b/src/pages/generate/edit/PianoRollEditor.jsx
+@@ -29,6 +29,9 @@ import { alpha, drawRoundRect, drawStemWave, mixWithWhite } from "../../../highw
+ import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
+ import { GHOST_ALPHA, PASTE_ALPHA } from "../../../highway/drumPick.js";
+ 
++import { useBandMoments } from "../../../services/bandMoments.js";
++import { BAND_H, BandLabel, BandLane } from "./BandLane.jsx";
++
+ const NO_MARKS = [];
+ 
+ // Canvas-based piano roll. The editor doc (ticks) is the source of truth; this
+@@ -110,8 +113,9 @@ function layoutFor(laneH) {
+     noteAreaH,
+     spY,
+     soloY,
+-    editorH: soloY + SOLO_H,
+-    totalH: soloY + SOLO_H + SCROLLBAR_H,
++    editorH: soloY + SOLO_H + BAND_H,
++    bandY: soloY + SOLO_H,
++    totalH: soloY + SOLO_H + BAND_H + SCROLLBAR_H,
+     headH: Math.round(laneH * 0.62),
+     noteW: Math.round(laneH * 0.36),
+     tailH: Math.round(laneH * 0.22),
+@@ -255,6 +259,7 @@ export default function PianoRollEditor({
+     apiRef,
+     onViewChange,
+   });
++  const band = useBandMoments(project.songId, doc, Number(project.audioLeadInSeconds) || 0);
+   const dragRef = useRef(null);
+   const hoverRef = useRef(null);
+   const pointerRef = useRef(null);
+@@ -1331,7 +1336,7 @@ export default function PianoRollEditor({
+ 
+   return (
+     <div className="piano-roll" ref={rootRef}>
+-      <div className="piano-roll-side" aria-hidden="true">
++      <div className="piano-roll-side">
+         <div className="pr-ruler-spacer" style={{ height: layout.rulerH }} />
+         {["G", "R", "Y", "B", "O"].map((label, lane) => (
+           <div key={label} className="pr-lane-label" style={{ height: layout.laneH, "--lane": LANE_COLORS[lane] }}>
+@@ -1343,6 +1348,7 @@ export default function PianoRollEditor({
+         </div>
+         <div className={"pr-strip-label" + (spNote ? " is-dim" : "")} style={{ height: SP_H, color: SP_COLOR }}>SP</div>
+         <div className={"pr-strip-label" + (soloNote ? " is-dim" : "")} style={{ height: SOLO_H, color: SOLO_COLOR }}>SOLO</div>
++        <BandLabel band={band} />
+       </div>
+       <div className="piano-roll-scroll" ref={containerRef} onScroll={onScroll}>
+         <div className="piano-roll-content" style={{ width: contentWidth, height: layout.totalH }}>
+@@ -1356,6 +1362,7 @@ export default function PianoRollEditor({
+             onPointerLeave={onPointerLeave}
+             onContextMenu={(e) => e.preventDefault()}
+           />
++          <BandLane band={band} doc={doc} pxPerTick={pxPerTick} top={layout.bandY} still={mode === "regen"} />
+         </div>
+       </div>
+     </div>
 diff --git a/src/pages/studio/DensityChips.jsx b/src/pages/studio/DensityChips.jsx
 new file mode 100644
 index 0000000..754fc42
@@ -6546,17 +6888,23 @@ index 0000000..39056a8
 +}
 diff --git a/src/pages/studio/Preview.jsx b/src/pages/studio/Preview.jsx
 new file mode 100644
-index 0000000..e23c2a1
+index 0000000..125eb5d
 --- /dev/null
 +++ b/src/pages/studio/Preview.jsx
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,149 @@
 +import { useEffect, useRef } from "react";
 +import { readTrack, techniques } from "../../../shared/chartStyle.js";
++import { TRACK_BY_DIFFICULTY } from "../../../shared/partTracks.js";
++import { parseChart } from "../../lib/chart/parseChart.js";
++import { buildPlayableTrack } from "../../lib/chart/tempoMap.js";
++import { computeBeatGrid } from "../../highway/beatGrid.js";
++import { createHighwayRenderer } from "../../highway/createHighwayRenderer.js";
++import { advanceVisualNotes, rearmVisualNotes } from "../../highway/GameEngine.js";
++import { highwayClassic, highwayTilt, useHighwaySettings } from "../../highway/HighwaySettingsMenu.jsx";
++import { annotateNotes, markStarNotes, resolveStarPhrases } from "../../highway/noteFlags.js";
++import { replaceTrack } from "./chartData.js";
 +
-+const COLORS = ["#21d07a", "#e2464a", "#f2c531", "#3a8ee6", "#f08a3c"];
-+const OPEN_COLOR = "#a36be0";
 +export const WINDOW_SECONDS = 4;
-+const HEIGHT = 420;
 +
 +/** Notes ready to draw: seconds, frets, tail end and how each is hit. */
 +export function drawable(body, resolution, secondsAt) {
@@ -6576,88 +6924,103 @@ index 0000000..e23c2a1
 +  };
 +}
 +
-+// One highway seen from above: time runs upward from the strike line.
-+export function Highway({ chart, from, label }) {
-+  const canvas = useRef(null);
++/** One guitar track of a chart as the highway plays it, with `body` for its notes. */
++export function playable(chartText, section, body) {
++  try {
++    const difficulty = Object.keys(TRACK_BY_DIFFICULTY).find((level) => TRACK_BY_DIFFICULTY[level] === section) || "expert";
++    return buildPlayableTrack(parseChart(replaceTrack(chartText, section, body)), difficulty);
++  } catch (error) {
++    console.warn("[studio] Couldn't draw the chart", error);
++    return null;
++  }
++}
++
++function load(board, track) {
++  const { renderer } = board;
++  const power = resolveStarPhrases(track.starPower, track.tempoMap);
++  const notes = track.notes.map((note, index) => ({ ...note, index, frets: [...(note.frets || [])], judged: false, result: null, visualHeld: false }));
++  annotateNotes(notes, track.song?.resolution || 192);
++  markStarNotes(notes, power);
++  const grid = computeBeatGrid(track.tempoMap, track.song?.resolution || 192, notes.at(-1)?.endTime || 0);
++  renderer.setNotes(notes);
++  renderer.setBeatTimes(grid.times, grid.strengths);
++  renderer.setStarPhrases(power);
++  renderer.setSoloPhrases(track.solos || []);
++  board.notes = notes;
++  board.cursor = 0;
++  board.last = null;
++}
++
++function draw(board, at) {
++  if (!board.notes) return;
++  if (board.last === null || at < board.last || at > board.last + 0.75) board.cursor = rearmVisualNotes(board.notes, at, board.renderer);
++  board.last = at;
++  board.cursor = advanceVisualNotes(board.notes, board.cursor, at, board.renderer);
++  board.renderer.draw(at);
++}
++
++// The song editor's 3D highway, one a side: `tracks` is [{ name, track }].
++export function Highways({ tracks, from }) {
++  const canvases = useRef([]);
++  const boards = useRef([]);
++  const at = useRef(from);
++  at.current = from;
++  const { tilt } = useHighwaySettings();
++  const look = highwayClassic() ? "classic" : "webgl";
++
 +  useEffect(() => {
-+    const node = canvas.current;
-+    const context = node?.getContext("2d");
-+    if (!context) return;
-+    const width = node.clientWidth || 260;
-+    const ratio = window.devicePixelRatio || 1;
-+    node.width = width * ratio;
-+    node.height = HEIGHT * ratio;
-+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-+    context.fillStyle = "#14161f";
-+    context.fillRect(0, 0, width, HEIGHT);
-+    const lane = width / 5;
-+    const x = (fret) => lane * fret + lane / 2;
-+    const strike = HEIGHT - 34;
-+    const y = (at) => strike - ((at - from) / WINDOW_SECONDS) * (strike - 10);
-+    for (const [a, b] of chart.power) {
-+      if (b < from || a > from + WINDOW_SECONDS) continue;
-+      context.fillStyle = "rgba(90,200,255,.16)";
-+      context.fillRect(0, y(b), width, Math.max(2, y(a) - y(b)));
-+    }
-+    context.strokeStyle = "rgba(255,255,255,.12)";
-+    context.lineWidth = 1;
-+    for (let fret = 0; fret < 5; fret++) {
-+      context.beginPath();
-+      context.moveTo(x(fret), 0);
-+      context.lineTo(x(fret), HEIGHT);
-+      context.stroke();
-+      context.beginPath();
-+      context.arc(x(fret), strike, 13, 0, Math.PI * 2);
-+      context.strokeStyle = COLORS[fret];
-+      context.stroke();
-+      context.strokeStyle = "rgba(255,255,255,.12)";
-+    }
-+    const visible = chart.notes.filter((note) => note.at <= from + WINDOW_SECONDS
-+      && Math.max(note.at, ...note.frets.map((item) => item.end)) >= from - 0.15);
-+    for (const note of visible) {
-+      for (const { fret, end } of note.frets) {
-+        if (!end) continue;
-+        context.fillStyle = fret === 7 ? OPEN_COLOR : COLORS[fret];
-+        const top = y(end);
-+        const bottom = Math.min(strike, y(note.at));
-+        if (bottom > top) context.fillRect(fret === 7 ? width / 2 - 4 : x(fret) - 4, top, 8, bottom - top);
++    const quiet = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
++    boards.current = canvases.current.map((canvas) => {
++      const renderer = createHighwayRenderer(canvas, { zMax: highwayTilt(), effectProfile: "lite" });
++      renderer.setInstrument("guitar");
++      renderer.setReduceMotion(quiet);
++      renderer.resize();
++      return { renderer, notes: null, cursor: 0, last: null };
++    });
++    const resize = new ResizeObserver(() => {
++      for (const board of boards.current) {
++        board.renderer.resize();
++        draw(board, at.current);
 +      }
-+      const py = y(note.at);
-+      if (py > HEIGHT + 12) continue;
-+      for (const { fret } of note.frets) {
-+        if (fret === 7) {
-+          context.fillStyle = OPEN_COLOR;
-+          context.fillRect(6, py - 5, width - 12, 10);
-+          if (note.how !== "strum") {
-+            context.fillStyle = "#fff";
-+            context.fillRect(6, py - 1.5, width - 12, 3);
-+          }
-+          continue;
-+        }
-+        context.beginPath();
-+        context.ellipse(x(fret), py, 15, 10, 0, 0, Math.PI * 2);
-+        context.fillStyle = note.how === "tap" ? "#14161f" : COLORS[fret];
-+        context.fill();
-+        if (note.how === "tap") {
-+          context.lineWidth = 4;
-+          context.strokeStyle = COLORS[fret];
-+          context.stroke();
-+          context.lineWidth = 1;
-+        }
-+        if (note.how !== "strum") {
-+          context.beginPath();
-+          context.ellipse(x(fret), py, 6, 4, 0, 0, Math.PI * 2);
-+          context.fillStyle = "#fff";
-+          context.fill();
-+        }
-+      }
++    });
++    canvases.current.forEach((canvas) => resize.observe(canvas.parentElement));
++    return () => {
++      resize.disconnect();
++      for (const board of boards.current) board.renderer.dispose?.();
++      boards.current = [];
++    };
++  }, [look]);
++
++  useEffect(() => {
++    boards.current.forEach((board, i) => {
++      if (!tracks[i].track) return;
++      load(board, tracks[i].track);
++      draw(board, at.current);
++    });
++  }, [tracks, look]);
++
++  useEffect(() => {
++    for (const board of boards.current) {
++      board.renderer.setPerspective(tilt);
++      draw(board, at.current);
 +    }
-+  }, [chart, from]);
++  }, [tilt]);
++
++  useEffect(() => {
++    for (const board of boards.current) draw(board, from);
++  }, [from]);
++
 +  return (
-+    <figure className="studio-highway">
-+      <figcaption>{label}</figcaption>
-+      <canvas ref={canvas} style={{ height: HEIGHT }} role="img" aria-label={`${label} chart preview`} />
-+    </figure>
++    <div className="highway-wrap">
++      <div className="joined-highway-grid is-side" style={{ "--joined-count": tracks.length }}>
++        {tracks.map(({ name }, i) => (
++          <div key={name} className="joined-highway-slot">
++            <canvas key={look} ref={(node) => { if (node) canvases.current[i] = node; }} className="joined-highway-canvas" role="img" aria-label={`${name}: the chart`} />
++            <div className="joined-highway-label"><span className="joined-highway-name">{name}</span></div>
++          </div>
++        ))}
++      </div>
++    </div>
 +  );
 +}
 +
@@ -6680,10 +7043,10 @@ index 0000000..e23c2a1
 +}
 diff --git a/src/pages/studio/Studio.jsx b/src/pages/studio/Studio.jsx
 new file mode 100644
-index 0000000..af9e869
+index 0000000..a73e68f
 --- /dev/null
 +++ b/src/pages/studio/Studio.jsx
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,339 @@
 +// Change playing style: pick a song, pick how it should play, watch it beside the
 +// original, and save it as a new "(styled)" take. Everything else is under More.
 +
@@ -6700,7 +7063,7 @@ index 0000000..af9e869
 +import { CHECKS } from "./presets.js";
 +import { FineTune, StyleCards } from "./StyleCards.jsx";
 +import { guitarTakes, takeTrack } from "./chartData.js";
-+import { Density, Highway, WINDOW_SECONDS, drawable } from "./Preview.jsx";
++import { Density, Highways, WINDOW_SECONDS, drawable, playable } from "./Preview.jsx";
 +import { PAGES } from "./pages.js";
 +import { WORDS } from "./words.js";
 +import "./studio.css";
@@ -6765,6 +7128,10 @@ index 0000000..af9e869
 +  const styled = useMemo(() => (track ? styleTrack(track.body, picked.style, info) : null), [track, picked, info]);
 +  const before = useMemo(() => (track ? drawable(track.body, info.resolution, info.secondsAt) : null), [track, info]);
 +  const after = useMemo(() => (styled ? drawable(styled, info.resolution, info.secondsAt) : null), [styled, info]);
++  // The same two, on the app's own highway.
++  const original = useMemo(() => (track ? playable(take.chart.text, track.section, track.body) : null), [take, track]);
++  const restyled = useMemo(() => (styled ? playable(take.chart.text, track.section, styled) : null), [take, track, styled]);
++  const shownTracks = useMemo(() => [{ name: "Before", track: original }, { name: "After", track: restyled }], [original, restyled]);
 +  const stats = useMemo(() => (styled ? [trackStats(track.body, info), trackStats(styled, info)] : null), [track, styled, info]);
 +  const checks = useMemo(() => (styled ? checkTrack(styled, info) : []), [styled, info]);
 +  const length = Math.max(WINDOW_SECONDS, (before?.notes.at(-1)?.at || 0) + 2);
@@ -6994,8 +7361,7 @@ index 0000000..af9e869
 +
 +              <section className="studio-watch">
 +                <div className="studio-compare">
-+                  <Highway chart={before} from={from} label="Before" />
-+                  <Highway chart={after} from={from} label="After" />
++                  <Highways tracks={shownTracks} from={from} playing={playing} />
 +                </div>
 +                <Density chart={after} length={length} from={from} onSeek={seek} />
 +                <div className="studio-transport">
@@ -7022,7 +7388,7 @@ index 0000000..af9e869
 +}
 diff --git a/src/pages/studio/StyleCards.jsx b/src/pages/studio/StyleCards.jsx
 new file mode 100644
-index 0000000..dc0cbaa
+index 0000000..21cc3d5
 --- /dev/null
 +++ b/src/pages/studio/StyleCards.jsx
 @@ -0,0 +1,54 @@
@@ -7076,7 +7442,7 @@ index 0000000..dc0cbaa
 +      {items.map((control) => (
 +        <Setting key={control.id} control={control} value={style[control.id]} disabled={disabled} onChange={(value) => onChange({ ...style, mix: "no", [control.id]: value })} />
 +      ))}
-+      {group === "Star Power" && <p className="fine-help"><b>Band moments</b> are placed for you in Guitar Hero: up to three a song, on the choruses first.</p>}
++      {group === "Star Power" && <p className="fine-help"><b>Band moments</b> are placed for you in Guitar Hero. Move them in the song editor, on the Band strip.</p>}
 +    </div>
 +  );
 +}
@@ -7803,10 +8169,10 @@ index 0000000..c9c5e8f
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..2b30b94
+index 0000000..65ad508
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,257 @@
 +/* ALT's own pages: one quiet look. Colour only ever means a state or a fret. */
 +.flow, .studio, .sheet { --done: #4fbf7a; --ready: var(--orange); --busy: #5aa9f0; --help: #e9a24b; --todo: var(--text-faint); --line: var(--border-soft); }
 +.flow { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; gap: 18px; padding: 28px 36px 0; box-sizing: border-box; color: var(--text); overflow: hidden; }
@@ -7968,14 +8334,12 @@ index 0000000..2b30b94
 +.studio-empty svg { width: 44px; height: 44px; color: var(--text-faint); }
 +.studio-empty b { color: var(--text); font-size: 18px; }
 +.studio-version { max-width: 180px; height: 34px; margin-left: 6px; padding: 0 10px; border-radius: 10px; border: 0; background: var(--surface-2); color: var(--text); }
-+.studio-work { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 32px; }
++.studio-work { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(380px, 1fr); gap: 28px; }
 +.studio-choose { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 18px; padding: 0 4px 20px; }
 +.studio-choose > * { flex: none; }
 +.studio-watch { min-height: 0; overflow: auto; }
-+.studio-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-+.studio-highway { margin: 0; }
-+.studio-highway figcaption { margin-bottom: 6px; color: var(--text-dim); font-size: 13px; text-align: center; }
-+.studio-highway canvas { display: block; width: 100%; border-radius: 12px; }
++.studio-compare .highway-wrap { height: min(52vh, 480px); min-height: 300px; display: flex; }
++.studio-compare .joined-highway-label { top: 12px; }
 +.studio-density { position: relative; display: flex; align-items: flex-end; gap: 1px; width: 100%; height: 34px; margin: 12px 0 8px; padding: 0; border: 0; background: var(--surface); border-radius: 8px; cursor: pointer; overflow: hidden; }
 +.studio-density i { flex: 1; background: var(--text-faint); }
 +.studio-density span { position: absolute; top: 0; bottom: 0; min-width: 3px; background: color-mix(in srgb, var(--ready) 50%, transparent); }
@@ -8065,6 +8429,7 @@ index 0000000..2b30b94
 +.songs-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 +.songs-bar .flow-state { flex: 1; min-width: 0; } .songs-bar .flow-chips { margin-top: 0; }
 +.songs-from .icon-button { padding: 8px; background: none; } .songs-from .icon-button svg { color: var(--text-dim); }
++.studio-choose [role="tablist"] { gap: 16px; flex-wrap: nowrap; }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
 index 0000000..35cb1cb
@@ -8220,6 +8585,64 @@ index 0000000..30f341e
 +  } catch {
 +    return 0;
 +  }
++}
+diff --git a/src/services/bandMoments.js b/src/services/bandMoments.js
+new file mode 100644
+index 0000000..1c4f7ee
+--- /dev/null
++++ b/src/services/bandMoments.js
+@@ -0,0 +1,52 @@
++// A song's band moments, for the editors' Band strip: the ones placed by hand
++// (meta.bandMoments), else those the launcher will place. In seconds.
++import { useCallback, useEffect, useMemo, useState } from "react";
++import { chartMoments, joined, readMoments, writeMoments } from "../../shared/bandMoments.js";
++import { versionLeadInMs } from "../../shared/projectFile.js";
++import { withPartTracks } from "../../shared/partTracks.js";
++import { FINAL_VERSION_ID } from "./finalChart.js";
++import { getSongRecord, updateSongRecord } from "./songLibrary.js";
++
++/** Where the launcher would put them, in seconds of the song (before any lead-in). */
++export function placedByLauncher(record) {
++  const versions = record?.versions || [];
++  const version = versions.find((item) => item.id === FINAL_VERSION_ID && item.chart?.text)
++    || versions.find((item) => item.id === record.settings?.activeVersionId && item.chart?.text) || versions.find((item) => item.chart?.text);
++  if (!version) return [];
++  const lead = versionLeadInMs(version);
++  const text = withPartTracks(version.chart.text, record, lead).chartText;
++  return chartMoments(text, Number(record.meta?.durationSec) || 0).map(({ at, length }) => ({ start: (at - lead) / 1000, end: (at + length - lead) / 1000 }));
++}
++
++/**
++ * Read again a moment after `changed` does, once the edit has been saved.
++ * `leadIn`: seconds of lead-in in the chart on screen, which the times include.
++ * `placed`: put there by hand. `save(null)` goes back to the launcher's.
++ */
++export function useBandMoments(songId, changed, leadIn = 0) {
++  const [state, setState] = useState({ songId: "", own: null, auto: [] });
++  useEffect(() => {
++    if (!songId) return undefined;
++    let live = true;
++    const timer = setTimeout(async () => {
++      try {
++        const record = await getSongRecord(songId);
++        if (live && record) setState({ songId, own: readMoments(record.meta?.bandMoments), auto: placedByLauncher(record) });
++      } catch (error) {
++        console.warn("[band moments]", error);
++      }
++    }, 600);
++    return () => {
++      live = false;
++      clearTimeout(timer);
++    };
++  }, [songId, changed]);
++  const save = useCallback((list) => {
++    const own = list && joined(list.map(({ start, end }) => ({ start: start - leadIn, end: end - leadIn })));
++    setState((now) => ({ ...now, own }));
++    updateSongRecord(songId, { meta: { bandMoments: writeMoments(own) } }).catch((error) => console.warn("[band moments]", error));
++  }, [songId, leadIn]);
++  const ready = Boolean(songId) && state.songId === songId;
++  const moments = useMemo(() => (ready ? (state.own || state.auto).map(({ start, end }) => ({ start: start + leadIn, end: end + leadIn })) : []), [ready, state, leadIn]);
++  return { ready, moments, placed: ready && Boolean(state.own), save };
 +}
 diff --git a/src/services/batchExported.js b/src/services/batchExported.js
 new file mode 100644
@@ -9418,15 +9841,24 @@ index 3659790..03c099d 100644
  
  async function blobToPayload(blob, fallbackName, fallbackMime, role) {
 diff --git a/src/services/songSchema.js b/src/services/songSchema.js
-index 881aab8..2664fe4 100644
+index 881aab8..f79303e 100644
 --- a/src/services/songSchema.js
 +++ b/src/services/songSchema.js
-@@ -122,6 +122,8 @@ function importedSongDetails(meta) {
+@@ -1,6 +1,7 @@
+ /** @typedef {'imported-chart' | 'generated'} SongSource */
+ /** @typedef {'charted' | 'draft' | 'generating'} SongStatus */
+ 
++import { readMoments, writeMoments } from "../../shared/bandMoments.js";
+ import { withStoredParts } from "../../shared/takeMerge.js";
+ 
+ export const SCHEMA_VERSION = 2;
+@@ -122,6 +123,9 @@ function importedSongDetails(meta) {
    if (Number.isFinite(Number(meta.previewStartMs)) && Number(meta.previewStartMs) > 0) out.previewStartMs = Math.round(Number(meta.previewStartMs));
    if (Number.isInteger(Number(meta.albumTrack)) && Number(meta.albumTrack) > 0) out.albumTrack = Number(meta.albumTrack);
    if (meta.fiveLaneDrums === true) out.fiveLaneDrums = true;
-+  // No band moments in Guitar Hero (song.ini's band_moments).
-+  if (meta.bandMoments === "none") out.bandMoments = "none";
++  // The song's own band moments in Guitar Hero, or none (song.ini's band_moments).
++  const moments = writeMoments(readMoments(meta.bandMoments));
++  if (moments) out.bandMoments = moments;
    if (meta.twoXBassPedal === true) out.twoXBassPedal = true;
    if (meta.partTiers && typeof meta.partTiers === "object" && !Array.isArray(meta.partTiers)) {
      const tiers = Object.fromEntries(Object.entries(meta.partTiers)
@@ -9531,10 +9963,10 @@ index 0000000..d3922f4
 +  }
 +}
 diff --git a/src/styles.css b/src/styles.css
-index 44f07b5..cdd4ed3 100644
+index 44f07b5..9577ff0 100644
 --- a/src/styles.css
 +++ b/src/styles.css
-@@ -10611,3 +10611,122 @@ html.is-dragging-take * { cursor: grabbing !important; }
+@@ -10611,3 +10611,138 @@ html.is-dragging-take * { cursor: grabbing !important; }
  .rb-missing-foot > button { justify-content: center; }
  .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
  .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
@@ -9657,3 +10089,19 @@ index 44f07b5..cdd4ed3 100644
 +.batch-bar::-webkit-progress-value { background: var(--purple); }
 +.batch-about { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-faint); }
 +.batch-speed { display: inline-flex; gap: 4px; }
++
++/* The band moments' strip under the note rows, for the whole song. */
++.band-lane { position: absolute; left: 0; width: 100%; height: 20px; touch-action: none; cursor: copy; border-top: 1px solid var(--line); box-sizing: border-box; }
++.band-lane.is-still { cursor: default; }
++.band-lane i { position: absolute; top: 3px; height: 14px; box-sizing: border-box; border: 1px solid #ff8a5c; border-radius: 5px; background: rgba(255, 138, 92, .36); cursor: grab; }
++.band-lane.is-still i { cursor: default; }
++.band-lane i.is-new { pointer-events: none; opacity: .7; }
++.band-lane i:hover, .band-lane i.is-held { background: rgba(255, 138, 92, .58); }
++.band-lane i u { position: absolute; top: 0; bottom: 0; width: 7px; cursor: ew-resize; }
++.band-lane i u:first-child { left: -3px; }
++.band-lane i u:last-child { right: -3px; }
++.band-lane.is-still u { display: none; }
++.pr-strip-label.is-band { color: #ff8a5c; border: 0; padding: 0; width: 100%; }
++button.pr-strip-label.is-band { cursor: pointer; }
++.band-tip { position: fixed; z-index: 60; width: max-content; max-width: 270px; padding: 9px 12px; border-radius: 10px; background: #14161f; color: #f3f5fb; font-size: 13px; line-height: 1.4; pointer-events: none; transform: translate(-50%, calc(-100% - 10px)); box-shadow: 0 6px 22px rgba(0, 0, 0, .35); }
++.band-tip b { display: block; color: #ff9d75; }
