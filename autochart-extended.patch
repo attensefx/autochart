@@ -579,10 +579,45 @@ index 965f53b..6481156 100644
          cacheParentFolder,
          cacheFolder: path.join(cacheParentFolder, settingsStore.CACHE_DIR_NAME),
 diff --git a/electron/libraryStore.cjs b/electron/libraryStore.cjs
-index 6bac741..e766105 100644
+index 6bac741..a3f9e1e 100644
 --- a/electron/libraryStore.cjs
 +++ b/electron/libraryStore.cjs
-@@ -1693,6 +1693,18 @@ async function writeCloneHeroAudio(src, destDir, sourceFileName, cacheDir, leadI
+@@ -1632,6 +1632,17 @@ function runFfmpeg(args) {
+   });
+ }
+ 
++// Only with filters the bundled FFmpeg is built with (scripts/ffmpeg-build.sh).
++function silenceInFront(ms) {
++  return [
++    "-filter_complex",
++    `anullsrc=channel_layout=stereo:sample_rate=48000:d=${ms / 1000}[s];` +
++      "[0:a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a];[s][a]concat=n=2:v=0:a=1[out]",
++    "-map",
++    "[out]",
++  ];
++}
++
+ async function writeCloneHeroAudioFile(
+   src,
+   destDir,
+@@ -1648,15 +1659,7 @@ async function writeCloneHeroAudioFile(
+   }
+   // Lead-in silence goes in front the way the engine pads its analysis audio
+   // (engineManager.cjs applySourceTransform), with the bundled FFmpeg's filters.
+-  const audio = leadInSilenceMs
+-    ? [
+-        "-filter_complex",
+-        `anullsrc=channel_layout=stereo:sample_rate=48000:d=${leadInSilenceMs / 1000}[s];` +
+-          "[0:a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a];[s][a]concat=n=2:v=0:a=1[out]",
+-        "-map",
+-        "[out]",
+-      ]
+-    : ["-map", "0:a:0", "-vn"];
++  const audio = leadInSilenceMs ? silenceInFront(leadInSilenceMs) : ["-map", "0:a:0", "-vn"];
+   const variant = leadInSilenceMs ? `-lead-in-${leadInSilenceMs}` : "";
+   const q = Number.isFinite(Number(quality)) ? Number(quality) : 5;
+   const cachePath = await cachePathForSource(
+@@ -1693,6 +1696,18 @@ async function writeCloneHeroAudio(src, destDir, sourceFileName, cacheDir, leadI
    await writeCloneHeroAudioFile(src, destDir, "song.ogg", sourceFileName, cacheDir, leadInSilenceMs);
  }
  
@@ -592,7 +627,7 @@ index 6bac741..e766105 100644
 +    if (!/\.(ogg|opus|mp3|wav|flac)$/i.test(name) || /^preview\./i.test(name)) continue;
 +    const file = path.join(stageDir, name);
 +    const padded = path.join(stageDir, `start-${name.replace(/\.[^.]+$/, "")}.ogg`);
-+    await runFfmpeg(["-y", "-v", "error", "-i", file, "-map", "0:a:0", "-af", `adelay=${ms}:all=1`, "-c:a", "libvorbis", "-q:a", "6", padded]);
++    await runFfmpeg(["-y", "-i", file, ...silenceInFront(ms), "-c:a", "libvorbis", "-q:a", "6", padded]);
 +    await fs.rm(file);
 +    await fs.rename(padded, path.join(stageDir, name.replace(/\.[^.]+$/, ".ogg")));
 +  }
@@ -601,7 +636,7 @@ index 6bac741..e766105 100644
  function folderStemDestBase(key, entries, index, entry) {
    if (key === "backing" || key === "other") return entries.length === 1 ? "song" : `song_${index + 1}`;
    const originalBase = path.basename(String(entry?.name || "").replace(/\.[^.]+$/, "")).toLowerCase();
-@@ -2185,10 +2197,17 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2185,10 +2200,17 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
    // project file can bring every take back; this take moves later by the rest.
    const takeLeadInMs = projectFile.versionLeadInMs(exportVersion || { meta: exportChart.meta });
    const leadInSilenceMs = projectFile.audioLeadInMs(song, exportVersion || { meta: exportChart.meta });
@@ -621,7 +656,7 @@ index 6bac741..e766105 100644
    const analysisAudioPath = String(exportChart.meta?.analysisAudioPath || "");
    const configuredCacheFolder =
      userDataPath && typeof userDataPath === "object"
-@@ -2227,18 +2246,18 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2227,18 +2249,18 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      video: bg?.type === "video" ? backgroundName : "",
      // The exported audio has silence prepended, but the source video does not.
      // Clone Hero and YARG use negative values to delay video playback.
@@ -644,7 +679,7 @@ index 6bac741..e766105 100644
    const tables = await exportTables(song, exportVersion, engineCacheRoots, projectFile);
    // "Mute a part on a miss": the charted parts whose sound goes out as its
    // own stem file, when the separation the export's audio was made with can
-@@ -2328,6 +2347,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2328,6 +2350,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
          songStems = stemResult?.stems || [];
        }
      }
@@ -652,7 +687,7 @@ index 6bac741..e766105 100644
      if (preparedAlbum) {
        await atomicWrite(path.join(stageDir, preparedAlbum.name), preparedAlbum.data);
      } else if (albumAsset) {
-@@ -2341,12 +2361,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2341,12 +2364,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      const projectJson = await projectFile.buildProjectFile(song, {
        version: exportVersion,
        chartText: notesFile.name === "notes.chart" ? notesFile.data : chartText,
@@ -669,7 +704,7 @@ index 6bac741..e766105 100644
        await atomicWrite(path.join(stageDir, table.name), await fs.readFile(table.path));
      }
  
-@@ -2374,7 +2396,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2374,7 +2399,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      }
    }
  
@@ -1976,7 +2011,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..b182326 100644
+index d91adb4..fd1d450 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -1984,7 +2019,7 @@ index d91adb4..b182326 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.3.3",
++  "version": "0.3.4",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -1992,12 +2027,12 @@ index d91adb4..b182326 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.3.3",
++      "version": "0.3.4",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..697477c 100644
+index 81301b9..1362685 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2006,7 +2041,7 @@ index 81301b9..697477c 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.3.3",
++  "version": "0.3.4",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -2293,6 +2328,32 @@ index 733b713..f488d01 100644
      await jpeg("album.jpg");
      await jpeg("background.jpg");
      const ogg = await fs.readFile(path.join(dest, "song.ogg"));
+diff --git a/scripts/test-ffmpeg-filters.cjs b/scripts/test-ffmpeg-filters.cjs
+new file mode 100644
+index 0000000..92c5b8b
+--- /dev/null
++++ b/scripts/test-ffmpeg-filters.cjs
+@@ -0,0 +1,20 @@
++// The bundled FFmpeg has only the filters its build lists. One it lacks works
++// with a developer's own FFmpeg and fails on everybody else's computer.
++const fs = require("node:fs");
++const path = require("node:path");
++const root = path.resolve(__dirname, "..");
++const built = new Set(fs.readFileSync(path.join(root, "scripts/ffmpeg-build.sh"), "utf8").match(/--enable-filter=([\w,]+)/)[1].split(","));
++const missing = [];
++for (const name of fs.readdirSync(path.join(root, "electron")).filter((file) => file.endsWith(".cjs"))) {
++  const text = fs.readFileSync(path.join(root, "electron", name), "utf8");
++  // What follows a filter option, up to the next argument that is an option.
++  for (const [, block] of text.matchAll(/"-(?:af|vf|filter_complex|filter:a|filter:v)",([\s\S]*?)(?="-[a-z]|\]\s*[;:,)])/g)) {
++    for (const [, literal] of block.matchAll(/["`]((?:[^"`\\]|\\.)*)["`]/g)) {
++      for (const [, filter] of literal.replace(/\$\{[^}]*\}/g, "0").matchAll(/(?:^|[;,\]])([a-z_][a-z0-9_]*)(?==|,|\[|$)/g)) {
++        if (!built.has(filter)) missing.push(`${name}: ${filter}`);
++      }
++    }
++  }
++}
++if (missing.length) throw new Error(`The bundled FFmpeg doesn't have these filters:\n${[...new Set(missing)].join("\n")}`);
++console.log("ffmpeg filters: passed");
 diff --git a/scripts/test-generation-queue.cjs b/scripts/test-generation-queue.cjs
 index 165ad7b..a367f4b 100644
 --- a/scripts/test-generation-queue.cjs
@@ -4734,17 +4795,17 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..15fc187
+index 0000000..93ec766
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,1985 @@
+@@ -0,0 +1,1990 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import { StatusMark, Tabs } from "./studio/Glyphs.jsx";
 +import { setNewSongs } from "../services/newSongs.js";
 +import { PAGES } from "./studio/pages.js";
 +import { houseLevel, houseMoments, houseStyle, markFromAudio, setHouseLevel, songLevel, songStyle, styleKeyOf, hasSongStyle } from "./studio/houseStyle.js";
-+import { FineTune, StyleCards } from "./studio/StyleCards.jsx";
++import { FineTuneAll, StyleCards } from "./studio/StyleCards.jsx";
 +import { LevelMeter, Rating } from "./studio/LevelMeter.jsx";
 +import { aiCount, aiFromRecord } from "../services/aiParts.js";
 +import { finalSlotsFromRecord } from "../services/finalChart.js";
@@ -4950,6 +5011,7 @@ index 0000000..15fc187
 +  // The row that's open, and whether the options are.
 +  const [openRow, setOpenRow] = useState("");
 +  const [optionsOpen, setOptionsOpen] = useState(false);
++  const [optionsTab, setOptionsTab] = useState("style");
 +  // Whether the library's small fixes are open.
 +  const [fixing, setFixing] = useState(false);
 +  const optionsDialog = useRef(null);
@@ -6505,6 +6567,14 @@ index 0000000..15fc187
 +          onClick={(event) => { if (event.target === optionsDialog.current) closeOptions(); }}>
 +          <div className="lib-prompt-panel">
 +            <header className="sheet-head"><h2 id="flow-options-title">Options</h2><button type="button" className="icon-button" aria-label="Close" onClick={closeOptions}><I.close /></button></header>
++            <Tabs label="Options" value={optionsTab} onChange={setOptionsTab} items={[["style", "Style"], ["fine", "Fine tune"], ["app", "Speed and folders"]]} />
++            {optionsTab === "style" && <>
++            <h3>Expert difficulty for new charts</h3>
++            <LevelMeter value={level} disabled={busy} onChange={(next) => { setLevel(next); setHouseLevel(next); }} />
++            <StylePicker disabled={busy} locked={locked} onChange={() => setSentCount((count) => count + 1)} />
++            </>}
++            {optionsTab === "fine" && <StylePicker fine disabled={busy} onChange={() => setSentCount((count) => count + 1)} />}
++            {optionsTab === "app" && <>
 +            <h3>Speed</h3>
 +            <div className="cards is-three" role="group" aria-label={t("Speed")}>
 +              {SPEEDS.map(([value, label]) => (
@@ -6514,9 +6584,6 @@ index 0000000..15fc187
 +                </button>
 +              ))}
 +            </div>
-+            <h3>Expert difficulty for new charts</h3>
-+            <LevelMeter value={level} disabled={locked} onChange={(next) => { setLevel(next); setHouseLevel(next); }} />
-+            <StylePicker disabled={locked} onChange={() => setSentCount((count) => count + 1)} />
 +            {withVideo.length > 0 && (
 +              <label className="switch-row"><span>Keep background videos</span><input type="checkbox" className="switch" checked={video !== "drop"} disabled={busy} onChange={() => chooseVideo(video === "drop" ? "keep" : "drop")} /></label>
 +            )}
@@ -6525,6 +6592,7 @@ index 0000000..15fc187
 +              const path = kind === "finished" ? finishedFolder : sourceFolders[kind];
 +              return <div key={kind} className="switch-row"><span>{name}<small title={path}>{path ? path.split(/[\\/]/).filter(Boolean).pop() : "Not chosen"}</small></span><button type="button" className="btn-quiet" disabled={locked} onClick={() => { closeOptions(); chooseFolder(kind); }}>{t("Change folder")}</button></div>;
 +            })}
++            </>}
 +          </div>
 +        </dialog>
 +      )}
@@ -6551,10 +6619,8 @@ index 0000000..15fc187
 +            </div>
 +            <h3>Expert difficulty</h3>
 +            <LevelMeter value={rechart.level} onChange={(next) => setRechart({ ...rechart, level: next })} />
-+            <h3>Playing style</h3>
-+            <StyleCards style={rechart.style} onChange={(style) => setRechart({ ...rechart, style })} />
-+            <button type="button" className="link-button" aria-expanded={rechart.fine} onClick={() => setRechart({ ...rechart, fine: !rechart.fine })}>{rechart.fine ? "Hide fine tune" : "Fine tune"}</button>
-+            {rechart.fine && <FineTune style={rechart.style} onChange={(style) => setRechart({ ...rechart, style })} />}
++            <Tabs label="Playing style" value={rechart.fine ? "fine" : "style"} onChange={(id) => setRechart({ ...rechart, fine: id === "fine" })} items={[["style", "Playing style"], ["fine", "Fine tune"]]} />
++            {rechart.fine ? <FineTuneAll style={rechart.style} onChange={(style) => setRechart({ ...rechart, style })} /> : <StyleCards style={rechart.style} onChange={(style) => setRechart({ ...rechart, style })} />}
 +            <p className="flow-note">{passOf.redo} {passOf.redo === 1 ? "difficulty" : "difficulties"} will be charted again.{passOf.keep > 0 && ` ${passOf.keep} made or edited by hand ${passOf.keep === 1 ? "stays" : "stay"} as ${passOf.keep === 1 ? "it is" : "they are"}.`}</p>
 +            <div className="sheet-foot">{rechart.songs.length > 1 && <button type="button" className="btn-quiet" disabled={!rechart.parts.length} onClick={() => chartAgainNow(1)}><span>Try one first</span></button>}<button type="button" className="btn-primary" disabled={!rechart.parts.length} onClick={() => chartAgainNow()}><I.boltFill /><span>Chart {rechart.songs.length === 1 ? "it" : `${rechart.songs.length} songs`} again</span></button></div>
 +          </div>
@@ -7833,10 +7899,10 @@ index 0000000..a73e68f
 +}
 diff --git a/src/pages/studio/StyleCards.jsx b/src/pages/studio/StyleCards.jsx
 new file mode 100644
-index 0000000..21cc3d5
+index 0000000..bc2749b
 --- /dev/null
 +++ b/src/pages/studio/StyleCards.jsx
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,78 @@
 +import { useState } from "react";
 +import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
 +import { MiniHighway, Tabs } from "./Glyphs.jsx";
@@ -7877,6 +7943,30 @@ index 0000000..21cc3d5
 +  );
 +}
 +
++const BAND_NOTE = <p className="fine-help"><b>Band moments</b> are placed for you in Guitar Hero. Move them in the song editor, on the Band strip.</p>;
++
++/** Every single setting, group under group, and a way back to what was charted. */
++export function FineTuneAll({ style, disabled, onChange }) {
++  const preset = presetOf(style);
++  return (
++    <div className="fine is-all">
++      <div className="fine-now">
++        <span>{preset ? <>Starting from <b>{preset.name}</b></> : <b>Your own mix</b>}</span>
++        {!preset && <button type="button" className="btn-quiet" disabled={disabled} onClick={() => onChange({ ...DEFAULT_STYLE })}>Reset</button>}
++      </div>
++      {CONTROLS.map(({ group, items }) => (
++        <section key={group}>
++          <h3>{group}</h3>
++          {items.map((control) => (
++            <Setting key={control.id} control={control} value={style[control.id]} disabled={disabled} onChange={(value) => onChange({ ...style, mix: "no", [control.id]: value })} />
++          ))}
++          {group === "Star Power" && BAND_NOTE}
++        </section>
++      ))}
++    </div>
++  );
++}
++
 +/** The single settings, one group at a time. `style` is the one in use. */
 +export function FineTune({ style, disabled, onChange }) {
 +  const [group, setGroup] = useState(CONTROLS[0].group);
@@ -7887,28 +7977,29 @@ index 0000000..21cc3d5
 +      {items.map((control) => (
 +        <Setting key={control.id} control={control} value={style[control.id]} disabled={disabled} onChange={(value) => onChange({ ...style, mix: "no", [control.id]: value })} />
 +      ))}
-+      {group === "Star Power" && <p className="fine-help"><b>Band moments</b> are placed for you in Guitar Hero. Move them in the song editor, on the Band strip.</p>}
++      {group === "Star Power" && BAND_NOTE}
 +    </div>
 +  );
 +}
 diff --git a/src/pages/studio/StylePicker.jsx b/src/pages/studio/StylePicker.jsx
 new file mode 100644
-index 0000000..96f3aea
+index 0000000..5e3799f
 --- /dev/null
 +++ b/src/pages/studio/StylePicker.jsx
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,33 @@
 +import { useState } from "react";
 +import { houseStyle, lowerDensity, lowerFromExpert, setHouseStyle, setLowerDensity, setLowerFromExpert } from "./houseStyle.js";
 +import DensityChips from "./DensityChips.jsx";
-+import { FineTune, StyleCards } from "./StyleCards.jsx";
++import { FineTuneAll, StyleCards } from "./StyleCards.jsx";
 +import "./studio.css";
 +
-+// The style new charts get. `quick` (plain MP3s) has no Expert to follow.
-+export default function StylePicker({ quick, disabled, onChange }) {
++// The style new charts get: the ready-made ones, or with `fine` every single
++// setting. A song keeps the style it was queued with, so it can change while
++// others chart; `locked` holds only what a run still reads.
++export default function StylePicker({ fine = false, disabled, locked = disabled, onChange }) {
 +  const [style, setStyle] = useState(houseStyle);
 +  const [fromExpert, setFromExpert] = useState(lowerFromExpert);
 +  const [density, setDensity] = useState(lowerDensity);
-+  const [fine, setFine] = useState(false);
 +  const choose = (next) => {
 +    setStyle(next);
 +    setHouseStyle(next);
@@ -7919,18 +8010,13 @@ index 0000000..96f3aea
 +    setLowerFromExpert(on);
 +    onChange?.();
 +  };
++  if (fine) return <FineTuneAll style={style} disabled={disabled} onChange={choose} />;
 +  return (
 +    <>
 +      <h3>Playing style for new charts</h3>
 +      <StyleCards style={style} disabled={disabled} onChange={choose} />
-+      <button type="button" className="link-button" aria-expanded={fine} onClick={() => setFine(!fine)}>{fine ? "Hide fine tune" : "Fine tune"}</button>
-+      {fine && <FineTune style={style} disabled={disabled} onChange={choose} />}
-+      {!quick && (
-+        <>
-+          <label className="switch-row"><span>Make Hard, Medium and Easy from Expert</span><input type="checkbox" className="switch" checked={fromExpert} disabled={disabled} onChange={(event) => follow(event.target.checked)} /></label>
-+          {fromExpert && <DensityChips value={density} disabled={disabled} onChange={(value) => { setDensity(value); setLowerDensity(value); }} />}
-+        </>
-+      )}
++      <label className="switch-row"><span>Make Hard, Medium and Easy from Expert</span><input type="checkbox" className="switch" checked={fromExpert} disabled={locked} onChange={(event) => follow(event.target.checked)} /></label>
++      {fromExpert && <DensityChips value={density} disabled={locked} onChange={(value) => { setDensity(value); setLowerDensity(value); }} />}
 +    </>
 +  );
 +}
@@ -8614,10 +8700,10 @@ index 0000000..c9c5e8f
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..e30e04a
+index 0000000..e588d12
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,270 @@
 +/* ALT's own pages: one quiet look. Colour only ever means a state or a fret. */
 +.flow, .studio, .sheet { --done: #4fbf7a; --ready: var(--orange); --busy: #5aa9f0; --help: #e9a24b; --todo: var(--text-faint); --line: var(--border-soft); }
 +.flow { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; gap: 18px; padding: 28px 36px 0; box-sizing: border-box; color: var(--text); overflow: hidden; }
@@ -8881,6 +8967,13 @@ index 0000000..e30e04a
 +.song-play:hover, .song.is-playing .song-play { background: rgba(12, 14, 24, .66); }
 +.song-play svg { width: 18px; height: 18px; }
 +.song-play.is-loading svg { animation: song-now 1s ease-in-out infinite; }
++.fine.is-all section { display: flex; flex-direction: column; gap: 14px; }
++.fine.is-all section + section { padding-top: 14px; border-top: 1px solid var(--line); }
++.fine.is-all h3 { margin: 0; color: var(--text); font-size: 15px; }
++.fine-now { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; color: var(--text-dim); }
++.fine-now b { color: var(--text); }
++.sheet > .lib-prompt-panel > * { flex: none; }
++.sheet .lib-prompt-panel > .tabs { position: sticky; top: -24px; z-index: 2; margin: 0 -28px; padding: 8px 28px 0; background: var(--sheet-bg, var(--surface)); }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
 index 0000000..35cb1cb

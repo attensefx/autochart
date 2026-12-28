@@ -1,3 +1,13 @@
+## 0.3.4
+
+**Fixed**
+- Exporting failed with "Could not convert song.ogg" on songs that need a few seconds of silence added before the first note. The audio files were fine. Export those songs again; they don't need charting again.
+
+**Fine tune is easy to find again**
+- Options in My songs has three tabs: Style, Fine tune, and Speed and folders. Fine tune shows every setting on one page, with a Reset.
+- Chart again has a Fine tune tab too.
+- The style settings for new charts can be changed while songs are charting. Songs already waiting keep the style they were queued with.
+
 ## 0.3.3
 
 **Fixed**
