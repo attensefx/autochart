@@ -160,11 +160,40 @@ index 2d29780..b80b5cf 100644
      if (playback != name) b.Add("drum_stem", "1");
      b.Add("stem", playback + "|" + Utf8Of(span.path));
      if (!span.parts.empty()) {  // inside a .sng
+diff --git a/modules/guitar_hero/guitar_hero.cpp b/modules/guitar_hero/guitar_hero.cpp
+index 82ae8a0..3098b0a 100644
+--- a/modules/guitar_hero/guitar_hero.cpp
++++ b/modules/guitar_hero/guitar_hero.cpp
+@@ -12,6 +12,8 @@
+ #include "highway_import.h"
+ #include "install.h"
+ #include "launcher_log.h"
++#include "mod_packs.h"
++#include "song_speed.h"
+ #include "ui/gfx.h"
+ 
+ namespace launcher {
+@@ -60,7 +62,14 @@ GuitarHero::GuitarHero(App& app)
+       mod_packs_scan_(app.mod_packs_scan_),
+       mod_packs_(app.mod_packs_),
+       mod_packs_read_(app.mod_packs_read_),
+-      mod_pack_adding_(app.mod_pack_adding_) {}
++      mod_pack_adding_(app.mod_pack_adding_) {
++  // Before the Mods folder is read: the pack that makes the song list go faster. The game plays without it.
++  try {
++    if (speed::Update(GameDataRoot(exe_dir_), ModsFolder(exe_dir_))) Log("fast song list: made");
++  } catch (const std::exception& e) {
++    Log("fast song list: not made (%s)", e.what());
++  }
++}
+ 
+ GuitarHero::~GuitarHero() = default;
+ 
 diff --git a/modules/guitar_hero/page_custom_songs.cpp b/modules/guitar_hero/page_custom_songs.cpp
-index ace4e9d..b26910b 100644
+index ace4e9d..6e90e1e 100644
 --- a/modules/guitar_hero/page_custom_songs.cpp
 +++ b/modules/guitar_hero/page_custom_songs.cpp
-@@ -23,8 +23,11 @@
+@@ -23,8 +23,10 @@
  #include "install.h"
  #include "game.h"
  #include "launcher_log.h"
@@ -172,11 +201,10 @@ index ace4e9d..b26910b 100644
  #include "rockband_import.h"
  #include "sng_file.h"
 +#include "song_goals.h"
-+#include "song_skip.h"
  #include "ui/gfx.h"
  
  namespace launcher {
-@@ -173,7 +176,7 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
+@@ -173,7 +175,7 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
    CloneHeroJob* raw = job.get();
    job->choice = std::move(choice);
    ReserveCloneHeroIds(GameFilesFolder(exe_dir_));
@@ -185,7 +213,7 @@ index ace4e9d..b26910b 100644
      CloneHeroScan how;
      how.only = only;
      how.choice = raw->choice.get();
-@@ -185,7 +188,22 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
+@@ -185,7 +187,17 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
        raw->total = p.total;
        raw->seconds_left = p.seconds_left;
      };
@@ -198,11 +226,6 @@ index ace4e9d..b26910b 100644
 +        Log("song goals: %d songs, %d left out", made.songs, made.left_out);
 +      } catch (const std::exception& e) {
 +        Log("song goals: not made (%s)", e.what());
-+      }
-+      try {
-+        if (skip::Update(GameDataRoot(exe), ModsFolder(exe))) Log("skip ten songs: made");
-+      } catch (const std::exception& e) {
-+        Log("skip ten songs: not made (%s)", e.what());
 +      }
 +    }
 +    return scanned;
@@ -988,15 +1011,17 @@ index 0000000..b18f0a6
 +}
 +
 +}  // namespace launcher::rating
-diff --git a/modules/guitar_hero/song_skip.h b/modules/guitar_hero/song_skip.h
+diff --git a/modules/guitar_hero/song_speed.h b/modules/guitar_hero/song_speed.h
 new file mode 100644
-index 0000000..560433c
+index 0000000..514192f
 --- /dev/null
-+++ b/modules/guitar_hero/song_skip.h
-@@ -0,0 +1,309 @@
-+// Ten songs at a time in the song list (added in this edited launcher; not part of the official one): right and left on
-+// the D-pad move ten down and ten up. The game's script that gives the list its up and down (#1FB6926B, after songlist_create) gets the two buttons, and a script of ours moves the list. A pack of the Mods folder with the changed qb.pab, made from the player's own; the game's files
-+// are not touched. Switched on and off in Mods > Packs.
++++ b/modules/guitar_hero/song_speed.h
+@@ -0,0 +1,94 @@
++// The song list's speed (added in this edited launcher; not part of the official one): how long the list waits between
++// two songs while up or down is held. The game waits 0.08 s (12 songs a second); here 0.02 s. One number of the game's
++// scripts, #66635B77, that nothing but the song list reads: no script runs that the game does not have. A pack of the Mods
++// folder with the changed qb.pab, made from the player's own; the game's files are not touched. On and off in Mods > Packs.
++// Before it, "Skip ten songs" gave right and left a script of ours, and the game stopped in it: that pack is taken away.
 +#pragma once
 +
 +#include <algorithm>
@@ -1009,263 +1034,44 @@ index 0000000..560433c
 +
 +#include "gh_formats.h"
 +#include "gh_qb_files.h"
-+#include "qb_script.h"
 +#include "small_deflate.h"
 +#include "song_goals.h"
 +
-+namespace launcher::skip {
++namespace launcher::speed {
 +
 +using Bytes = std::vector<uint8_t>;
 +namespace fs = std::filesystem;
-+constexpr const char* kPack = "song-list-skip-ten";
-+constexpr const char* kVersion = "3";
++constexpr const char* kPack = "fast-song-list";
++constexpr const char* kOldPack = "song-list-skip-ten";
++constexpr const char* kVersion = "1";
++constexpr uint32_t kWait = 0x66635B77;
++constexpr uint32_t kWas = 0x3DA3D70A, kNow = 0x3CA3D70A;  // 0.08 and 0.02
 +
-+// It counts ten songs along in the list the game has read, as songlist_scroll_down does (a header between them is passed),
-+// and then has the game build its list around that song once (songlist_refresh_menus, as coming back from an album
-+// does): the rows on screen are never scrolled one by one. While a list is still being read it does nothing. Fewer than
-+// ten read: as far as they go. Version 1 pressed down ten times, and the game stopped there.
-+constexpr std::string_view kScript = R"qb(
-+songlist_component : GetSingleTag struct{#3675B4D3}
-+songlist_component : GetSingleTag struct{#FF2D3CB1}
-+if ( ( <#3675B4D3> = true ) OR ( <#FF2D3CB1> = true ) )
-+return
-+endif
-+pivot = none
-+begin
-+if ( <dir> = down )
-+songlist_component : #ED7CF6F5
-+else
-+songlist_component : #CA4E786B
-+endif
-+if NOT ( <#64FD9DAA> = #CB4A6360 )
-+break
-+endif
-+begin
-+if songlist_component : #4773CCF6
-+if ( <dir> = down )
-+songlist_component : #C5CC4FD7
-+else
-+songlist_component : #448A77C6
-+endif
-+else
-+break
-+endif
-+repeat 4
-+songlist_component : #564D3CEF
-+pivot = <#BCE85A4F>
-+repeat 10
-+if ( <pivot> = none )
-+return
-+endif
-+songlist_refresh_menus #AC120897 = <pivot>
-+)qb";
-+
-+// A script as the game's files store it: with the fewest bits (venue_import.cpp's LzssCompress).
-+inline Bytes Lzss(std::span<const uint8_t> data) {
-+  constexpr size_t base = 4078;
-+  Bytes full(base, ' ');
-+  full.insert(full.end(), data.begin(), data.end());
-+  const size_t n = full.size();
-+  std::vector<std::pair<size_t, size_t>> longest(n, {0, 0});
-+  for (size_t i = base; i < n; ++i) {
-+    size_t best_len = 0, best_at = 0;
-+    const size_t limit = std::min<size_t>(18, n - i);
-+    if (limit >= 3) {
-+      const size_t start = i >= base ? i - base : 0;
-+      for (size_t j = start; j + 3 <= i + 2 && j < i; ++j) {
-+        if (full[j] != full[i] || full[j + 1] != full[i + 1] || full[j + 2] != full[i + 2]) continue;
-+        size_t k = 3;
-+        while (k < limit && full[j + k] == full[i + k]) ++k;
-+        if (k >= best_len) {
-+          best_len = k;
-+          best_at = j;
-+          if (k == limit) break;
-+        }
-+      }
-+    }
-+    longest[i] = {best_len, best_at};
-+  }
-+  std::vector<size_t> cost(n + 1, 0), choice(n + 1, 0);
-+  for (size_t i = n; i-- > base;) {
-+    cost[i] = cost[i + 1] + 9;
-+    choice[i] = 0;
-+    for (size_t length = 3; length <= longest[i].first; ++length) {
-+      const size_t c = cost[i + length] + 17;
-+      if (c < cost[i]) {
-+        cost[i] = c;
-+        choice[i] = length;
-+      }
-+    }
-+  }
-+  Bytes out;
-+  size_t i = base;
-+  while (i < n) {
-+    const size_t flag_at = out.size();
-+    out.push_back(0);
-+    uint8_t flags = 0;
-+    for (int bit = 0; bit < 8; ++bit) {
-+      if (i >= n) break;
-+      const size_t length = choice[i];
-+      if (length) {
-+        const size_t pos = longest[i].second & 4095;
-+        out.push_back(uint8_t(pos & 0xFF));
-+        out.push_back(uint8_t(((pos >> 4) & 0xF0) | (length - 3)));
-+        i += length;
-+      } else {
-+        flags |= uint8_t(1 << bit);
-+        out.push_back(full[i]);
-+        ++i;
-+      }
-+    }
-+    out[flag_at] = flags;
-+  }
-+  return out;
-+}
-+
-+inline size_t Words(size_t size) { return (size + 3) / 4 * 4; }
-+
-+// The .qb with the two buttons and our script in it, at exactly the size it had. The game's compress.toc has every
-+// file's size, and a file of another size ends the game at its start ("an issue reading content from the game disc"),
-+// so the room comes from storing a few of the file's other scripts tighter. Their text does not change.
-+inline Bytes Fitted(std::span<const uint8_t> file, uint32_t name) {
-+  constexpr uint32_t kCreate = 0x1FB6926B;
-+  struct Item {
-+    ghqb::OutItem item;
-+    Bytes stored;
-+    uint32_t sum = 0;
-+    size_t save = 0;  // what storing it tighter gives, in words
-+    Bytes tight;
-+  };
-+  std::vector<Item> items;
-+  const std::vector<ghqb::QbItem> places = ghqb::QbItems(file, name);
-+  std::vector<ghqb::OutItem> read = ghqb::ReadQbItems(file, name);
-+  if (places.size() != read.size()) throw std::runtime_error("the song list's file was not understood");
-+  auto fresh = [](Item& it) {
-+    it.stored = Lzss(it.item.body);
-+    if (it.stored.size() >= it.item.body.size()) it.stored = it.item.body;
-+    it.sum = ~qb::Crc(it.item.body);
-+  };
-+  bool found = false;
-+  for (size_t i = 0; i < read.size(); ++i) {
-+    Item it;
-+    it.item = std::move(read[i]);
-+    if (it.item.type == 7) {
-+      const uint32_t at = places[i].word;
-+      const auto raw = file.subspan(at + 12, gh::BE32(file, at + 8));
-+      it.stored.assign(raw.begin(), raw.end());
-+      it.sum = gh::BE32(file, at);
-+      if (it.item.key == kCreate) {
-+        found = true;
-+        std::string text, error;
-+        if (!qb::Source(it.item.body, text, &error)) throw std::runtime_error("the song list: " + error);
-+        // The first list of handlers: up and down.
-+        const std::string down = qb::CanonicalLine("{ pad_down #7D44DB1A params = { #8D5B9670 = songlist_scroll_down } }");
-+        const size_t line = text.find(down);
-+        if (line == std::string::npos) throw std::runtime_error("the song list has other buttons");
-+        // Through the list's own handler (#7D44DB1A), as up and down: one at a time, and not under a dialog.
-+        const std::string own = " #7D44DB1A params = { #8D5B9670 = ghwor_songlist_skip #1E141FB9 = { dir = ";
-+        text.insert(line + down.size(), "\n{ pad_right" + own + "down } } }\n{ pad_left" + own + "up } } }");
-+        if (!qb::Compile(text, it.item.body, &error)) throw std::runtime_error("the song list: " + error);
-+        fresh(it);
-+      } else {
-+        it.tight = Lzss(it.item.body);
-+        if (Words(it.tight.size()) < Words(it.stored.size())) it.save = (Words(it.stored.size()) - Words(it.tight.size())) / 4;
-+      }
-+    }
-+    items.push_back(std::move(it));
-+  }
-+  if (!found) throw std::runtime_error("the song list is in another file");
-+  Item ours;
-+  ours.item.key = qb::Key("ghwor_songlist_skip");
-+  ours.item.type = 7;
-+  std::string error;
-+  if (!qb::Compile(kScript, ours.item.body, &error)) throw std::runtime_error("the skip script: " + error);
-+  fresh(ours);
-+  items.push_back(std::move(ours));
-+
-+  auto write = [&] {
-+    Bytes o(0x1C, 0);
-+    for (const Item& it : items) {
-+      o.resize(Words(o.size()), 0);
-+      const size_t at = o.size();
-+      o.resize(at + 20, 0);
-+      uint32_t word = uint32_t(o.size());
-+      if (it.item.type == 7) {
-+        gh::AppendBE32(o, it.sum);
-+        gh::AppendBE32(o, uint32_t(it.item.body.size()));
-+        gh::AppendBE32(o, uint32_t(it.stored.size()));
-+        o.insert(o.end(), it.stored.begin(), it.stored.end());
-+      } else {
-+        word = qb::EncodeData(o, it.item.type, *it.item.value);
-+      }
-+      gh::PutBE32(o, at, 0x00200000u | (uint32_t(it.item.type) << 8));
-+      gh::PutBE32(o, at + 4, it.item.key);
-+      gh::PutBE32(o, at + 8, name);
-+      gh::PutBE32(o, at + 12, word);
-+    }
-+    o.resize(Words(o.size()), 0);
-+    gh::PutBE32(o, 4, uint32_t(o.size()));
-+    gh::PutBE32(o, 8, 0x1C000000);
-+    gh::PutBE32(o, 16, uint32_t(o.size() - 0x1C));
-+    return o;
-+  };
-+  const size_t now = write().size();
-+  if (now < file.size()) throw std::runtime_error("the song list's file has other room");
-+  const size_t need = (now - file.size()) / 4;
-+  // Which scripts stored tighter give exactly `need` words.
-+  std::vector<int> by(need + 1, -1);
-+  by[0] = -2;
-+  for (size_t i = 0; i < items.size(); ++i) {
-+    if (!items[i].save) continue;
-+    for (size_t sum = need; sum >= items[i].save; --sum) {
-+      if (by[sum] == -1 && by[sum - items[i].save] != -1 && by[sum - items[i].save] != int(i)) by[sum] = int(i);
-+    }
-+  }
-+  if (by[need] == -1) throw std::runtime_error("the skip does not fit in the song list's file");
-+  for (size_t sum = need; sum > 0;) {
-+    Item& it = items[size_t(by[sum])];
-+    sum -= it.save;
-+    it.stored = it.tight;
-+  }
-+  Bytes out = write();
-+  if (out.size() != file.size()) throw std::runtime_error("the song list's file changed its size");
-+  // Read back: every script it had, and ours.
-+  const std::vector<ghqb::OutItem> back = ghqb::ReadQbItems(out, name);
-+  if (back.size() != items.size()) throw std::runtime_error("the song list's file does not read back");
-+  for (size_t i = 0; i < back.size(); ++i) {
-+    if (back[i].key != items[i].item.key || back[i].type != items[i].item.type || back[i].body != items[i].item.body) {
-+      throw std::runtime_error("the song list's file does not read back");
-+    }
-+  }
-+  return out;
-+}
-+
-+// The game's packed qb.pab with that .qb in it. Only the pieces it lies in are packed again, each in the room it had:
++// The game's packed qb.pab with the shorter wait. Only the piece it lies in is packed again, each in the room it had:
 +// the file's size, its pieces' places and every other byte stay the game's.
 +inline Bytes Change(const Bytes& packed_index, const Bytes& packed_pab) {
 +  const Bytes index = gh::Inflate(packed_index), pab = gh::Inflate(packed_pab);
-+  size_t from = 0, size = 0;
-+  uint32_t name = 0;
-+  for (size_t at = 0; at + 32 <= index.size() && !size; at += 32) {
++  size_t from = 0;
++  const size_t size = 4;
++  for (size_t at = 0; at + 32 <= index.size() && !from; at += 32) {
 +    const uint32_t kind = gh::BE32(index, at);
 +    if (kind == gh::Key(".last") || kind == 0) break;
 +    if (kind != gh::Key(".qb")) continue;
 +    const size_t a = gh::BE32(index, at + 4), n = gh::BE32(index, at + 8);
 +    if (a + n > pab.size()) throw std::runtime_error("the game's qb.pab was not understood");
 +    for (const ghqb::QbItem& it : ghqb::QbItems(std::span(pab).subspan(a, n), gh::BE32(index, at + 16))) {
-+      if (it.type == 7 && it.key == 0x1FB6926B) from = a, size = n, name = gh::BE32(index, at + 16);
++      if (it.type == 2 && it.key == kWait) from = a + it.at + 12;
 +    }
 +  }
-+  if (!size) throw std::runtime_error("the song list's buttons are not in the game's qb.pab");
-+  const Bytes file = Fitted(std::span(pab).subspan(from, size), name);
++  if (!from || gh::BE32(pab, from) != kWas) throw std::runtime_error("the song list's wait is not the game's");
 +  Bytes changed = pab, out = packed_pab;
-+  std::copy(file.begin(), file.end(), changed.begin() + ptrdiff_t(from));
++  gh::PutBE32(changed, from, kNow);
 +  for (size_t at = 0; at + 0x80 <= out.size() && std::memcmp(out.data() + at, "CHNK", 4) == 0;) {
 +    const size_t head = gh::BE32(out, at + 4), next = gh::BE32(out, at + 12), piece = gh::BE32(out, at + 20), place = gh::BE32(out, at + 24);
 +    if (place < from + size && from < place + piece) {
 +      const Bytes z = tight::Deflate(std::span(changed).subspan(place, piece));
 +      const size_t room = (next == 0xFFFFFFFF ? out.size() - at : next) - head;
-+      if (next == 0xFFFFFFFF || z.size() > room) throw std::runtime_error("the skip does not fit in the game's qb.pab");
++      if (next == 0xFFFFFFFF || z.size() > room) throw std::runtime_error("the wait does not fit in the game's qb.pab");
 +      gh::PutBE32(out, at + 8, uint32_t(z.size()));
 +      std::fill(out.begin() + ptrdiff_t(at + head), out.begin() + ptrdiff_t(at + head + room), uint8_t(0));
 +      std::copy(z.begin(), z.end(), out.begin() + ptrdiff_t(at + head));
@@ -1277,29 +1083,31 @@ index 0000000..560433c
 +  return out;
 +}
 +
-+// The pack, made once for a version of the game's scripts. It starts off: the player switches it on in Mods > Packs.
++// The pack, made once for a version of the game's scripts, and switched on the first time (off in Mods > Packs, it stays
++// off).
 +inline bool Update(const fs::path& game_files, const fs::path& mods) {
 +  const fs::path inside = fs::path("data") / "compressed" / "PAK", pack = mods / kPack, stamp = pack / "made_from.txt";
 +  const fs::path index = game_files / inside / "qb.pak.xen", pab = game_files / inside / "qb.pab.xen";
++  if (!fs::exists(index) || !fs::exists(pab)) return false;
++  std::error_code gone;
++  fs::remove_all(mods / kOldPack, gone);
 +  const std::string now = std::string(kVersion) + " " + std::to_string(fs::file_size(index)) + " " +
 +                          std::to_string(fs::file_size(pab));
-+  const Bytes was = goals::ReadWhole(stamp);
++  const Bytes was = fs::exists(stamp) ? goals::ReadWhole(stamp) : Bytes{};
 +  if (std::string(was.begin(), was.end()) == now) return false;
 +  const Bytes made = Change(goals::ReadWhole(index), goals::ReadWhole(pab));
 +  goals::Save(pack / "files" / inside / "qb.pab.xen", made.data(), made.size());
-+  std::error_code gone;  // version 1 had its own index as well
-+  fs::remove(pack / "files" / inside / "qb.pak.xen", gone);
-+  const bool first = !fs::exists(pack / "mod.toml");
-+  if (first) {
++  if (!fs::exists(pack / "mod.toml")) {
 +    const std::string about =
-+        "format = 1\nid = \"song-list-skip-ten\"\nname = \"Skip ten songs\"\nversion = \"1\"\n"
++        "format = 1\nid = \"fast-song-list\"\nname = \"Fast song list\"\nversion = \"1\"\n"
 +        "author = \"Made by this launcher\"\n"
-+        "description = \"In the song list, right and left on the D-pad move ten songs at a time.\"\n"
++        "description = \"Holding up or down in the song list goes about four times as fast.\"\n"
 +        "title_id = \"41560883\"\n";
 +    goals::Save(pack / "mod.toml", about.data(), about.size());
++    goals::SwitchOn(mods, kPack);
 +  }
 +  goals::Save(stamp, now.data(), now.size());
 +  return true;
 +}
 +
-+}  // namespace launcher::skip
++}  // namespace launcher::speed
