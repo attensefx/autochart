@@ -34,13 +34,21 @@ const scan = () => { const out = execFileSync(exe, [songs, library], { encoding:
 const read = () => new Map(fs.readFileSync(path.join(library, "library.txt"), "utf8").split("[song]").slice(1).map((block) => { const lines = block.trim().split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).trim()]); const get = (key) => lines.find(([name]) => name === key)?.[1]; return [get("title"), { start: get("preview_start"), stems: lines.filter(([key]) => key === "stem").map(([, value]) => value.split("|")[0]), parts: lines.filter(([key]) => key === "stem_part").length, file: lines.find(([key, value]) => key === "stem" && value.startsWith("preview|"))?.[1] }]; }));
 assert.match(scan(), /songs 5 converted 5 left out 0/); let now = read(); console.log([...now].map(([title, song]) => `  ${title}: start ${song.start}, ${song.stems.join("+")}`).join("\n"));
 assert.deepEqual([now.get("With one").start, now.get("With one").stems], ["0", ["song", "guitar", "preview"]]); assert.ok(now.get("With one").file.endsWith("preview.wav"));
-assert.deepEqual([now.get("Without any").start, now.get("Without any").stems], ["12000", ["song", "guitar"]]);
-assert.deepEqual([now.get("Another rate is not used").start, now.get("Another rate is not used").stems], ["12000", ["song", "guitar"]]);
+// None, or one at another rate: the launcher makes one the game can play.
+const made = (title) => {
+  const song = now.get(title); assert.deepEqual([song.start, song.stems], ["0", ["song", "guitar", "preview"]]);
+  const file = song.file.slice(song.file.indexOf("|") + 1); assert.match(file, /ch_[0-9a-f]+_preview\.wav$/); assert.ok(path.isAbsolute(file));
+  const b = fs.readFileSync(file); const rate = b.readUInt32LE(24); const frames = b.readUInt32LE(40) / 4; let loud = 0; let turns = 0; let up = true;
+  for (let i = rate; i < rate * 5; i += 1) { const v = b.readInt16LE(44 + i * 4); loud = Math.max(loud, Math.abs(v)); if ((v >= 0) !== up) { up = !up; turns += 1; } }
+  console.log(`  made for ${title}: ${rate} Hz, ${frames / rate} s, peak ${loud}, ${turns / 8} turns a second`);
+  assert.equal(rate, 44100); assert.ok(Math.abs(frames / rate - 30) < 0.01); assert.ok(loud > 5000); return { file, hz: turns / 8 };
+};
+const mixed = made("Without any"); const converted = made("Another rate is not used"); assert.ok(Math.abs(converted.hz - 660) < 3, "its own preview, at the same pitch");
 assert.deepEqual([now.get("Whole song in one file!").start, now.get("Whole song in one file!").stems], ["0", ["song", "preview"]]);
 assert.deepEqual([now.get("Packed").start, now.get("Packed").stems, now.get("Packed").parts], ["0", ["song", "guitar", "preview"], 3]);
 assert.match(scan(), /songs 5 converted 0 left out 0/, "nothing changed, nothing converted");
 // A preview added to a song already in the list is noticed.
-fs.writeFileSync(path.join(songs, "Without", "preview.wav"), wav(30, 44100, 660)); assert.match(scan(), /converted 1/); assert.equal(read().get("Without any").start, "0");
+fs.writeFileSync(path.join(songs, "Without", "preview.wav"), wav(30, 44100, 660)); assert.match(scan(), /converted 1/); assert.ok(read().get("Without any").file.endsWith("\\preview.wav")); assert.ok(!fs.existsSync(mixed.file), "the made one goes"); assert.ok(fs.existsSync(converted.file));
 // Every song gets goals, the pack is on once, and a second time changes nothing.
 const goals = execFileSync(exe, [songs, library, path.join(root, "goals")], { encoding: "utf8" }); console.log(goals.trim());
 assert.equal((goals.match(/goals 5 left out 0 records 7/g) || []).length, 2); assert.equal((goals.match(/on: custom-song-goals/g) || []).length, 1);
