@@ -15,10 +15,10 @@ index 0000000..db3c260
 +  altDone:
 +!macroend
 diff --git a/config/public-source-files.json b/config/public-source-files.json
-index 79166ce..5c55913 100644
+index 79166ce..147c020 100644
 --- a/config/public-source-files.json
 +++ b/config/public-source-files.json
-@@ -2,6 +2,31 @@
+@@ -2,6 +2,36 @@
    "schemaVersion": 1,
    "description": "Explicit public Autochart source inventory. Review additions before preparing a new snapshot. Only the listed files are included.",
    "files": [
@@ -36,6 +36,11 @@ index 79166ce..5c55913 100644
 +    "src/pages/studio/chartData.js",
 +    "src/pages/studio/deps.js",
 +    "src/pages/studio/houseStyle.js",
++    "src/services/soundQuality.js",
++    "src/pages/studio/useSoundChecks.js",
++    "src/services/playWhenOpen.js",
++    "src/services/gameSend.js",
++    "src/services/songStages.js",
 +    "src/pages/studio/presets.js",
 +    "src/pages/studio/Preview.jsx",
 +    "src/pages/studio/studio.css",
@@ -50,7 +55,7 @@ index 79166ce..5c55913 100644
      ".gitattributes",
      ".github/ISSUE_TEMPLATE/bug_report.yml",
      ".github/ISSUE_TEMPLATE/feature_request.yml",
-@@ -89,6 +114,7 @@
+@@ -89,6 +119,7 @@
      "electron/generatedTake.cjs",
      "electron/gpuFailure.cjs",
      "electron/hardwareProbe.cjs",
@@ -58,7 +63,16 @@ index 79166ce..5c55913 100644
      "electron/hostContext.cjs",
      "electron/jaRomaji.cjs",
      "electron/libraryPayload.cjs",
-@@ -715,6 +741,12 @@
+@@ -595,6 +626,8 @@
+     "src/pages/Setup.jsx",
+     "src/pages/Start.jsx",
+     "src/pages/generate/Console.jsx",
++    "src/pages/generate/useChartLook.js",
++    "src/pages/generate/ModelSettings.jsx",
+     "src/pages/generate/GeneratePage.jsx",
+     "src/pages/generate/GenerationProgress.jsx",
+     "src/pages/generate/LiveGeneration.jsx",
+@@ -715,6 +748,12 @@
      "src/web/webEngine.js",
      "vite.config.js",
      "vite.web.config.js",
@@ -222,12 +236,26 @@ index 0000000..3ab39d3
 +}
 +
 +module.exports = { dataName };
+diff --git a/electron/engineManager.cjs b/electron/engineManager.cjs
+index 722bf82..1417643 100644
+--- a/electron/engineManager.cjs
++++ b/electron/engineManager.cjs
+@@ -1847,7 +1847,8 @@ async function generateChart(userDataPath, sender, payload, options = {}) {
+       } catch {
+         throw new Error(`Engine result has no readable chart: ${result.chartPath || "missing"}`);
+       }
+-      const chartText = chartRead.data.toString("utf8");
++      const { tidyChart } = await import("../shared/chartStyle.js");
++      const chartText = tidyChart(chartRead.data.toString("utf8"));
+       let report = null;
+       if (result.reportPath) {
+         const reportRead = await readContainedOutputFile(
 diff --git a/electron/finishSong.cjs b/electron/finishSong.cjs
 new file mode 100644
-index 0000000..fc7eff3
+index 0000000..101ca59
 --- /dev/null
 +++ b/electron/finishSong.cjs
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,337 @@
 +// The last step of putting a song in Batch charting's finished folder: what the
 +// Guitar Hero launcher needs to preview and list it properly.
 +//
@@ -244,6 +272,8 @@ index 0000000..fc7eff3
 +const { decodeF32le, encodeVorbis, rateOf, RATE } = require("./stemExport.cjs");
 +
 +const READY = "autochart_preview_ready";
++// The preview's rate: the game can only play one at the song's own.
++const PREVIEW_RATE = "autochart_preview_rate";
 +const FULL_TITLE = "autochart_full_title";
 +const CLIP_SECONDS = 30;
 +const NUMBER = "playlist_track";
@@ -415,6 +445,16 @@ index 0000000..fc7eff3
 +
 +// --- one song ---
 +
++async function rateOfBytes(bytes, work) {
++  const file = path.join(work, "rate");
++  await fs.writeFile(file, bytes);
++  try {
++    return await rateOf(file);
++  } finally {
++    await fs.rm(file, { force: true });
++  }
++}
++
 +/**
 + * `files`: name -> bytes, without song.ini; `meta`: its lines as [key, value].
 + * Returns the finished { files, meta }, or null when there's nothing to do.
@@ -426,9 +466,20 @@ index 0000000..fc7eff3
 +    return rest.length === meta.length ? null : { files, meta: rest };
 +  }
 +  const fields = new Map(meta);
-+  if (fields.get(READY) === "1") return null;
 +  const out = new Map(files);
 +  const parts = songParts([...files.keys()]);
++  if (fields.get(READY) === "1") {
++    if (parts.length < 2) return null;
++    // A song given another start has its instruments written again, at another
++    // rate than the preview it had.
++    const kept = [...files.keys()].find((name) => PREVIEW.test(name));
++    const rate = await rateOfBytes(files.get(parts[0]), work);
++    if (kept && await rateOfBytes(files.get(kept), work).catch(() => 0) === rate) {
++      if (fields.get(PREVIEW_RATE) === String(rate) || !(Number(fields.get("autochart_lead_in")) > 0)) return null;
++      fields.set(PREVIEW_RATE, String(rate));
++      return { files, meta: [...fields] };
++    }
++  }
 +  const chorus = chorusFrom(new Map([...files].map(([name, bytes]) => [name.toLowerCase(), bytes])));
 +  const said = Number(fields.get("preview_start_time"));
 +  let start = chorus !== null ? Math.max(0, chorus - 0.3) : said > 0 ? said / 1000 : null;
@@ -444,14 +495,12 @@ index 0000000..fc7eff3
 +    start = Math.max(0, Math.min(start, sound.length / 2 / RATE - 10));
 +    if (parts.length > 1) {
 +      // At the song's own rate: the game plays a preview at it whatever the file says.
-+      const source = path.join(work, "rate");
-+      await fs.writeFile(source, files.get(parts[0]));
-+      const rate = await rateOf(source);
++      const rate = await rateOfBytes(files.get(parts[0]), work);
++      fields.set(PREVIEW_RATE, String(rate));
 +      const mixed = path.join(work, "preview.ogg");
 +      await encodeVorbis(wavOf(clipOf(sound, start), RATE), mixed, rate);
 +      for (const name of files.keys()) if (PREVIEW.test(name)) out.delete(name);
 +      out.set("preview.ogg", await fs.readFile(mixed));
-+      await fs.rm(source, { force: true });
 +      await fs.rm(mixed, { force: true });
 +    }
 +  }
@@ -579,7 +628,7 @@ index 965f53b..6481156 100644
          cacheParentFolder,
          cacheFolder: path.join(cacheParentFolder, settingsStore.CACHE_DIR_NAME),
 diff --git a/electron/libraryStore.cjs b/electron/libraryStore.cjs
-index 6bac741..a3f9e1e 100644
+index 6bac741..c3387a0 100644
 --- a/electron/libraryStore.cjs
 +++ b/electron/libraryStore.cjs
 @@ -1632,6 +1632,17 @@ function runFfmpeg(args) {
@@ -704,7 +753,7 @@ index 6bac741..a3f9e1e 100644
        await atomicWrite(path.join(stageDir, table.name), await fs.readFile(table.path));
      }
  
-@@ -2374,7 +2399,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2374,14 +2399,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      }
    }
  
@@ -713,6 +762,22 @@ index 6bac741..a3f9e1e 100644
  }
  
  async function saveSongToCloneHeroLibrary(userDataPath, songId, cloneHeroLibraryFolder, options = {}) {
+   const libraryFolder = folderPathValue(cloneHeroLibraryFolder);
+   if (!libraryFolder) throw new Error("Choose a Clone Hero / YARG library folder in Settings first.");
+   const song = await getSong(userDataPath, songId);
+-  const destDir = path.join(libraryFolder, cloneHeroSongFolderName(song, { copy: true }));
++  const destDir = path.join(libraryFolder, cloneHeroSongFolderName(song, { copy: options.plainName !== true }));
+   return exportSongToFolder(userDataPath, songId, destDir, options);
+ }
+ 
+@@ -2397,6 +2422,7 @@ async function exportSongIntoFolder(userDataPath, songId, folder, taken, options
+ }
+ 
+ module.exports = {
++  cloneHeroSongFolderName,
+   waitForProjectWrites,
+   withProjectWrite: serializeProjectWrite,
+   updateSong,
 diff --git a/electron/lyricsLookup.cjs b/electron/lyricsLookup.cjs
 index fb1c1cf..e31a8d3 100644
 --- a/electron/lyricsLookup.cjs
@@ -772,7 +837,7 @@ index fb1c1cf..e31a8d3 100644
  
    return { request };
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..8cd3796 100644
+index b628015..1d36200 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
 @@ -14,6 +14,7 @@ const settingsStore = require("./settingsStore.cjs");
@@ -796,7 +861,7 @@ index b628015..8cd3796 100644
  const usageCountsModule = require("./usageCounts.cjs");
  const feedbackModule = require("./feedback.cjs");
 +const { createBatchFolder, overlapping, removeVideos } = require("./batchFolder.cjs");
-+const { replaceOriginal, swapIn, throwAway } = require("./replaceOriginal.cjs");
++const { findSong, replaceOriginal, swapIn, throwAway } = require("./replaceOriginal.cjs");
 +const { finishSong, finishFiles } = require("./finishSong.cjs");
 +const { watchXInput } = require("./xinputReader.cjs");
 +const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
@@ -964,27 +1029,22 @@ index b628015..8cd3796 100644
      } catch (err) {
        throw await annotateWriteFailure(err, dest);
      }
-@@ -1333,6 +1450,45 @@ function registerIpcHandlers() {
+@@ -1333,6 +1450,50 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
-+  ipcMain.handle("batch:replaceOriginal", async (_event, relative, songId, versionId, options = {}) => {
-+    const songs = await batchFolders.songs.folder();
-+    const finished = await batchFolders.finished.folder();
-+    if (!songs || !finished || path.relative(path.resolve(songs), path.resolve(finished)) !== "") {
-+      throw new Error("Replacing originals isn't turned on.");
-+    }
-+    const context = await libraryContext();
++  // The song's new version where `original` is.
++  async function putInPlace({ context, songId, versionId, original, dropVideo = false }) {
 +    const song = await libraryStore.getSong(context, songId);
 +    const { audioLeadInMs } = await import("../shared/projectFile.js");
 +    const version = (song.versions || []).find((entry) => entry.id === versionId) || null;
 +    const settings = await readAppSettings();
 +    const replaceWith = async (startRoom) => replaceOriginal({
-+      original: await batchFolders.songs.resolveInside(relative),
++      original,
 +      exportInto: (dir) => libraryStore.exportSongToFolder(context, songId, dir, { versionId, exportStems: settings.exportStems === true, startRoom }),
 +      finish: (parts, work) => finishFiles(parts, work).catch((error) => { console.warn(`[batch] Couldn't finish the song: ${error?.message || error}`); return null; }),
 +      leadInMs: audioLeadInMs(song, version),
-+      dropVideo: options.dropVideo === true,
++      dropVideo,
 +      workRoot: path.join(app.getPath("temp"), "autochart-replace"),
 +      keepFolder: path.join(app.getPath("documents"), "Autochart replaced songs"),
 +      trash: (file) => shell.trashItem(file),
@@ -995,6 +1055,16 @@ index b628015..8cd3796 100644
 +      if (!/drop audio stems/.test(error?.message || "")) throw error;
 +      return replaceWith(false);
 +    });
++  }
++
++  ipcMain.handle("batch:replaceOriginal", async (_event, relative, songId, versionId, options = {}) => {
++    const songs = await batchFolders.songs.folder();
++    const finished = await batchFolders.finished.folder();
++    if (!songs || !finished || path.relative(path.resolve(songs), path.resolve(finished)) !== "") {
++      throw new Error("Replacing originals isn't turned on.");
++    }
++    const context = await libraryContext();
++    await putInPlace({ context, songId, versionId, original: await batchFolders.songs.resolveInside(relative), dropVideo: options.dropVideo === true });
 +    countSongExport(context, songId, "folder");
 +  });
 +
@@ -1010,7 +1080,7 @@ index b628015..8cd3796 100644
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1375,10 +1531,12 @@ function registerIpcHandlers() {
+@@ -1375,10 +1536,12 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(exportGrant.folder);
@@ -1024,16 +1094,53 @@ index b628015..8cd3796 100644
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1430,7 +1588,7 @@ function registerIpcHandlers() {
-         await libraryContext(),
+@@ -1426,12 +1589,28 @@ function registerIpcHandlers() {
+     let out;
+     try {
+       await assertWritableFolder(settings.cloneHeroLibraryFolder);
++      const context = await libraryContext();
++      // Saved to the folder the songs are charted in, it takes the place of the
++      // one there: a second copy would be in the game's list twice.
++      const ours = await replacing() && sameFolder(await batchFolders.finished.folder(), settings.cloneHeroLibraryFolder);
++      if (ours) {
++        const song = await libraryStore.getSong(context, songId);
++        const original = await findSong(settings.cloneHeroLibraryFolder, {
++          name: libraryStore.cloneHeroSongFolderName(song), title: song.meta?.title, artist: song.meta?.artist,
++        });
++        if (original) {
++          await putInPlace({ context, songId, versionId, original });
++          countSongExport(context, songId, "library");
++          return { path: original, format: "clone-hero", message: `Replaced the song in your folder: ${original}` };
++        }
++      }
+       out = await libraryStore.saveSongToCloneHeroLibrary(
+-        await libraryContext(),
++        context,
          songId,
          settings.cloneHeroLibraryFolder,
 -        { versionId, albumArt, exportStems: settings.exportStems === true }
-+        { versionId, albumArt, exportStems: settings.exportStems === true, startRoom: true }
++        { versionId, albumArt, exportStems: settings.exportStems === true, startRoom: true, plainName: ours }
        );
++      if (ours) await finishNew(out.path);
      } catch (err) {
        throw await annotateWriteFailure(err, settings.cloneHeroLibraryFolder);
-@@ -1703,7 +1861,7 @@ function createWindow() {
+     }
+@@ -1549,7 +1728,13 @@ function registerIpcHandlers() {
+       async ({ enginePayload, settings }) => {
+         const result = await engineManager.generateChart(userDataPath(), event.sender, enginePayload, { settings });
+         if (result.status !== "completed") return { jobId: result.jobId, status: result.status };
+-        return { jobId: result.jobId, status: result.status, chartText: result.chartText, inpaint: result.inpaint };
++        const { tidyNoteLines } = await import("../shared/chartStyle.js");
++        const inpaint = result.inpaint;
++        if (inpaint?.regions && !/drum|vocal/i.test(enginePayload.generatorId || "")) {
++          const tidy = (item) => (Array.isArray(item?.noteLines) ? { ...item, noteLines: tidyNoteLines(item.noteLines, inpaint.resolution || 192) } : item);
++          inpaint.regions = inpaint.regions.map((region) => ({ ...tidy(region), ...(Array.isArray(region.tries) ? { tries: region.tries.map(tidy) } : {}) }));
++        }
++        return { jobId: result.jobId, status: result.status, chartText: result.chartText, inpaint };
+       }
+     )
+   );
+@@ -1703,7 +1888,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -1042,7 +1149,7 @@ index b628015..8cd3796 100644
      ...(iconPath ? { icon: iconPath } : {}),
      // Match the app's dark window plane so there's no white flash before the
      // renderer paints; reveal the window only once it has content.
-@@ -1770,6 +1928,7 @@ function registerMediaProtocol() {
+@@ -1770,6 +1955,7 @@ function registerMediaProtocol() {
      MEDIA_SCHEME,
      createMediaProtocolHandler({
        getPreviewSource: getVideoPreviewSource,
@@ -1231,10 +1338,10 @@ index a116268..1845f75 100644
      request: (name, params) => invoke("lyrics:request", name, params),
 diff --git a/electron/replaceOriginal.cjs b/electron/replaceOriginal.cjs
 new file mode 100644
-index 0000000..ad12cd4
+index 0000000..cb5f3c5
 --- /dev/null
 +++ b/electron/replaceOriginal.cjs
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,224 @@
 +// Batch charting's "replace originals": puts the newly charted version where the
 +// original song is. As little as possible changes (the chart and its song.ini
 +// entries), a song that would lose a track or a stem is left alone, and the old
@@ -1429,12 +1536,36 @@ index 0000000..ad12cd4
 +  }
 +}
 +
++const plain = (text) => String(text || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
++
++/** Where `folder` holds the song already: by its name ("Artist - Title", or an
++ * older "… (Autochart)" copy), else by the title and artist in its song.ini.
++ * "" when it isn't there, or when several could be it. */
++async function findSong(folder, { name, title, artist }) {
++  const entries = (await fs.readdir(folder, { withFileTypes: true }))
++    .filter((entry) => entry.isDirectory() || (entry.isFile() && /\.sng$/i.test(entry.name)));
++  for (const wanted of [name, `${name} (Autochart)`]) {
++    const hit = entries.find((entry) => entry.name.replace(entry.isFile() ? /\.sng$/i : /$^/, "").toLowerCase() === wanted.toLowerCase());
++    if (hit) return path.join(folder, hit.name);
++  }
++  if (!plain(title)) return "";
++  const sng = await loadSng();
++  const hits = [];
++  for (const entry of entries) {
++    if (!entry.isDirectory()) continue;
++    const text = await fs.readFile(path.join(folder, entry.name, "song.ini"), "utf8").catch(() => "");
++    const meta = new Map(sng.iniToSngMetadata(text));
++    if (plain(meta.get("autochart_full_title") || meta.get("name")) === plain(title) && plain(meta.get("artist")) === plain(artist)) hits.push(entry.name);
++  }
++  return hits.length === 1 ? path.join(folder, hits[0]) : "";
++}
++
 +// The chart and audio of an export; its art and project file stay out of the song.
 +function onlySong(files) {
 +  return new Map([...files].filter(([name]) => CHART.test(name) || AUDIO.test(name)));
 +}
 +
-+module.exports = { compose, replaceOriginal, songOnly, swapIn, throwAway, tracksOf };
++module.exports = { compose, findSong, replaceOriginal, songOnly, swapIn, throwAway, tracksOf };
 diff --git a/electron/songChorus.cjs b/electron/songChorus.cjs
 new file mode 100644
 index 0000000..71e270f
@@ -2011,7 +2142,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..9269920 100644
+index d91adb4..5b4e0c5 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2019,7 +2150,7 @@ index d91adb4..9269920 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.3.6",
++  "version": "0.4.0",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2027,12 +2158,12 @@ index d91adb4..9269920 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.3.6",
++      "version": "0.4.0",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..ce2c60d 100644
+index 81301b9..64546f1 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2041,7 +2172,7 @@ index 81301b9..ce2c60d 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.3.6",
++  "version": "0.4.0",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -2919,10 +3050,10 @@ index 0000000..0531fe1
 +export const tierOf = (rating) => [0, 0, 0, 1, 2, 2, 3, 4, 5, 5, 6][rating] ?? 0;
 diff --git a/shared/chartStyle.js b/shared/chartStyle.js
 new file mode 100644
-index 0000000..4aebd21
+index 0000000..a6d931a
 --- /dev/null
 +++ b/shared/chartStyle.js
-@@ -0,0 +1,560 @@
+@@ -0,0 +1,640 @@
 +// Chart Studio: rewrites a five-fret track in a chosen charting style. Pure and
 +// deterministic: the same chart and choices always give the same result, and a
 +// choice left at "keep" leaves that side of the chart alone.
@@ -3315,13 +3446,90 @@ index 0000000..4aebd21
 +  });
 +}
 +
++// Runs of notes struck right after each other, as [from, to].
++function quickRuns(notes, resolution) {
++  const near = resolution / 6 + 1;
++  const runs = [];
++  for (let from = 0; from < notes.length;) {
++    let to = from;
++    while (to + 1 < notes.length && notes[to + 1].tick - notes[to].tick <= near) to += 1;
++    if (to > from) runs.push([from, to]);
++    from = to + 1;
++  }
++  return runs;
++}
++const longest = (note) => Math.max(...note.frets.values());
++
++// A quick run, and the held note it leads to: the first note is strummed and
++// the rest are hammered on.
++function playRuns(notes, resolution) {
++  const out = [...notes];
++  for (const [from, last] of quickRuns(notes, resolution)) {
++    let to = last;
++    if (to - from < 2) continue;
++    const next = notes[to + 1];
++    if (next && next.tick - notes[to].tick <= resolution / 2 && longest(next) >= resolution / 2) to += 1;
++    const run = notes.slice(from, to + 1);
++    if (!run.every((note, k) => single(note) && !note.tap && (!k || fretOf(note) !== fretOf(run[k - 1])))) continue;
++    run.forEach((note, k) => { out[from + k] = { ...note, force: naturalHopo(note, notes[from + k - 1], resolution) !== (k > 0) }; });
++  }
++  return out;
++}
++
++/**
++ * A generated track's tails as charters write them. A tail stops before the
++ * next note, and one too short to hold goes. Notes struck one after the other
++ * and left ringing together keep their tails, which all end at once.
++ */
++function tidyTails(notes, resolution) {
++  const space = resolution / 8;
++  const lengths = notes.map((note, i) => {
++    const next = notes[i + 1];
++    let length = longest(note);
++    if (next && note.tick + length > next.tick - space) length = Math.floor(next.tick - space - note.tick);
++    // An eighth note less its gap is still worth holding.
++    return length < resolution / 2 - space ? 0 : length;
++  });
++  for (const [from, to] of quickRuns(notes, resolution)) {
++    if (lengths[to] < resolution / 2) continue;
++    const end = notes[to].tick + lengths[to];
++    const later = new Set(notes[to].frets.keys());
++    for (let i = to - 1; i >= from; i--) {
++      const frets = [...notes[i].frets.keys()];
++      // Its fret struck again, or an open note: nothing left to hold.
++      const free = !frets.some((fret) => later.has(fret)) && !later.has(OPEN) && !frets.includes(OPEN);
++      if (free && notes[i].tick + longest(notes[i]) >= notes[to].tick + resolution / 2) lengths[i] = end - notes[i].tick;
++      frets.forEach((fret) => later.add(fret));
++    }
++  }
++  return notes.map((note, i) => ({ ...note, frets: new Map([...note.frets.keys()].map((fret) => [fret, lengths[i]])) }));
++}
++
++export const tidyNotes = (notes, resolution) => playRuns(tidyTails(notes, resolution), resolution);
++
++/** The guitar and bass tracks of a generated .chart, tidied. */
++export function tidyChart(text) {
++  const resolution = Number(text.match(/^\s*Resolution\s*=\s*(\d+)/m)?.[1]) || 192;
++  return text.replace(/(\[(?:Expert|Hard|Medium|Easy)(?:Single|DoubleBass)\]\s*\{\r?\n)([\s\S]*?)(\r?\n\})/g, (_all, head, body, tail) => {
++    const { notes, others } = readTrack(body.split(/\r?\n/));
++    return head + writeTrack(tidyNotes(notes, resolution), others).join("\n") + tail;
++  });
++}
++
++/** The same for an Inpaint's [tick, type, sustain] lines. */
++export function tidyNoteLines(lines, resolution) {
++  const { notes } = readTrack(lines.map(([tick, type, length]) => `${tick} = N ${type} ${length}`));
++  return writeTrack(tidyNotes(notes, resolution), []).map((line) => line.match(/\d+/g).map(Number));
++}
++
 +/**
 + * One track body restyled. `starPower(notes)` returns [[tick, length]] for
 + * "auto" (the app passes its own placement rules).
 + */
-+export function styleTrack(body, style = {}, { resolution = 192, starPower = null } = {}) {
++export function styleTrack(body, style = {}, { resolution = 192, starPower = null, tidy = false } = {}) {
 +  const options = { ...DEFAULT_STYLE, ...style };
 +  let { notes, others } = readTrack(body);
++  if (tidy) notes = tidyNotes(notes, resolution);
 +  // How the chart plays now, to hold "keep" notes to it after others move.
 +  const before = techniques(notes, resolution);
 +  const played = new Map(notes.map((note, i) => [note.tick, before[i]]));
@@ -3363,8 +3571,11 @@ index 0000000..4aebd21
 +      return { ...note, force: want !== natural };
 +    });
 +  }
++  if (tidy && options.hopo !== "strum") notes = playRuns(notes, resolution);
 +  if (options.taps !== "keep") notes = setTaps(notes, options.taps, resolution, others);
 +  if (options.minSustain !== "keep" || options.gap !== "keep") notes = styleSustains(notes, options, resolution);
++  // The style may have moved the end the others share.
++  if (tidy && options.minSustain !== "none") notes = tidyTails(notes, resolution);
 +
 +  if (options.starPower !== "keep") {
 +    others = others.filter((other) => !/^S\s+2\s/.test(other.text));
@@ -4076,7 +4287,7 @@ index 0000000..7725f47
 +  return { ...vocals, slots };
 +}
 diff --git a/src/App.jsx b/src/App.jsx
-index c7b4ae7..a8056b6 100644
+index c7b4ae7..be73150 100644
 --- a/src/App.jsx
 +++ b/src/App.jsx
 @@ -11,7 +11,9 @@ import { importSongFolder, saveImportedSong } from "./services/songImport.js";
@@ -4116,52 +4327,55 @@ index c7b4ae7..a8056b6 100644
        return;
      }
      if (updateState.announce) {
-@@ -440,8 +441,23 @@ export default function App() {
+@@ -440,9 +441,16 @@ export default function App() {
    };
  
    const handleSetupDone = () => {
+-    setPage("generate");
 +    setPage(isWebApp() ? "generate" : "songs");
-+  };
-+
-+  // The songs open in the editor, for the menu: the last few, and always the one on screen.
-+  const titled = projects.filter((project) => project.title);
-+  const openSongs = titled.filter((project, i) => i >= titled.length - 4 || project.key === activeProject)
-+    .map((project) => ({ key: project.key, title: project.title, active: project.key === activeProject }));
+   };
+ 
 +  // One empty song is enough: New song goes back to it.
 +  const openNewSong = () => {
 +    const empty = projects.find((project) => !project.songId && !project.importedSong && !project.pendingFile && !project.busy && !project.title);
 +    if (!empty) { handleCreateSong(); return; }
 +    setWorkspace((now) => ({ ...now, activeProject: empty.key }));
-     setPage("generate");
-   };
-+  // Single song editor opens on the song being worked on, else on the projects.
-+  const current = projects.find((project) => project.key === activeProject);
-+  const openSong = Boolean(current && (current.songId || current.busy || current.title));
- 
++    setPage("generate");
++  };
    return (
      <div className="ac-stage">
-@@ -455,12 +471,15 @@ export default function App() {
+       <div
+@@ -455,13 +463,11 @@ export default function App() {
            theme={themePreference}
            setTheme={handleSetTheme}
            page={page}
 -          onNav={setPage}
-+          onNav={(next) => setPage(next === "generate" && !isWebApp() && !openSong ? "library" : next)}
-           libFilter={libFilter}
-           onLibFilter={(id) => {
-             setLibFilter(id);
-             setPage("library");
+-          libFilter={libFilter}
+-          onLibFilter={(id) => {
+-            setLibFilter(id);
+-            setPage("library");
++          onNav={(next) => {
++            const open = projects.find((project) => project.key === activeProject);
++            if (next === "generate" && !isWebApp() && !(open && (open.songId || open.busy || open.title))) openNewSong();
++            else setPage(next);
            }}
-+          onNewSong={openNewSong}
-+          openSongs={openSongs}
-+          onOpenSong={(key) => { setWorkspace((now) => ({ ...now, activeProject: key })); setPage("generate"); }}
-           libCounts={libCounts}
+-          libCounts={libCounts}
            collapsed={railCollapsed}
            onToggleCollapse={handleToggleRail}
-@@ -506,6 +525,14 @@ export default function App() {
+           update={updateState}
+@@ -497,6 +503,7 @@ export default function App() {
+               initialFile={project.pendingFile}
+               onOpenSongFolders={(folders) => handleOpenSongFolders(project.key, folders)}
+               onSongTitle={handleSongTitle}
++              onBack={isWebApp() ? null : () => setPage("songs")}
+               onSaved={handleLibrarySaved}
+               onGeneratedSong={(data) => handleGeneratedSong(project.key, data)}
+               onProjectIdentified={(songId) => handleProjectIdentified(project.key, songId)}
+@@ -506,6 +513,14 @@ export default function App() {
                onVideoRequestHandled={() => setVideoRequest(null)}
              />
            ))}
-+          {!isWebApp() && <BatchChart active={page === "songs"} onChangeStyle={(songId) => { setStyleSong({ songId }); setPage("studio"); }} onProjectDeleted={handleProjectDeleted} onOpenSong={async (songId) => {
++          {!isWebApp() && <BatchChart active={page === "songs"} onNewSong={openNewSong} onProjects={() => { setLibFilter("all"); setPage("library"); }} onChangeStyle={(songId) => { setStyleSong({ songId }); setPage("studio"); }} onProjectDeleted={handleProjectDeleted} onOpenSong={async (songId) => {
 +            const record = await getSongRecord(songId);
 +            if (record) handleImport(await recordToImported(record));
 +          }} />}
@@ -4186,11 +4400,11 @@ index e03bb68..46f6a0f 100644
              <button
                type="button"
 diff --git a/src/components/index.jsx b/src/components/index.jsx
-index cd3ad47..71e940b 100644
+index cd3ad47..97420dc 100644
 --- a/src/components/index.jsx
 +++ b/src/components/index.jsx
 @@ -1,7 +1,9 @@
-+import { getNewSongs, subscribeNewSongs } from "../services/newSongs.js";
++import { getSongStages, showStage, subscribeSongStages } from "../services/songStages.js";
 +import { PAGES } from "../pages/studio/pages.js";
  import { I } from "../icons.jsx";
  import { isWebApp } from "../services/runtimeBridge.js";
@@ -4200,7 +4414,7 @@ index cd3ad47..71e940b 100644
  import ProgressRing from "./ProgressRing.jsx";
  import HelpMenu from "./HelpMenu.jsx";
  import { getQueue, queueSummary, subscribeQueue } from "../services/generationQueue.js";
-@@ -47,10 +49,6 @@ export function FretStrip({ className = "" }) {
+@@ -47,19 +49,12 @@ export function FretStrip({ className = "" }) {
    );
  }
  
@@ -4211,22 +4425,16 @@ index cd3ad47..71e940b 100644
  
  export function Rail({
    theme,
-@@ -59,6 +57,9 @@ export function Rail({
+   setTheme,
+   page,
    onNav,
-   libFilter,
-   onLibFilter,
-+  onNewSong,
-+  openSongs = [],
-+  onOpenSong,
-   libCounts,
+-  libFilter,
+-  onLibFilter,
+-  libCounts,
    collapsed,
    onToggleCollapse,
-@@ -71,14 +72,15 @@ export function Rail({
-   // Start takes the library's place, and the open song gets its own slot.
-   const web = isWebApp();
-   const queue = useSyncExternalStore(subscribeQueue, getQueue);
-+  const newSongs = useSyncExternalStore(subscribeNewSongs, getNewSongs);
-   const queueRunning = queue.running;
+   update = null,
+@@ -75,12 +70,16 @@ export function Rail({
    const queuePercent = queueRunning ? queueSummary(queue).percent : 0;
    const home = web
      ? { id: "start", name: t("Start"), icon: <I.home /> }
@@ -4238,8 +4446,14 @@ index cd3ad47..71e940b 100644
 +    ...(web ? [] : [{ id: "generate", name: PAGES.generate, icon: <I.bolt /> }]),
      { id: "settings", name: t("Settings"), icon: <I.gear /> },
    ];
++  // Shortcuts to the songs at each stage.
++  const stages = useSyncExternalStore(subscribeSongStages, getSongStages);
++  const onSongs = page === "songs" || page === "studio" || page === "library";
++  const shortcuts = [["chart", "Need charting", <I.boltFill />], ["charted", "Charted", <I.check />], ["game", "In your game", <I.gamepad />], ["star", "Favourites", <I.star />]];
    const themeLabel = theme === "system" ? t("System theme") : theme === "light" ? t("Light mode") : t("Dark mode");
-@@ -91,7 +93,7 @@ export function Rail({
+   return (
+     <aside className={"rail" + (collapsed ? " collapsed" : "")} aria-label={t("Primary navigation")}>
+@@ -91,7 +90,7 @@ export function Rail({
              <span className="logo-star">
                <I.star />
              </span>
@@ -4248,7 +4462,7 @@ index cd3ad47..71e940b 100644
            </a>
          ) : (
            <button
-@@ -104,7 +106,7 @@ export function Rail({
+@@ -104,7 +103,7 @@ export function Rail({
              <span className="logo-star">
                <I.star />
              </span>
@@ -4257,7 +4471,7 @@ index cd3ad47..71e940b 100644
            </button>
          )}
          {/* the signature fret strip doubles as the collapse handle */}
-@@ -121,40 +123,39 @@ export function Rail({
+@@ -121,40 +120,33 @@ export function Rail({
        </div>
        <nav className="rail-nav" aria-label={t("Sections")}>
          {pages.map((it) => (
@@ -4266,8 +4480,9 @@ index cd3ad47..71e940b 100644
 -            key={it.id}
              type="button"
 -            className={"rail-item" + (page === it.id ? " active" : "")}
-+            className={"rail-item" + (page === it.id || (it.id === "songs" && page === "studio") || (it.id === "generate" && page === "library") ? (it.id === "generate" && !web ? " active is-open" : " active") : "")}
-             onClick={() => onNav(it.id)}
+-            onClick={() => onNav(it.id)}
++            className={"rail-item" + (page === it.id || (!web && it.id === "songs" && onSongs) ? (it.id === "songs" && !web && page === "songs" && stages.filter ? " active is-open" : " active") : "")}
++            onClick={() => { if (it.id === "songs") showStage(""); onNav(it.id); }}
              title={it.name}
              aria-current={page === it.id ? "page" : undefined}
            >
@@ -4276,20 +4491,14 @@ index cd3ad47..71e940b 100644
              <span className="rail-item-label">{it.name}</span>
 -            {it.id === "library" && queueRunning && <span className="rail-count">{queuePercent}%</span>}
 +            {it.id === "songs" && queueRunning && <span className="rail-count">{queuePercent}%</span>}
-+            {it.id === "songs" && !queueRunning && newSongs > 0 && <span className="rail-new" title={`${newSongs} new`}>{newSongs}</span>}
            </button>
-+          {it.id === "generate" && !web && ["library", "generate"].includes(page) && (
++          {it.id === "songs" && !web && (
 +            <div className="rail-subs" role="group" aria-label={it.name}>
-+              {[
-+                ["all", t("Projects"), <I.folder />, page === "library" && libFilter !== "favorites", () => onLibFilter("all"), libCounts?.all],
-+                ["favorites", "Favourites", <I.star />, page === "library" && libFilter === "favorites", () => onLibFilter("favorites"), libCounts?.favorites],
-+                ["new", "New song", <I.plus />, page === "generate" && !songTitle, onNewSong],
-+                ...openSongs.map((song) => [song.key, song.title, <I.music />, page === "generate" && song.active, () => onOpenSong(song.key)]),
-+              ].map(([id, name, icon, on, go, count]) => (
-+                <button key={id} type="button" className={"rail-item sub" + (on ? " active" : "")} onClick={go} title={name} aria-current={on ? "page" : undefined}>
++              {shortcuts.map(([id, name, icon]) => (
++                <button key={id} type="button" className={"rail-item sub" + (page === "songs" && stages.filter === id ? " active" : "")} onClick={() => { showStage(id); onNav("songs"); }} title={name} aria-current={page === "songs" && stages.filter === id ? "page" : undefined}>
 +                  {icon}
 +                  <span className="rail-item-label">{name}</span>
-+                  {count > 0 && <span className="rail-count">{count}</span>}
++                  {stages.counts[id] > 0 && <span className="rail-count">{stages.counts[id]}</span>}
 +                </button>
 +              ))}
 +            </div>
@@ -4320,7 +4529,7 @@ index cd3ad47..71e940b 100644
        {web && (
          <div className="rail-section">
            <div className="rail-label">{t("Song")}</div>
-@@ -219,6 +220,7 @@ export function Rail({
+@@ -219,6 +211,7 @@ export function Rail({
            </span>
          </button>
        )}
@@ -4328,6 +4537,44 @@ index cd3ad47..71e940b 100644
      </aside>
    );
  }
+diff --git a/src/highway/HighwayPreview.jsx b/src/highway/HighwayPreview.jsx
+index afe18c5..f20b1af 100644
+--- a/src/highway/HighwayPreview.jsx
++++ b/src/highway/HighwayPreview.jsx
+@@ -1,3 +1,4 @@
++import { subscribePlayRequest, takePlayRequest } from "../services/playWhenOpen.js";
+ import {
+   forwardRef,
+   useCallback,
+@@ -665,6 +666,19 @@ function HighwayPreview(
+     setPlayingState(true);
+     syncVideo(engine.songTime, true);
+   }, [ready, setPlayingState, syncVideo, startRun]);
++  // "Test" in the song list starts the preview that's on screen, once it can play.
++  const transportRef = useRef(null);
++  useEffect(() => {
++    if (!ready || hideTransport) return undefined;
++    let timer = 0;
++    const start = () => {
++      clearTimeout(timer);
++      timer = setTimeout(() => { if (transportRef.current?.offsetParent && takePlayRequest()) playPreview(); }, 250);
++    };
++    start();
++    const off = subscribePlayRequest(start);
++    return () => { clearTimeout(timer); off(); };
++  }, [ready, hideTransport, playPreview]);
+   const pausePreview = useCallback(() => {
+     const engine = engineRef.current;
+     if (!engine || !engine.running) return;
+@@ -1073,7 +1087,7 @@ function HighwayPreview(
+         </span>}
+         {playMode && <PlayHud ref={hudRef} phase={playPhase} part={track?.part || "guitar"} />}
+       </div>
+-      {!hideTransport && <div className="transport">
++      {!hideTransport && <div className="transport" ref={transportRef}>
+         <button className="transport-btn" onClick={playing ? pausePreview : playPreview} disabled={!ready}>{playing ? <><I.pause aria-hidden="true" /> {t("Pause")}</> : <><I.play aria-hidden="true" /> {t("Play")}</>}</button>
+         <button className="transport-btn ghost icon-only" onClick={restartPreview} disabled={!ready} title={t("Restart from the beginning")} aria-label={t("Restart from the beginning")}><I.restart aria-hidden="true" /></button>
+         <span className="transport-time">{fmtTime(progress.time)}</span>
 diff --git a/src/highway/PlayControlsSheet.jsx b/src/highway/PlayControlsSheet.jsx
 index 35e0831..402888e 100644
 --- a/src/highway/PlayControlsSheet.jsx
@@ -4356,10 +4603,10 @@ index 35e0831..402888e 100644
        window.removeEventListener("gamepaddisconnected", scan);
      };
 diff --git a/src/i18n/es.js b/src/i18n/es.js
-index 449b858..ba2916c 100644
+index 449b858..b77127e 100644
 --- a/src/i18n/es.js
 +++ b/src/i18n/es.js
-@@ -686,6 +686,79 @@ export default {
+@@ -686,6 +686,76 @@ export default {
  
    // Library and queue
    "Add all": "Agregar todas",
@@ -4382,7 +4629,6 @@ index 449b858..ba2916c 100644
 +  "Replace my files": "Reemplazar mis archivos",
 +  "Change folder": "Cambiar carpeta",
 +  "Cancelling…": "Cancelando…",
-+  "Export paused at {done} of {total}": "Exportación en pausa en {done} de {total}",
 +  "Searching…": "Buscando…",
 +  "Pick the right one to fill in its details and cover.": "Elige la correcta para rellenar sus datos y portada.",
 +  "Nothing found. Check the title and artist, or type the details in.": "No se encontró nada. Revisa el título y el artista, o escribe los datos.",
@@ -4393,8 +4639,6 @@ index 449b858..ba2916c 100644
 +  "Choose cover": "Elegir portada",
 +  "Search online": "Buscar en línea",
 +  "Opening {title}…": "Abriendo {title}…",
-+  "Replace originals ({count})": "Reemplazar originales ({count})",
-+  "Export {count} song|Export {count} songs": ["Exportar {count} canción", "Exportar {count} canciones"],
 +  "Keep videos": "Conservar videos",
 +  "Leave them out": "Omitirlos",
 +  "Songs folder": "Carpeta de canciones",
@@ -4439,7 +4683,7 @@ index 449b858..ba2916c 100644
    "Add {title} to favorites": "Agregar {title} a favoritos",
    "Add to favorites": "Agregar a favoritos",
    "Add to the queue": "Agregar a la fila",
-@@ -733,7 +806,6 @@ export default {
+@@ -733,7 +803,6 @@ export default {
    "match “{query}”": "coinciden con “{query}”",
    "{model} isn't ready yet.": "{model} todavía no está listo.",
    "Moved “{title}” to the Trash from {path}.": "Se movió “{title}” a la papelera desde {path}.",
@@ -4447,7 +4691,7 @@ index 449b858..ba2916c 100644
    "No projects found": "No se encontraron proyectos",
    "No songs yet": "Todavía no hay canciones",
    "No takes yet": "Todavía no hay tomas",
-@@ -758,7 +830,6 @@ export default {
+@@ -758,7 +827,6 @@ export default {
    "Search projects, artists, charters": "Buscar proyectos, artistas, charters",
    "Separating": "Separando",
    "Songs are still importing. Drop more once they're in.": "Todavía se están importando canciones. Suelta más cuando terminen.",
@@ -4455,7 +4699,7 @@ index 449b858..ba2916c 100644
    "{step} on CPU": "{step} en la CPU",
    "stopped with {count} left": "se detuvo con {count} pendientes",
    "Stopping after this song… {count} imported": "Deteniendo después de esta canción… {count} importadas",
-@@ -916,7 +987,6 @@ export default {
+@@ -916,7 +984,6 @@ export default {
    "Close {window}": "Cerrar {window}",
    "Code on GitHub": "Código en GitHub",
    "Collapse sidebar": "Contraer barra lateral",
@@ -4463,7 +4707,7 @@ index 449b858..ba2916c 100644
    "Color theme": "Tema de color",
    "Color theme: {theme}": "Tema de color: {theme}",
    "{count} file|{count} files": ["{count} archivo", "{count} archivos"],
-@@ -932,14 +1002,12 @@ export default {
+@@ -932,14 +999,12 @@ export default {
    "Exports carry the project, so a song opens again with all its takes.": "Las exportaciones llevan el proyecto, así que una canción vuelve a abrirse con todas sus tomas.",
    "Exports use square album art.": "Las exportaciones usan portada cuadrada.",
    "Extracting {file}": "Extrayendo {file}",
@@ -4478,7 +4722,7 @@ index 449b858..ba2916c 100644
    "Light mode": "Modo claro",
    "{model} is ready": "{model} está listo",
    "Move, add and delete notes on the Edit tab.": "Mueve, agrega y borra notas en la pestaña Editar.",
-@@ -957,7 +1025,6 @@ export default {
+@@ -957,7 +1022,6 @@ export default {
    "Pick your {library} songs folder to save this chart. You only need to do this once.": "Elige tu carpeta de canciones de {library} para guardar este chart. Solo tienes que hacerlo una vez.",
    "Preparing download": "Preparando la descarga",
    "Primary navigation": "Navegación principal",
@@ -4486,7 +4730,7 @@ index 449b858..ba2916c 100644
    "Projects come back": "Los proyectos vuelven",
    "Restart to update": "Reiniciar para actualizar",
    "Sections": "Secciones",
-@@ -1033,7 +1100,6 @@ export default {
+@@ -1033,7 +1097,6 @@ export default {
    "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "Se descargó {file}. Descomprímelo en tu carpeta de canciones de Clone Hero o YARG.",
    "Downloading {model}.": "Descargando {model}.",
    "Downloads the first time you use it.": "Se descarga la primera vez que lo uses.",
@@ -4494,7 +4738,7 @@ index 449b858..ba2916c 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "El chart final necesita un solo mapa de tiempos. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "El chart final necesita un solo audio de origen. Antes de exportar, asigna tomas generadas con el mismo silencio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "El chart final necesita un solo audio de origen. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +1987,24 @@ export default {
+@@ -1921,4 +1984,24 @@ export default {
    "Rock Band 3 · PS3 songs": "Canciones de Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Elige la carpeta de canciones de Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "No se pudo abrir la exportación de vídeo. Recarga Autochart e inténtalo de nuevo.",
@@ -4520,10 +4764,10 @@ index 449b858..ba2916c 100644
 +  "it has no sound": "no tiene sonido",
  };
 diff --git a/src/i18n/pt-BR.js b/src/i18n/pt-BR.js
-index 612180e..ffe0fcb 100644
+index 612180e..f737398 100644
 --- a/src/i18n/pt-BR.js
 +++ b/src/i18n/pt-BR.js
-@@ -686,6 +686,79 @@ export default {
+@@ -686,6 +686,76 @@ export default {
  
    // Library and queue
    "Add all": "Adicionar todas",
@@ -4546,7 +4790,6 @@ index 612180e..ffe0fcb 100644
 +  "Replace my files": "Substituir meus arquivos",
 +  "Change folder": "Mudar pasta",
 +  "Cancelling…": "Cancelando…",
-+  "Export paused at {done} of {total}": "Exportação pausada em {done} de {total}",
 +  "Searching…": "Buscando…",
 +  "Pick the right one to fill in its details and cover.": "Escolha a certa para preencher os dados e a capa.",
 +  "Nothing found. Check the title and artist, or type the details in.": "Nada encontrado. Confira o título e o artista, ou digite os dados.",
@@ -4557,8 +4800,6 @@ index 612180e..ffe0fcb 100644
 +  "Choose cover": "Escolher capa",
 +  "Search online": "Buscar online",
 +  "Opening {title}…": "Abrindo {title}…",
-+  "Replace originals ({count})": "Substituir originais ({count})",
-+  "Export {count} song|Export {count} songs": ["Exportar {count} música", "Exportar {count} músicas"],
 +  "Keep videos": "Manter vídeos",
 +  "Leave them out": "Deixar de fora",
 +  "Songs folder": "Pasta de músicas",
@@ -4603,7 +4844,7 @@ index 612180e..ffe0fcb 100644
    "Add {title} to favorites": "Adicionar {title} aos favoritos",
    "Add to favorites": "Adicionar aos favoritos",
    "Add to the queue": "Colocar na fila",
-@@ -733,7 +806,6 @@ export default {
+@@ -733,7 +803,6 @@ export default {
    "match “{query}”": "batem com “{query}”",
    "{model} isn't ready yet.": "O {model} ainda não está pronto.",
    "Moved “{title}” to the Trash from {path}.": "“{title}” foi para a lixeira, de {path}.",
@@ -4611,7 +4852,7 @@ index 612180e..ffe0fcb 100644
    "No projects found": "Nenhum projeto encontrado",
    "No songs yet": "Ainda não há músicas",
    "No takes yet": "Ainda não há takes",
-@@ -758,7 +830,6 @@ export default {
+@@ -758,7 +827,6 @@ export default {
    "Search projects, artists, charters": "Buscar projetos, artistas, charters",
    "Separating": "Separando",
    "Songs are still importing. Drop more once they're in.": "Ainda estão importando músicas. Solte mais quando terminar.",
@@ -4619,7 +4860,7 @@ index 612180e..ffe0fcb 100644
    "{step} on CPU": "{step} na CPU",
    "stopped with {count} left": "parou com {count} faltando",
    "Stopping after this song… {count} imported": "Parando depois desta música… {count} importadas",
-@@ -916,7 +987,6 @@ export default {
+@@ -916,7 +984,6 @@ export default {
    "Close {window}": "Fechar {window}",
    "Code on GitHub": "Código no GitHub",
    "Collapse sidebar": "Recolher barra lateral",
@@ -4627,7 +4868,7 @@ index 612180e..ffe0fcb 100644
    "Color theme": "Tema de cores",
    "Color theme: {theme}": "Tema de cores: {theme}",
    "{count} file|{count} files": ["{count} arquivo", "{count} arquivos"],
-@@ -932,14 +1002,12 @@ export default {
+@@ -932,14 +999,12 @@ export default {
    "Exports carry the project, so a song opens again with all its takes.": "As exportações levam o projeto, então uma música abre de novo com todos os takes.",
    "Exports use square album art.": "As exportações usam capa quadrada.",
    "Extracting {file}": "Extraindo {file}",
@@ -4642,7 +4883,7 @@ index 612180e..ffe0fcb 100644
    "Light mode": "Modo claro",
    "{model} is ready": "O {model} está pronto",
    "Move, add and delete notes on the Edit tab.": "Mova, adicione e apague notas na aba Editar.",
-@@ -957,7 +1025,6 @@ export default {
+@@ -957,7 +1022,6 @@ export default {
    "Pick your {library} songs folder to save this chart. You only need to do this once.": "Escolha sua pasta de músicas do {library} para salvar este chart. Você só precisa fazer isso uma vez.",
    "Preparing download": "Preparando o download",
    "Primary navigation": "Navegação principal",
@@ -4650,7 +4891,7 @@ index 612180e..ffe0fcb 100644
    "Projects come back": "Os projetos voltam",
    "Restart to update": "Reiniciar para atualizar",
    "Sections": "Seções",
-@@ -1033,7 +1100,6 @@ export default {
+@@ -1033,7 +1097,6 @@ export default {
    "Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.": "{file} baixado. Descompacte na sua pasta de músicas do Clone Hero ou YARG.",
    "Downloading {model}.": "Baixando o {model}.",
    "Downloads the first time you use it.": "É baixado na primeira vez que você usar.",
@@ -4658,7 +4899,7 @@ index 612180e..ffe0fcb 100644
    "Final chart needs one shared beatmap. {first} uses {firstTiming}; {other} uses {otherTiming}.": "O chart final precisa de um único mapa de batidas. {first} usa {firstTiming}; {other} usa {otherTiming}.",
    "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting.": "O chart final precisa de um único áudio de origem. Antes de exportar, atribua takes gerados com o mesmo silêncio inicial.",
    "Final chart needs one shared source audio. {first} uses {firstAudio}; {other} uses {otherAudio}.": "O chart final precisa de um único áudio de origem. {first} usa {firstAudio}; {other} usa {otherAudio}.",
-@@ -1921,4 +1987,24 @@ export default {
+@@ -1921,4 +1984,24 @@ export default {
    "Rock Band 3 · PS3 songs": "Músicas do Rock Band 3 · PS3",
    "Choose Rock Band 3 songs folder": "Escolha a pasta de músicas do Rock Band 3",
    "Couldn't open the video export. Reload Autochart and try again.": "Não foi possível abrir a exportação de vídeo. Recarregue o Autochart e tente novamente.",
@@ -4795,16 +5036,17 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..c180821
+index 0000000..107234e
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,2061 @@
+@@ -0,0 +1,2109 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
-+import { StatusMark, Tabs } from "./studio/Glyphs.jsx";
++import { Tabs } from "./studio/Glyphs.jsx";
 +import { setNewSongs } from "../services/newSongs.js";
 +import { PAGES } from "./studio/pages.js";
 +import { houseLevel, houseMoments, houseStyle, markFromAudio, setHouseLevel, songLevel, songStyle, styleKeyOf, hasSongStyle } from "./studio/houseStyle.js";
++import { SOUND_WORDS, useSoundChecks } from "./studio/useSoundChecks.js";
 +import { FineTuneAll, StyleCards } from "./studio/StyleCards.jsx";
 +import { LevelMeter, Rating } from "./studio/LevelMeter.jsx";
 +import { aiCount, aiFromRecord } from "../services/aiParts.js";
@@ -4819,13 +5061,15 @@ index 0000000..c180821
 +import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
 +import { completeDetails, importMp3 } from "../services/mp3Import.js";
 +import { covers, findCharted, indexCharted, readFinished, songName } from "../services/batchExported.js";
-+import FolderPanel from "./FolderPanel.jsx";
++import { getSongStages, setStageCounts, showStage, subscribeSongStages } from "../services/songStages.js";
++import { setGameSend } from "../services/gameSend.js";
++import { playWhenOpen } from "../services/playWhenOpen.js";
 +import BatchDetails from "./BatchDetails.jsx";
 +import { getAutochartBridge } from "../services/runtimeBridge.js";
 +import { sngWithoutVideo } from "../services/sngStrip.js";
 +import { importSongFolders } from "../services/songImport.js";
 +import { listGenerators } from "../services/generation.js";
-+import { deleteProjectRecord, getAllSongRecords, getProjectDeletionDetails, getSongRecord, readSongAudioSeconds, recordToCard, updateSongRecord } from "../services/songLibrary.js";
++import { deleteProjectRecord, getAllSongRecords, getProjectDeletionDetails, getSongRecord, readSongAudioSeconds, recordToCard, setSongFavorite, updateSongRecord } from "../services/songLibrary.js";
 +import { rbMissingForRecord } from "../services/rbExportCheck.js";
 +import { exportMark } from "../services/songChanges.js";
 +import { findSongLyrics, lookupSong } from "../services/lyricsLookup.js";
@@ -4956,25 +5200,12 @@ index 0000000..c180821
 +  }));
 +}
 +
-+// My songs. `view` is what's being shown: "library" (every charted song), or the
-+// new ones from "batch" (the songs folder) or "quick" (the MP3 folder).
-+const SEEN = "autochart.songs.seen";
++// Songs: every song in one list. Each is at one of three stages: it needs
++// charting, it's charted but not in the game yet, or it's in the game.
 +const LOOK_EVERY = 5 * 60 * 1000;
-+export default function BatchChart({ active, onOpenSong, onChangeStyle, onProjectDeleted }) {
-+  const [tab, setTab] = useState("library");
-+  const [newFrom, setNewFrom] = useState("batch");
-+  const view = tab === "library" ? "library" : newFrom;
-+  const inTheLibrary = view === "library";
-+  const quick = view === "quick";
++export default function BatchChart({ active, onOpenSong, onNewSong, onProjects, onChangeStyle, onProjectDeleted }) {
++  const view = "all";
 +  const [query, setQuery] = useState("");
-+  // New songs already looked at, so the alert is only about later ones.
-+  const [seen, setSeen] = useState(() => {
-+    try {
-+      return new Set(JSON.parse(localStorage.getItem(SEEN) || "[]"));
-+    } catch {
-+      return new Set();
-+    }
-+  });
 +  // Songs still being copied into the folder: key -> how they looked last time.
 +  const arriving = useRef(new Map());
 +  const queue = useSyncExternalStore(subscribeQueue, getQueue);
@@ -5009,12 +5240,44 @@ index 0000000..c180821
 +  const missesParts = (row) => ["guitar", "bass", "drums"].some((part) => !full(row, part));
 +  const needs = (row) => Boolean(row.filled) && QUEUE_PARTS.some((part) => !full(row, part));
 +  // The list can show one kind of song: "done", "ready", "todo", "busy" or "help".
-+  const [filters, setFilters] = useState({});
-+  const filter = filters[view] || "";
++  const { filter } = useSyncExternalStore(subscribeSongStages, getSongStages);
++  const stageCounts = useRef(null);
++  useEffect(() => { if (stageCounts.current) setStageCounts(stageCounts.current); });
 +  // The row that's open, and whether the options are.
 +  const [openRow, setOpenRow] = useState("");
++  // The menu that's open: a song's (`key`) or the page's own, and where.
++  const [menu, setMenu] = useState(null);
++  useEffect(() => {
++    if (!menu) return undefined;
++    const close = (event) => { if (!event.target.closest?.(".pop-menu, [data-menu]")) setMenu(null); };
++    const key = (event) => { if (event.key === "Escape") setMenu(null); };
++    const gone = () => setMenu(null);
++    document.addEventListener("pointerdown", close);
++    window.addEventListener("keydown", key);
++    window.addEventListener("resize", gone);
++    return () => {
++      document.removeEventListener("pointerdown", close);
++      window.removeEventListener("keydown", key);
++      window.removeEventListener("resize", gone);
++    };
++  }, [menu]);
++  const openMenu = (event, key) => {
++    const box = event.currentTarget.getBoundingClientRect();
++    setMenu(menu?.key === key ? null : { key, right: Math.max(12, window.innerWidth - box.right), top: box.bottom + 6, up: window.innerHeight - box.top + 6, above: box.bottom > window.innerHeight * 0.6 });
++  };
 +  const [optionsOpen, setOptionsOpen] = useState(false);
 +  const [optionsTab, setOptionsTab] = useState("style");
++  const [sideTab, setSideTab] = useState("style");
++  // Favourites, by song id.
++  const [stars, setStars] = useState(() => new Set());
++  useEffect(() => {
++    if (!active) return;
++    getAllSongRecords().then((records) => setStars(new Set(records.filter((record) => record.meta?.favorite).map((record) => record.id)))).catch(() => {});
++  }, [active]);
++  const setStar = async (id, on) => {
++    setStars((all) => { const next = new Set(all); if (on) next.add(id); else next.delete(id); return next; });
++    await setSongFavorite(id, on).catch(() => {});
++  };
 +  // Whether the library's small fixes are open.
 +  const [fixing, setFixing] = useState(false);
 +  const optionsDialog = useRef(null);
@@ -5084,7 +5347,7 @@ index 0000000..c180821
 +  const again = useRef(new Set(loadSaved().again));
 +  const chartedIndex = useRef({});
 +  const [finishedFolder, setFinishedFolder] = useState("");
-+  const [sourceFolders, setSourceFolders] = useState({ songs: "", mp3: "" });
++  const [sourceFolders, setSourceFolders] = useState({ songs: "", mp3: "", known: false });
 +  const [picked, setPicked] = useState(loadChoice);
 +  const toggle = (kind, id) => {
 +    const list = picked[kind].includes(id) ? picked[kind].filter((other) => other !== id) : [...picked[kind], id];
@@ -5219,7 +5482,7 @@ index 0000000..c180821
 +    setBusy(true);
 +    try {
 +      setFinishedFolder((await bridge.folder?.("finished")) || "");
-+      setSourceFolders({ songs: (await bridge.folder?.("songs")) || "", mp3: (await bridge.folder?.("mp3")) || "" });
++      setSourceFolders({ songs: (await bridge.folder?.("songs")) || "", mp3: (await bridge.folder?.("mp3")) || "", known: true });
 +      // Videos in the MP3 folder become songs before it's listed.
 +      if (bridge.importVideos && (await bridge.folder?.("mp3"))) {
 +        setStatus(t("Getting the audio from your videos…"));
@@ -5410,7 +5673,7 @@ index 0000000..c180821
 +        }
 +      }
 +      persist();
-+      setStatus(problem || (!(queued + made) ? "Nothing here was made by Autochart." : most === 1 ? `Trying ${songs[0].title} first. When it's charted, press Export on it to play it in the game, then do the rest.` : ""));
++      setStatus(problem || (!(queued + made) ? "Nothing here was made by Autochart." : most === 1 ? `Trying ${songs[0].title} first. When it's charted, press Test on it, then do the rest.` : ""));
 +      if (most === 1 && queued + made) showRow(songs[0].key);
 +      if (queued) void startQueue(songs.map((row) => imported.current.get(row.key)).filter(Boolean));
 +    } catch (error) {
@@ -5563,7 +5826,7 @@ index 0000000..c180821
 +  };
 +  const inLibrary = (row) => Boolean(row.filled) && !again.current.has(row.key) && (isExported(row) || marks.current.has(imported.current.get(row.key))
 +    || (!row.mp3 && Boolean(row.disk) && settled({ ...row, filled: row.disk })));
-+  const inView = (row) => !hasTwin(row) && (inTheLibrary ? inLibrary(row) : Boolean(row.mp3) === quick && !inLibrary(row));
++  const inView = (row) => !hasTwin(row);
 +  // Remembered one by one, so closing the app midway doesn't forget them.
 +  const [, setSentCount] = useState(0);
 +  const markSent = (key, value) => {
@@ -5651,10 +5914,10 @@ index 0000000..c180821
 +    for (const [id, , mark] of fresh) askedAbout.current.set(id, mark);
 +    setSentCount((count) => count + 1);
 +    if (await askConfirm({
-+      title: fresh.length === 1 ? "Export this song again?" : `Export ${fresh.length} songs again?`,
-+      body: `${fresh.length === 1 ? "You've changed it" : "You've changed them"} since the last export, so your finished folder has the old version.`,
++      title: fresh.length === 1 ? "Send this song again?" : `Send ${fresh.length} songs again?`,
++      body: `${fresh.length === 1 ? "You've changed it" : "You've changed them"} since, so your game has the old version.`,
 +      detail: fresh.slice(0, 5).map(([, title]) => title).join(", ") + (fresh.length > 5 ? "…" : ""),
-+      confirmLabel: "Export again",
++      confirmLabel: "Send again",
 +      cancelLabel: "Later",
 +    })) await exportNow();
 +  };
@@ -5733,7 +5996,7 @@ index 0000000..c180821
 +    try {
 +      await send(only);
 +      await scan();
-+      if (only) setStatus(problemsRef.current[only.key] ? "" : `${only.title} is exported.`);
++      if (only) setStatus(problemsRef.current[only.key] ? "" : `${only.title} is in your game.`);
 +      else await askAlphabetical();
 +    } catch (error) {
 +      setStatus(t("Couldn't save to the finished folder: {reason}", { reason: error?.message || String(error) }));
@@ -5933,7 +6196,7 @@ index 0000000..c180821
 +    }
 +    changeLeftOut(new Set());
 +    await scan();
-+    if (!quick) return;
++    if (!rowsRef.current.some((row) => row.mp3)) return;
 +    setBusy(true);
 +    stopPreparing.current = false;
 +    try {
@@ -6088,7 +6351,8 @@ index 0000000..c180821
 +    }
 +  };
 +
-+  const fill = async () => {
++  // Charts what's missing in `songs`. New ones go ahead of songs already in the game.
++  const fill = async (songs, { next = true } = {}) => {
 +    setBusy(true);
 +    let answers = new Map();
 +    try {
@@ -6109,7 +6373,7 @@ index 0000000..c180821
 +        if (!go) return;
 +      }
 +      const wantsVocals = picked.parts.includes("vocals") && !unready.some(([part]) => part === "vocals");
-+      const todo = rows.filter((row) => inView(row) && wanted(row));
++      const todo = songs.filter(wanted);
 +      const records = [];
 +      const skipVocals = new Set();
 +      let failed = 0;
@@ -6125,7 +6389,7 @@ index 0000000..c180821
 +      for (const [index, row] of todo.entries()) {
 +        if (stopPreparing.current) break;
 +        setStatus([
-+          t("Preparing {number} of {total} songs that need charts ({all} in folder)", { number: index + 1, total: todo.length, all: rows.filter(inView).length }),
++          t("Preparing {number} of {total} songs that need charts ({all} in folder)", { number: index + 1, total: todo.length, all: todo.length }),
 +          timeLeft(startedAt, index, todo.length),
 +        ].filter(Boolean).join(" · "));
 +        let record = imported.current.has(row.key) ? await getSongRecord(imported.current.get(row.key)) : null;
@@ -6190,7 +6454,7 @@ index 0000000..c180821
 +      persist();
 +      const missingParts = new Map(todo.map((row) => [imported.current.get(row.key), QUEUE_PARTS.filter((part) => noPart(row, part))]));
 +      const queued = queueMissingSongs(records, { skipVocals, leftOut: missingParts, ...picked });
-+      if (queued && !stopPreparing.current) void startQueue(records.map((record) => record.id), { next: view !== "library" });
++      if (queued && !stopPreparing.current) void startQueue(records.map((record) => record.id), { next });
 +      setStatus([
 +        reduced ? `Made ${reduced} ${reduced === 1 ? "difficulty" : "difficulties"} from Expert` : "",
 +        // The progress bar takes over from here.
@@ -6211,35 +6475,34 @@ index 0000000..c180821
 +  const library = rows.filter((row) => !hasTwin(row) && inLibrary(row));
 +  const fromFolder = rows.filter((row) => !row.mp3 && !inLibrary(row));
 +  const fromMp3 = rows.filter((row) => row.mp3 && !hasTwin(row) && !inLibrary(row));
-+  const unseen = [fromFolder, fromMp3].map((list) => list.filter((row) => !seen.has(row.key)).length);
-+  useEffect(() => { setNewSongs(fromFolder.length + fromMp3.length); }, [fromFolder.length, fromMp3.length]);
-+  const saveSeen = () => {
-+    const next = new Set([...fromFolder, ...fromMp3].map((row) => row.key));
-+    setSeen(next);
-+    try {
-+      localStorage.setItem(SEEN, JSON.stringify([...next]));
-+    } catch {
-+      // Told about them again next time.
-+    }
++  const { soundOf, soundsFine } = useSoundChecks(fromMp3, { paused: busy || queue.running });
++  const newCountNow = [...fromFolder, ...fromMp3].filter((row) => wanted(row)).length;
++  useEffect(() => { setNewSongs(newCountNow); }, [newCountNow]);
++  // The editor's "Send to the game" goes through here, for songs in these folders.
++  const sendFromEditor = useRef(null);
++  sendFromEditor.current = async (songId) => {
++    const row = rowsRef.current.find((other) => imported.current.get(other.key) === songId);
++    if (!row) throw new Error("This song isn't in your folders any more.");
++    if (busy || getQueue().saving) throw new Error("Songs are being sent already. Try again in a moment.");
++    dirty.current.add(songId);
++    await refresh(row.key, songId);
++    const latest = rowsRef.current.find((other) => other.key === row.key) || row;
++    await exportNow(latest);
++    if (problemsRef.current[row.key]) throw new Error(problemsRef.current[row.key]);
 +  };
-+  const showNew = () => {
-+    setTab("new");
-+    setNewFrom(fromFolder.length || !fromMp3.length ? "batch" : "quick");
-+    saveSeen();
-+  };
-+
++  const sendable = finishedFolder ? rows.filter((row) => row.path && imported.current.has(row.key)).map((row) => imported.current.get(row.key)).join("|") : "";
++  useEffect(() => { setGameSend({ ids: new Set(sendable.split("|").filter(Boolean)), send: (songId) => sendFromEditor.current(songId) }); }, [sendable]);
 +  const listening = useSyncExternalStore(subscribeListening, getListening);
 +  const canListen = Boolean(getAutochartBridge()?.batch?.listen);
 +  useEffect(() => { if (!active) stopListening(); }, [active]);
 +
 +  if (!active) return null;
 +
-+  const shown = inTheLibrary ? library : quick ? fromMp3 : fromFolder;
++  const shown = rows.filter((row) => !hasTwin(row));
 +  const before = new Map(shown.map((row) => [row.key, chartedBefore(row)]).filter(([, song]) => song));
 +  // The project's own, else the one its exported copy has.
 +  const ratingOf = (row) => [row, before.get(row.key), finishedSongs.current.get(songName(row.title, row.artist))].map((song) => song?.rating?.guitar).find(Boolean) || 0;
 +  const chartsOf = (row) => before.get(row.key)?.filled || row.filled;
-+  const fresh = shown.length - before.size;
 +  const toFix = getAutochartBridge()?.batch?.finishSong ? oldPreviews().length : 0;
 +  const failedRun = (row) => queue.items.find((candidate) => candidate.songId === imported.current.get(row.key))
 +    ?.runs.find((run) => run.status === "failed");
@@ -6277,7 +6540,7 @@ index 0000000..c180821
 +  // The one thing keeping each song out of the finished folder, grouped so
 +  // songs with the same answer share one button.
 +  // Exported as they were, so the library has no copy to edit.
-+  const unkept = finishedFolder && inTheLibrary ? shown.filter((row) => row.path && !imported.current.has(row.key) && isExported(row)) : [];
++  const unkept = finishedFolder ? library.filter((row) => row.path && !row.mp3 && !imported.current.has(row.key) && isExported(row)) : [];
 +  const readyKeys = new Set(unsent ? [...unsent.copies.map((row) => row.key), ...unsent.todo.map(rowKeyFor)] : []);
 +  const extraKeys = new Set(duplicates.flatMap((group) => group.slice(1)).map((row) => row.key));
 +  const blockerOf = (row) => {
@@ -6302,7 +6565,7 @@ index 0000000..c180821
 +      || t("estimating time…"),
 +  ].join(" · ") : "";
 +
-+  const source = sourceFolders[quick ? "mp3" : "songs"];
++  const source = sourceFolders.songs || sourceFolders.mp3;
 +
 +  // Every song is in one of five groups; the bar, the chips and the marks all show them.
 +  const helpFor = (row) => problemOf(row) || (review.some((entry) => entry.key === row.key) && "Are these the right lyrics?")
@@ -6316,8 +6579,12 @@ index 0000000..c180821
 +    return kind === "ready" ? "ready" : kind === "copy" || kind === "video" ? "help" : "todo";
 +  };
 +  const groups = new Map(shown.map((row) => [row.key, groupOf(row)]));
-+  const GROUPS = [["done", inTheLibrary ? "Finished" : "Exported"], ["ready", "Ready to export"], ["part", "Not full"], ["busy", "Charting"], ["todo", "To chart"], ["help", "Need you"]]
++  const GROUPS = [["help", "Needs you"], ["part", "Some empty spots"]]
 +    .map(([id, name]) => ({ id, name, count: [...groups.values()].filter((group) => group === id).length }));
++  const stageOf = (row) => (groups.get(row.key) === "ready" ? "charted" : inLibrary(row) ? "game" : "chart");
++  const stages = new Map(shown.map((row) => [row.key, stageOf(row)]));
++  const atStage = (id) => shown.filter((row) => stages.get(row.key) === id);
++  const inRun = (row) => Boolean(itemFor(row)) && inThisRun(itemFor(row), queue);
 +  const aiMade = shown.filter((row) => !before.has(row.key) && aiCount(row.ai) > 0);
 +  // Who charted a song: "ai", "hand", or "both".
 +  const madeBy = (row) => {
@@ -6325,35 +6592,30 @@ index 0000000..c180821
 +    const made = aiCount(row.ai);
 +    return !made ? "hand" : made >= filledCount(row) ? "ai" : "both";
 +  };
-+  const byHand = inTheLibrary ? shown.filter((row) => madeBy(row) === "hand") : [];
++  const byHand = library.filter((row) => madeBy(row) === "hand");
 +  const words = query.trim().toLowerCase();
-+  const chosen = filter === "ai" && aiMade.length ? aiMade : filter === "hand" && byHand.length ? byHand
++  const badSound = shown.filter((row) => soundOf(row) && !inLibrary(row));
++  const chosen = ["chart", "charted", "game"].includes(filter) ? atStage(filter) : filter === "star" ? shown.filter((row) => stars.has(imported.current.get(row.key)))
++    : filter === "sound" && badSound.length ? badSound : filter === "ai" && aiMade.length ? aiMade : filter === "hand" && byHand.length ? byHand
 +    : GROUPS.some((group) => group.id === filter && group.count) ? shown.filter((row) => groups.get(row.key) === filter) : shown;
 +  const narrowed = chosen !== shown || Boolean(words);
++  // What needs something from you comes first.
++  const ORDER = { help: 0, busy: 1, todo: 2, ready: 3, part: 4, done: 4 };
 +  const listed = (words ? chosen.filter((row) => `${row.title} ${row.artist}`.toLowerCase().includes(words)) : chosen).slice()
-+    .sort((a, b) => (inTheLibrary ? a.title.localeCompare(b.title) : 0));
-+  const rechartable = listed.filter((row) => aiMade.includes(row));
-+  const setFilter = (id) => setFilters((all) => ({ ...all, [view]: all[view] === id ? "" : id }));
-+  const toChart = shown.filter(wanted).length;
-+  const everything = QUEUE_PARTS.every((part) => picked.parts.includes(part)) && DIFFICULTIES.every((d) => picked.difficulties.includes(d));
-+  const pickEverything = () => {
-+    const next = { parts: [...QUEUE_PARTS], difficulties: [...DIFFICULTIES] };
-+    setPicked(next);
-+    try {
-+      localStorage.setItem(CHOICE, JSON.stringify(next));
-+    } catch {
-+      // Without storage the choice just doesn't survive a restart.
-+    }
-+  };
++    .sort((a, b) => ORDER[groups.get(a.key)] - ORDER[groups.get(b.key)] || a.title.localeCompare(b.title));
++  const rechartable = (narrowed ? listed : shown).filter((row) => aiMade.includes(row) && stages.get(row.key) !== "chart");
++  const setFilter = (id) => showStage(filter === id ? "" : id);
++  // Never songs already in the game: those are filled in on their own.
++  const toChart = atStage("chart").filter((row) => wanted(row) && !soundOf(row) && !inRun(row));
++  const toFill = filter === "part" ? listed.filter((row) => wanted(row) && !inRun(row)) : [];
 +  const reasonOf = (row) => {
 +    const [kind, reason] = blockerOf(row);
-+    return helpFor(row) || (kind === "copy" ? "There's another copy of this song." : kind === "video" ? "It has a background video. Keep it?" : "")
-+      || (groups.get(row.key) === "done" ? detailsOf(row) : reason) || detailsOf(row);
++    return (soundOf(row) && SOUND_WORDS[soundOf(row)][1]) || helpFor(row) || (kind === "copy" ? "There's another copy of this song." : kind === "video" ? "It has a background video. Keep it?" : "") || reason || detailsOf(row);
 +  };
 +  const locked = busy || queue.running || Boolean(queue.saving);
 +  const tidy = [
 +    toFix > 0 && ["Previews and long titles", `${toFix} ${toFix === 1 ? "song" : "songs"}`, "Update", fixPreviews],
-+    unkept.length > 0 && ["Exported songs not in your library", `${unkept.length} ${unkept.length === 1 ? "song" : "songs"}`, "Add", () => keepInLibrary(unkept)],
++    unkept.length > 0 && ["Songs with no copy to edit", `${unkept.length} ${unkept.length === 1 ? "song" : "songs"}`, "Add", () => keepInLibrary(unkept)],
 +    extras.length > 0 && ["Duplicates", `${extras.length} ${extras.length === 1 ? "copy" : "copies"}`, "Remove", () => setRemoving(new Set(extras.map((row) => row.key)))],
 +  ].filter(Boolean);
 +  const hiddenHere = hidden.current.size;
@@ -6393,27 +6655,113 @@ index 0000000..c180821
 +    }
 +    await onOpenSong(imported.current.get(row.key));
 +  };
-+  const actionsOf = (row) => {
++  const testInEditor = async (row) => {
++    await openInEditor(row);
++    playWhenOpen();
++  };
++  const canOpen = (row) => Boolean(onOpenSong) && !row.error && (imported.current.has(row.key) || (!row.mp3 && Boolean(row.path)));
++  const sending = Boolean(queue.saving) || Boolean(sendingOn);
++  // The one or two things a song most likely needs next, as [icon, text, action, off].
++  const nextFor = (row) => {
++    const group = groups.get(row.key);
++    if (group === "busy") return [];
++    if (soundOf(row) && stages.get(row.key) === "chart") return [["check", "Keep", () => soundsFine(row)], ["trash", "Remove", () => setGoodbye([row]), locked]];
++    if (review.some((entry) => entry.key === row.key)) return [["check", "Check lyrics", () => checkFor(row)]];
++    if (blockerOf(row)[0] === "video") return [["film", "Choose", () => setVideoLater(false)]];
++    if (group === "ready") return [canOpen(row) && ["play", "Test", () => testInEditor(row)], canExport(row) && ["upload", "Send", () => exportNow(row), sending]].filter(Boolean);
++    if (wanted(row) && stages.get(row.key) === "chart") return [["boltFill", "Chart", () => fill([row])]];
++    return canOpen(row) ? [["open", "Open", () => openInEditor(row)]] : [];
++  };
++  // Everything else, in its menu.
++  const menuFor = (row) => {
 +    const known = imported.current.has(row.key);
 +    const id = imported.current.get(row.key);
 +    const noVocals = !row.error && row.filled && !row.filled.vocals.expert && !ignored.has(row.key) && !before.has(row.key);
 +    const missingParts = row.filled && filledCount(row) > 0 ? ["guitar", "bass", "drums"].filter((part) => !noPart(row, part) && DIFFICULTIES.every((d) => !row.filled[part][d])) : [];
++    const first = new Set(nextFor(row).map(([, text]) => text));
++    const star = stars.has(id);
 +    return [
-+      canExport(row) && ["upload", isExported(row) ? "Export again" : "Export", () => exportNow(row)],
-+      noVocals && review.some((entry) => entry.key === row.key) && ["check", "Check lyrics", () => checkFor(row)],
++      canOpen(row) && ["open", "Open", () => openInEditor(row)],
++      canExport(row) && ["upload", isExported(row) ? "Send again" : "Send", () => exportNow(row), sending],
++      before.has(row.key) && ["loop", "Chart again", () => chartAgain(row)],
++      aiCount(row.ai) > 0 && !before.has(row.key) && ["loop", "Another pass", () => openRechart([row])],
++      wanted(row) && stages.get(row.key) !== "chart" && ["boltFill", "Fill in empty spots", () => fill([row], { next: false })],
++      known && onChangeStyle && ["wand", "Change style", () => onChangeStyle(id)],
++      (row.mp3 || known) && !row.error && !before.has(row.key) && ["pencil", "Edit details", () => editDetails(row)],
++      known && ["star", star ? "Not a favourite" : "Favourite", () => setStar(id, !star)],
 +      noVocals && known && !review.some((entry) => entry.key === row.key) && ["paste", "Paste lyrics", () => pasteFor(row)],
 +      noVocals && known && ["mic", "Vocals from the audio", () => hearVocals([{ key: row.key, songId: id }])],
-+      noVocals && ["close", "No vocals", () => ignore(row)],
-+      ...missingParts.map((part) => ["close", `No ${part}`, () => leaveOut(row, part)]),
-+      blockerOf(row)[0] === "video" && ["film", "Choose", () => setVideoLater(false)],
-+      known && onChangeStyle && ["star", "Change style", () => onChangeStyle(id)],
-+      (row.mp3 || known) && !row.error && !before.has(row.key) && ["pencil", "Edit details", () => editDetails(row)],
-+      before.has(row.key) && ["loop", "Chart again", () => chartAgain(row)],
-+      onOpenSong && !row.error && (known || (!row.mp3 && row.path)) && ["open", "Open in editor", () => openInEditor(row)],
-+      aiCount(row.ai) > 0 && !before.has(row.key) && ["loop", "Chart again", () => openRechart([row])],
-+      row.path && ["trash", "Remove", () => setGoodbye([row])],
-+    ].filter(Boolean);
++      noVocals && ["close", "Skip vocals", () => ignore(row)],
++      ...missingParts.map((part) => ["close", `Skip ${part}`, () => leaveOut(row, part)]),
++      row.path && ["trash", "Remove", () => setGoodbye([row]), locked],
++    ].filter((item) => item && !first.has(item[1]));
 +  };
++  const emptySpots = (row) => (row.filled ? PARTS.reduce((sum, [part]) => sum + (part === "vocals" ? (row.filled.vocals.expert || ignored.has(row.key) ? 0 : 1)
++    : noPart(row, part) ? 0 : DIFFICULTIES.filter((d) => !row.filled[part][d]).length), 0) : 0);
++  const saysOf = (row) => {
++    const group = groups.get(row.key);
++    if (group === "busy") return runningNow(row) ? `Charting ${itemPercent(itemFor(row))}%` : "Next in line";
++    if (soundOf(row) && stages.get(row.key) === "chart") return SOUND_WORDS[soundOf(row)][0];
++    if (group === "help") return "Needs you";
++    if (group === "ready") return "Charted";
++    if (stages.get(row.key) === "game") return "In your game";
++    const spots = emptySpots(row);
++    return row.mp3 && !filledCount(row) ? "New MP3" : `${spots} empty ${spots === 1 ? "spot" : "spots"}`;
++  };
++  // A second line only when there's something to know.
++  const whyOf = (row) => {
++    const group = groups.get(row.key);
++    if (soundOf(row) && stages.get(row.key) === "chart") return SOUND_WORDS[soundOf(row)][1];
++    if (group === "help") return reasonOf(row);
++    if (group === "ready") return "Not in your game yet";
++    if (group === "part") return `${emptySpots(row)} empty`;
++    return "";
++  };
++  const newCount = (list, one, many) => (list ? `${list} ${list === 1 ? one : many}` : "");
++  const chartStage = atStage("chart");
++  const stageCards = [
++    { id: "chart", name: "Need charting", count: chartStage.length,
++      note: [newCount(chartStage.filter((row) => !row.mp3).length, "with empty spots", "with empty spots"), newCount(chartStage.filter((row) => row.mp3).length, "MP3", "MP3s")].filter(Boolean).join(", ") || "Add songs to get started",
++      go: toChart.length > 0 && ["boltFill", `Chart ${toChart.length} ${toChart.length === 1 ? "song" : "songs"}${running ? " next" : ""}`, () => fill(toChart), busy || Boolean(queue.saving) || queue.stopping] },
++    { id: "charted", name: "Charted", count: atStage("charted").length, note: atStage("charted").length ? "Test them, then send" : "Nothing waiting",
++      go: finishedFolder && pending > 0 && ["upload", `Send ${pending} to the game`, () => exportNow(), busy || sending] },
++    { id: "game", name: "In your game", count: atStage("game").length, note: GROUPS[1].count ? `${GROUPS[1].count} with empty spots` : "Up to date",
++      go: rechartable.length > 0 && ["loop", `Another pass on ${rechartable.length}`, () => openRechart(rechartable), locked] },
++  ];
++  stageCounts.current = { ...Object.fromEntries(stageCards.map((card) => [card.id, card.count])), star: shown.filter((row) => stars.has(imported.current.get(row.key))).length };
++  const nextStage = stageCards.find((card) => card.id !== "game" && card.go)?.id;
++  const menuRow = menu && rows.find((row) => row.key === menu.key);
++  const pageMenu = [
++    ["restart", "Look for new songs", rescanFolder, busy],
++    ["folder", "Change songs folder", () => chooseFolder("songs"), locked],
++    ["music", "Change MP3 folder", () => chooseFolder("mp3"), locked],
++    chartStage.some((row) => row.mp3) && ["search", "Find titles, covers and lyrics", getDetails, locked],
++    onNewSong && ["plus", "Open one song on its own", onNewSong],
++    onProjects && ["paste", "Older projects", onProjects],
++  ].filter(Boolean);
++  const menuItems = menu ? (menu.key === "page" ? pageMenu : menuRow ? menuFor(menuRow) : []) : [];
++  const Pic = ({ name }) => { const Icon = name === "mic" ? Mic : I[name]; return <Icon aria-hidden="true" />; };
++
++  const speedCards = <><h3>Speed</h3><div className="cards is-three" role="group" aria-label={t("Speed")}>
++              {SPEEDS.map(([value, label]) => (
++                <button key={label} type="button" className="card" aria-pressed={(queue.settings.turbo || false) === value} disabled={queue.running} onClick={() => setQueueSettings({ turbo: value })}>
++                  <span className="bolts">{Array.from({ length: value === "plus" ? 3 : value ? 2 : 1 }, (_, i) => <I.boltFill key={i} />)}</span>
++                  <b>{value === false ? t("Normal") : label}</b><small>{value === "plus" ? "8 songs at once" : value ? "4 songs at once" : "1 song at a time"}</small>
++                </button>
++              ))}
++            </div></>;
++
++  if (sourceFolders.known && !source) return (
++    <div className="flow"><div className="first">
++      <h1>Turn your music into Guitar Hero songs</h1>
++      <div className="first-cards">
++        <section><I.music /><b>I have music</b><p>MP3s you own. Every part gets charted.</p><button type="button" className="btn-primary" onClick={() => chooseFolder("mp3")}>Choose MP3 folder</button></section>
++        <section><I.folder /><b>I have charts</b><p>Songs from Chorus. The empty spots get filled in.</p><button type="button" className="btn-quiet" onClick={() => chooseFolder("songs")}>Choose songs folder</button></section>
++      </div>
++      <p className="first-steps"><span><i>1</i>Add</span><span><i>2</i>Chart</span><span><i>3</i>Play in the game</span></p>
++      {status && <p className="flow-note" role="status">{status}</p>}
++    </div></div>
++  );
 +
 +  return (
 +    <div className="flow">
@@ -6421,203 +6769,152 @@ index 0000000..c180821
 +        <h1>{PAGES.songs}</h1>
 +        <div className="songs-tools">
 +          <label className="song-search"><I.search /><input type="search" placeholder="Search" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
++          <button type="button" className="btn-quiet" data-menu aria-expanded={menu?.key === "page"} onClick={(event) => openMenu(event, "page")}><I.plus /><span>Add songs</span></button>
 +          <button type="button" className="btn-quiet" onClick={() => setOptionsOpen(true)}><I.gear /><span>Options</span></button>
 +        </div>
 +      </header>
-+      <Tabs label="Songs" value={tab} onChange={(next) => (next === "new" ? showNew() : setTab(next))}
-+        items={[["library", `Library (${library.length})`], ["new", "New", fromFolder.length + fromMp3.length]]} />
-+
-+      {inTheLibrary && unseen[0] + unseen[1] > 0 && !busy && (
-+        <div className="songs-alert" role="status">
-+          <I.music />
-+          <span><b>{unseen[0] + unseen[1]} new {unseen[0] + unseen[1] === 1 ? "song" : "songs"} ready to chart.</b> {[unseen[0] && `${unseen[0]} in your songs folder`, unseen[1] && `${unseen[1]} from MP3s`].filter(Boolean).join(", ")}</span>
-+          <button type="button" className="btn-quiet" onClick={showNew}>Show</button>
-+          <button type="button" className="icon-button" aria-label="Dismiss" onClick={saveSeen}><I.close /></button>
-+        </div>
++      <div className="songs-page">
++      <div className="songs-main">
++      {!finishedFolder && sourceFolders.known && (
++        <div className="songs-alert is-warn" role="status"><I.folder /><span><b>Where does Guitar Hero look for songs?</b> Charted songs are sent there.</span><button type="button" className="btn-quiet" disabled={busy} onClick={() => chooseFolder("finished")}>Choose folder</button></div>
 +      )}
-+      {!inTheLibrary && (
-+        <div className="songs-from" role="group" aria-label="New songs from">
-+          {[["batch", "Songs folder", fromFolder.length, "folder"], ["quick", "MP3s", fromMp3.length, "music"]].map(([id, name, count, icon]) => {
-+            const Icon = I[icon];
-+            return <button key={id} type="button" aria-pressed={newFrom === id} onClick={() => setNewFrom(id)}><Icon /><b>{name}</b><i>{count}</i></button>;
-+          })}
-+          {source && <button type="button" className="icon-button" disabled={busy} onClick={rescanFolder} aria-label="Scan folder" title={`Look in ${source} again`}><I.restart /></button>}
-+        </div>
-+      )}
-+      {(!source || !finishedFolder) && (
-+        <div className="flow-folders">
-+          <FolderPanel kind="in" name={quick ? t("MP3 folder") : t("Songs folder")} path={source} disabled={busy}
-+            onChoose={() => chooseFolder(quick ? "mp3" : "songs")} onScan={rescanFolder} />
-+          <svg className="flow-arrow" viewBox="0 0 40 16" aria-hidden="true"><path d={replacing && !quick ? "M4 8h32M29 2l7 6-7 6M11 2L4 8l7 6" : "M2 8h34M29 2l7 6-7 6"} /></svg>
-+          <FolderPanel kind="out" name={t("Finished folder")} path={finishedFolder} disabled={busy} onChoose={() => chooseFolder("finished")} />
-+        </div>
-+      )}
-+
-+      <div className={inTheLibrary && !toChart ? "songs-bar" : "songs-stack"}>
-+      {shown.length > 0 && (
-+        <section className="flow-state">
-+          <div className="flow-chips" role="group" aria-label="Show">
-+            {inTheLibrary && <button type="button" aria-pressed={!filter} onClick={() => filter && setFilter(filter)}><b>{shown.length}</b> All</button>}
-+            {inTheLibrary && aiMade.length > 0 && (
-+              <button type="button" className="is-ai" aria-pressed={filter === "ai"} onClick={() => setFilter("ai")}><I.wand /><b>{aiMade.length}</b> Made by Autochart</button>
-+            )}
-+            {byHand.length > 0 && (
-+              <button type="button" aria-pressed={filter === "hand"} onClick={() => setFilter("hand")}><I.pencil /><b>{byHand.length}</b> By hand</button>
-+            )}
-+            {GROUPS.filter((group) => group.count && !(inTheLibrary && group.id === "done")).map((group) => (
-+              <button key={group.id} type="button" className={`is-${group.id}`} aria-pressed={filter === group.id} onClick={() => setFilter(group.id)}>
-+                <i /><b>{group.count}</b> {group.name}
-+              </button>
-+            ))}
-+            {inTheLibrary && tidy.length > 0 && (
-+              <button type="button" className="is-help" aria-pressed={fixing} onClick={() => setFixing(!fixing)}><i /><b>{tidy.length}</b> Needs fixing</button>
-+            )}
-+            {narrowed && listed.length > 0 && filter !== "busy" && (
-+              <button type="button" className="flow-remove" disabled={locked} onClick={() => setGoodbye(listed.filter((row) => row.path))}><I.trash />Remove {listed.length === 1 ? "it" : `these ${listed.length}`}</button>
-+            )}
-+          </div>
-+          {inTheLibrary && fixing && tidy.length > 0 && (
-+            <div className="songs-fix">
-+              {tidy.map(([name, count, action, run]) => (
-+                <div key={name} className="switch-row"><span>{name}<small>{count}</small></span><button type="button" className="btn-quiet" disabled={locked} onClick={run}>{action}</button></div>
-+              ))}
-+            </div>
-+          )}
-+        </section>
-+      )}
-+
-+      <section className="flow-do">
-+        <div className="flow-pick" hidden={inTheLibrary && !toChart}>
-+          {PARTS.map(([part, name]) => (
-+            <button key={part} type="button" className="toggle" aria-pressed={picked.parts.includes(part)} aria-label={t(name)} title={t(name)}
-+              disabled={busy || running} onClick={() => toggle("parts", part)}><PartIcon part={part} /></button>
-+          ))}
-+          <span className="flow-gap" />
-+          {!vocalsOnly && TONES.map(([difficulty, tone, name]) => (
-+            <button key={difficulty} type="button" className={`toggle is-${tone}`} aria-pressed={picked.difficulties.includes(difficulty)}
-+              disabled={busy || running} onClick={() => toggle("difficulties", difficulty)}>{t(name)}</button>
-+          ))}
-+        </div>
-+        {running ? (
-+          <div className="flow-buttons">
-+            <button type="button" className="btn-quiet" aria-pressed={queue.pauseAfterSong} disabled={queue.stopping} onClick={togglePauseAfterSong}><I.pause /><span>{queue.pauseAfterSong ? t("Pausing after this song…") : "Pause"}</span></button>
-+            <button type="button" className="btn-quiet" disabled={queue.stopping} onClick={stopQueue}><I.stop /><span>{queue.stopping ? t("Stopping…") : t("Stop")}</span></button>
-+          </div>
-+        ) : preparing ? (
-+          <div className="flow-buttons"><button type="button" className="btn-quiet" onClick={() => { stopPreparing.current = true; }}><I.stop /><span>{t("Stop")}</span></button></div>
-+        ) : saving ? (saving.kind === "export" && (
-+          <div className="flow-buttons">
-+            <button type="button" className="btn-quiet" disabled={saving.cancelling} onClick={toggleExportPause}>{saving.paused ? <I.play /> : <I.pause />}<span>{saving.paused ? "Resume" : "Pause"}</span></button>
-+            <button type="button" className="btn-quiet" disabled={saving.cancelling} onClick={cancelExport}><I.stop /><span>{t("Cancel")}</span></button>
-+          </div>
-+        )) : (
-+          <div className="flow-buttons">
-+            {paused.length > 0 && !queue.running && (inTheLibrary || !toChart) && (
-+              <button type="button" className="btn-quiet" title="Carry on charting the songs that were stopped" onClick={async () => { setQueueManifest(await listGenerators()); void startQueue(paused.map((item) => item.songId)); }}><I.play /><span>{t("Resume")} {paused.length} {paused.length === 1 ? "song" : "songs"}</span></button>
-+            )}
-+            {inTheLibrary && narrowed && rechartable.length > 0 && filter !== "busy" && (
-+              <button type="button" className={pending > 0 ? "btn-quiet" : "btn-primary"} disabled={locked} onClick={() => openRechart(rechartable)}><I.loop /><span>{rechartable.length === 1 ? "Give it another pass" : `Give all ${rechartable.length} another pass`}</span></button>
-+            )}
-+            {quick && fresh > 0 && (
-+              <button type="button" className="btn-quiet" disabled={locked} onClick={getDetails} title="Finds titles, covers and lyrics online"><I.search /><span>Find details</span></button>
-+            )}
-+            {toChart > 0 && (
-+              <button type="button" className={pending > 0 || inTheLibrary ? "btn-quiet" : "btn-primary"} disabled={busy || Boolean(queue.saving) || queue.stopping} onClick={fill}><I.boltFill aria-hidden="true" /><span>{inTheLibrary ? "Fill in" : "Chart"} {toChart} {toChart === 1 ? "song" : "songs"}{queue.running && !inTheLibrary ? " next" : ""}</span></button>
-+            )}
-+            {finishedFolder && pending > 0 && (
-+              <button type="button" className="btn-primary" disabled={busy || Boolean(queue.saving) || sendingNow} onClick={() => exportNow()}><I.upload aria-hidden="true" /><span>{replacing && !quick ? t("Replace originals ({count})", { count: pending }) : tn(pending, "Export {count} song", "Export {count} songs")}</span></button>
-+            )}
-+          </div>
-+        )}
-+      </section>
++      <div className="stages">
++        {stageCards.map((card) => (
++          <section key={card.id} className={`stage is-${card.id}${nextStage === card.id ? " is-next" : ""}${filter === card.id ? " is-on" : ""}`}>
++            <button type="button" className="stage-pick" aria-pressed={filter === card.id} onClick={() => setFilter(card.id)}><b>{card.count}</b><span>{card.name}</span><small>{card.note}</small></button>
++            {card.go && <button type="button" className={nextStage === card.id ? "btn-primary" : "btn-quiet"} disabled={card.go[3] || preparing} onClick={card.go[2]}><Pic name={card.go[0]} /><span>{card.go[1]}</span></button>}
++          </section>
++        ))}
 +      </div>
 +
-+      {!everything && !inTheLibrary && shown.length > 0 && !running && !saving && !preparing && (
-+        <div className="flow-warn">
-+          <StatusMark kind="help" label="Note" />
-+          <span>Only charting <b>{PARTS.filter(([part]) => picked.parts.includes(part)).map(([, name]) => t(name).toLowerCase()).join(", ") || "nothing"}</b>
-+            {!vocalsOnly && !DIFFICULTIES.every((d) => picked.difficulties.includes(d)) && <> on <b>{TONES.filter(([d]) => picked.difficulties.includes(d)).map(([, , name]) => t(name)).join(", ") || "no difficulty"}</b></>}</span>
-+          <button type="button" className="btn-quiet" disabled={busy || running} onClick={pickEverything}>Chart everything</button>
-+        </div>
-+      )}
-+
-+      {(charting || saving) && (
++      {(running || preparing || saving) && (
 +        <div className="flow-progress" role="status">
-+          <progress max={(saving ? saving.total : summary.charts) || 1} value={saving ? saving.done : summary.done} />
-+          <span>{!saving ? charting
++          {(charting || saving) && <progress max={(saving ? saving.total : summary.charts) || 1} value={saving ? saving.done : summary.done} />}
++          <span>{!saving ? charting || status
 +            : saving.cancelling ? t("Cancelling…")
-+              : saving.paused ? t("Export paused at {done} of {total}", { done: saving.done, total: saving.total })
-+                : `${unnumbering ? "Sorting" : fixingPreviews ? "Updating" : keeping ? "Adding to your library" : "Exporting"} ${Math.min(saving.done + 1, saving.total)} of ${saving.total}`}</span>
++              : saving.paused ? `Paused at ${saving.done} of ${saving.total}`
++                : `${unnumbering ? "Sorting" : fixingPreviews ? "Updating" : keeping ? "Adding" : "Sending"} ${Math.min(saving.done + 1, saving.total)} of ${saving.total}`}</span>
++          {running ? <>
++            <button type="button" className="btn-quiet" aria-pressed={queue.pauseAfterSong} disabled={queue.stopping} onClick={togglePauseAfterSong}><I.pause /><span>{queue.pauseAfterSong ? t("Pausing after this song…") : "Pause"}</span></button>
++            <button type="button" className="btn-quiet" disabled={queue.stopping} onClick={stopQueue}><I.stop /><span>{queue.stopping ? t("Stopping…") : t("Stop")}</span></button>
++          </> : preparing ? <button type="button" className="btn-quiet" onClick={() => { stopPreparing.current = true; }}><I.stop /><span>{t("Stop")}</span></button>
++            : saving.kind === "export" && <>
++              <button type="button" className="btn-quiet" disabled={saving.cancelling} onClick={toggleExportPause}>{saving.paused ? <I.play /> : <I.pause />}<span>{saving.paused ? "Resume" : "Pause"}</span></button>
++              <button type="button" className="btn-quiet" disabled={saving.cancelling} onClick={cancelExport}><I.stop /><span>{t("Cancel")}</span></button>
++            </>}
 +        </div>
 +      )}
-+      <p className="flow-note" role="status">{status || (elsewhere === "charting" ? (inTheLibrary ? "Charting your new songs right now." : "Charting library songs right now. Songs you chart here go next.") : elsewhere ? `Another page is ${elsewhere} right now.` : queue.note)
-+        || (!source ? `Choose your ${quick ? "MP3" : "songs"} folder to start.` : !finishedFolder ? "Choose where finished songs go." : "")}</p>
-+      {quick && videoProblems.length > 0 && (
++      <p className="flow-note" role="status">{(!preparing && status) || queue.note}</p>
++      {videoProblems.length > 0 && (
 +        <p className="flow-note">{videoProblems.map(({ video, error }) => t("Couldn't use {name}: {reason}", { name: video, reason: error === "no sound" ? t("it has no sound") : error })).join(" ")}</p>
 +      )}
-+      {filter === "help" && toCheck.length > 1 && narrowed && (
-+        <div className="flow-buttons is-left">
-+          <button type="button" className="btn-quiet" onClick={() => checkFor(toCheck[0])}><I.check /><span>Check all lyrics ({toCheck.length})</span></button>
-+          <button type="button" className="btn-quiet" disabled={busy} onClick={() => hearVocals(toCheck)}><Mic /><span>Vocals from the audio for all</span></button>
++
++      <div className="flow-state">
++        <div className="flow-chips" role="group" aria-label="Show">
++          <button type="button" aria-pressed={!filter} onClick={() => filter && setFilter(filter)}><b>{shown.length}</b> All</button>
++          {[["star", "Favourites", shown.filter((row) => stars.has(imported.current.get(row.key))).length, <I.star key="i" />], ["ai", "Made by Autochart", aiMade.length, <I.wand key="i" />], ["hand", "By hand", byHand.length, <I.pencil key="i" />]]
++            .filter(([, , count]) => count).map(([id, name, count, icon]) => <button key={id} type="button" className="is-ai" aria-pressed={filter === id} onClick={() => setFilter(id)}>{icon}<b>{count}</b> {name}</button>)}
++          {GROUPS.filter((group) => group.count).map((group) => (
++            <button key={group.id} type="button" className={`is-${group.id}`} aria-pressed={filter === group.id} onClick={() => setFilter(group.id)}><i /><b>{group.count}</b> {group.name}</button>
++          ))}
++          {badSound.length > 0 && <button type="button" className="is-help" aria-pressed={filter === "sound"} onClick={() => setFilter("sound")}><i /><b>{badSound.length}</b> Bad sound</button>}
++          {tidy.length > 0 && <button type="button" className="is-help" aria-pressed={fixing} onClick={() => setFixing(!fixing)}><i /><b>{tidy.length}</b> Tidy up</button>}
 +        </div>
-+      )}
++        {fixing && tidy.length > 0 && (
++          <div className="songs-fix">
++            {tidy.map(([name, count, action, run]) => (
++              <div key={name} className="switch-row"><span>{name}<small>{count}</small></span><button type="button" className="btn-quiet" disabled={locked} onClick={run}>{action}</button></div>
++            ))}
++          </div>
++        )}
++        {(narrowed || paused.length > 0) && !running && !preparing && !saving && (
++          <div className="flow-buttons is-left songs-these">
++            {paused.length > 0 && !queue.running && <button type="button" className="btn-quiet" title="Carry on charting the songs that were stopped" onClick={async () => { setQueueManifest(await listGenerators()); void startQueue(paused.map((item) => item.songId)); }}><I.play /><span>{t("Resume")} {paused.length} {paused.length === 1 ? "song" : "songs"}</span></button>}
++            {toFill.length > 0 && <button type="button" className="btn-primary" disabled={locked} onClick={() => fill(toFill, { next: false })}><I.boltFill /><span>Fill in {toFill.length} {toFill.length === 1 ? "song" : "songs"}</span></button>}
++            {narrowed && filter !== "game" && rechartable.length > 0 && <button type="button" className="btn-quiet" disabled={locked} onClick={() => openRechart(rechartable)}><I.loop /><span>Another pass on {rechartable.length === 1 ? "it" : `these ${rechartable.length}`}</span></button>}
++            {filter === "help" && toCheck.length > 1 && <>
++              <button type="button" className="btn-quiet" onClick={() => checkFor(toCheck[0])}><I.check /><span>Check all lyrics ({toCheck.length})</span></button>
++              <button type="button" className="btn-quiet" disabled={busy} onClick={() => hearVocals(toCheck)}><Mic /><span>Vocals from the audio for all</span></button>
++            </>}
++            {narrowed && listed.some((row) => row.path) && <button type="button" className="btn-quiet flow-remove" disabled={locked} onClick={() => setGoodbye(listed.filter((row) => row.path))}><I.trash /><span>Remove {listed.length === 1 ? "it" : `these ${listed.length}`}</span></button>}
++          </div>
++        )}
++      </div>
 +
 +      {listed.length > 0 && (
 +        <div className="song-heads" aria-hidden="true">
 +          <span className="song-name">Song</span>
-+          {inTheLibrary && <span className="song-by">Charted by</span>}
-+          <span className="head-level" title="How hard the guitar is on Expert">Difficulty</span>
-+          {PARTS.map(([part, name]) => <span key={part} className={`head-part${part === "vocals" ? " is-single" : ""}`} title={part === "vocals" ? "Filled when it has vocals" : "One dot each for Easy, Medium, Hard and Expert"}>{t(name)}</span>)}
-+          <span className="head-state">Status</span>
++          <span className="head-level" title="How hard the guitar is on Expert">Level</span>
++          {PARTS.map(([part, name]) => <span key={part} className={`head-part${part === "vocals" ? " is-single" : ""}`}>{t(name)}</span>)}
++          <span className="song-says">Where it's up to</span><span className="song-next" />
 +        </div>
 +      )}
-+      <ul className="songs">
++      <ul className="songs" onScroll={() => menu && setMenu(null)}>
 +        {listed.map((row) => {
 +          const group = groups.get(row.key);
-+          const isOpen = openRow === row.key || (filter === "help" && group === "help");
 +          const now = runningNow(row);
-+          const reason = isOpen ? reasonOf(row) : "";
-+          const actions = isOpen ? actionsOf(row) : [];
++          const why = whyOf(row);
++          const made = madeBy(row);
 +          return (
-+            <li key={row.key} className={`song is-${group}${isOpen ? " is-open" : ""}${listening.key === row.key ? " is-playing" : ""}`}>
++            <li key={row.key} className={`song is-${group}${openRow === row.key ? " is-open" : ""}${listening.key === row.key ? " is-playing" : ""}`}>
 +              {canListen && row.path && (
 +                <button type="button" className={`song-play${listening.key === row.key && listening.loading ? " is-loading" : ""}`} aria-label={`${listening.key === row.key ? "Stop" : "Play"} ${row.title}`} title={listening.key === row.key ? "Stop" : "Listen"}
 +                  onClick={() => { toggleListening(row.key, row.path, row.mp3 ? "mp3" : "songs").catch((error) => setStatus(`${row.title}: ${error?.message || error}`)); }}>
 +                  {listening.key === row.key ? <I.pause /> : <I.play />}
 +                </button>
 +              )}
-+              <button type="button" className="song-row" aria-expanded={isOpen} onClick={() => setOpenRow(openRow === row.key ? "" : row.key)}>
++              <div className="song-row">
 +                <span className="song-cover"><SongCover song={row.card || { artist: row.artist, artSeed: `${row.title} ${row.artist}` }} /></span>
-+                <span className="song-name"><b>{row.title}{row.isNew && <em>{t("New")}</em>}</b><span>{row.artist || row.name}</span></span>
-+                {inTheLibrary && <span className={`song-by is-${madeBy(row)}`}>{{ ai: <><I.wand />Autochart</>, hand: <><I.pencil />By hand</>, both: <><I.wand />Both</> }[madeBy(row)]}</span>}
++                <button type="button" className="song-name" disabled={!canOpen(row)} title={canOpen(row) ? `Open ${row.title}` : row.title} onClick={() => openInEditor(row)}>
++                  <b>{row.title}{row.isNew && <em>{t("New")}</em>}</b>
++                  <span>{filledCount(row) > 0 && made !== "hand" && <I.wand aria-label={made === "ai" ? "Made by Autochart" : "Partly made by Autochart"} />}{row.artist || row.name}</span>
++                </button>
 +                <Rating value={ratingOf(row)} />
 +                {row.filled && PARTS.map(([part, name]) => {
 +                  const filled = chartsOf(row)[part];
 +                  const off = part === "vocals" ? ignored.has(row.key) && !filled.expert : noPart(row, part);
 +                  return (
-+                    <span key={part} className={`song-part${off ? " is-off" : ""}${now?.part === part ? " is-now" : ""}`}
++                    <span key={part} className={`song-part${part === "vocals" ? " is-single" : ""}${off ? " is-off" : ""}${now?.part === part ? " is-now" : ""}`}
 +                      title={off ? `No ${part} in this song` : part === "vocals" ? t(name) : `${t(name)}: ${DIFFICULTIES.filter((d) => filled[d]).length}/4`}>
-+                      <PartIcon part={part} /><PartSlotDots filled={filled} single={part === "vocals"} />
++                      <PartSlotDots filled={filled} single={part === "vocals"} />
 +                    </span>
 +                  );
 +                })}
-+                <StatusMark kind={group} percent={now ? itemPercent(itemFor(row)) : 0} label={GROUPS.find((item) => item.id === group).name} />
-+              </button>
-+              {isOpen && (reason || actions.length > 0) && (
-+                <div className="song-more">
-+                  {reason && <p>{reason}</p>}
-+                  <div>
-+                    {actions.map(([icon, text, run]) => {
-+                      const Icon = icon === "mic" ? Mic : I[icon];
-+                      return <button key={text} type="button" className={text === "Export" ? "btn-primary" : "btn-quiet"} disabled={busy || Boolean(now) || (icon === "upload" && (Boolean(queue.saving) || Boolean(sendingOn)))} onClick={run}><Icon /><span>{text}</span></button>;
-+                    })}
-+                  </div>
-+                </div>
-+              )}
++                <span className={`song-says is-${soundOf(row) && stages.get(row.key) === "chart" ? "help" : group}`} title={why}><b><i />{saysOf(row)}</b>{why && <small>{why}</small>}</span>
++                <span className="song-next">
++                  {nextFor(row).map(([icon, text, run, off], index) => (
++                    <button key={text} type="button" className={index && icon === "trash" ? "icon-button" : "btn-quiet"} title={text} aria-label={`${text}: ${row.title}`} disabled={busy || off} onClick={run}>{index && icon === "trash" ? <Pic name={icon} /> : <span>{text}</span>}</button>
++                  ))}
++                  <button type="button" className="icon-button" data-menu aria-label={`More for ${row.title}`} aria-expanded={menu?.key === row.key} onClick={(event) => openMenu(event, row.key)}><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.5" /><circle cx="8" cy="8" r="1.5" /><circle cx="13" cy="8" r="1.5" /></svg></button>
++                </span>
++              </div>
 +            </li>
 +          );
 +        })}
++        {!listed.length && !busy && <li className="songs-none">{words ? "No songs match." : filter ? "Nothing here." : "No songs in your folders yet."}</li>}
 +      </ul>
++      </div>
++      <aside className="songs-side" aria-label="How new charts are made">
++        <h2>How new charts are made</h2>
++        <div className="side-row">
++          {PARTS.map(([part, name]) => <button key={part} type="button" className="toggle" aria-pressed={picked.parts.includes(part)} aria-label={t(name)} title={t(name)} disabled={busy || running} onClick={() => toggle("parts", part)}><PartIcon part={part} /></button>)}
++        </div>
++        <div className="side-row">
++          {TONES.map(([difficulty, tone, name]) => <button key={difficulty} type="button" className={`toggle is-${tone}`} aria-pressed={picked.difficulties.includes(difficulty)} disabled={busy || running || vocalsOnly} onClick={() => toggle("difficulties", difficulty)}>{t(name)}</button>)}
++        </div>
++        {picked.difficulties.includes("expert") && !vocalsOnly && <>
++          <h3>How hard Expert is</h3>
++          <LevelMeter value={level} disabled={busy} onChange={(next) => { setLevel(next); setHouseLevel(next); }} />
++        </>}
++        <Tabs label="Charting settings" value={sideTab} onChange={setSideTab} items={[["style", "Style"], ["fine", "Fine tune"], ["speed", "Speed"]]} />
++        {sideTab === "speed" ? speedCards : <StylePicker key={sideTab} fine={sideTab === "fine"} disabled={busy} locked={locked} onChange={() => setSentCount((count) => count + 1)} />}
++      </aside>
++      </div>
++      {menuItems.length > 0 && (
++        <div className="pop-menu" role="menu" style={{ right: menu.right, ...(menu.above ? { bottom: menu.up } : { top: menu.top }) }}>
++          {menuItems.map(([icon, text, run, off]) => <button key={text} type="button" role="menuitem" className={text === "Remove" ? "is-danger" : ""} disabled={busy || off} onClick={() => { setMenu(null); run(); }}><Pic name={icon} />{text}</button>)}
++        </div>
++      )}
 +
 +      {optionsOpen && (
 +        <dialog ref={optionsDialog} className="lib-prompt sheet" aria-labelledby="flow-options-title" onCancel={(event) => { event.preventDefault(); closeOptions(); }}
@@ -6632,15 +6929,7 @@ index 0000000..c180821
 +            </>}
 +            {optionsTab === "fine" && <StylePicker fine disabled={busy} onChange={() => setSentCount((count) => count + 1)} />}
 +            {optionsTab === "app" && <>
-+            <h3>Speed</h3>
-+            <div className="cards is-three" role="group" aria-label={t("Speed")}>
-+              {SPEEDS.map(([value, label]) => (
-+                <button key={label} type="button" className="card" aria-pressed={(queue.settings.turbo || false) === value} disabled={queue.running} onClick={() => setQueueSettings({ turbo: value })}>
-+                  <span className="bolts">{Array.from({ length: value === "plus" ? 3 : value ? 2 : 1 }, (_, i) => <I.boltFill key={i} />)}</span>
-+                  <b>{value === false ? t("Normal") : label}</b><small>{value === "plus" ? "8 songs at once" : value ? "4 songs at once" : "1 song at a time"}</small>
-+                </button>
-+              ))}
-+            </div>
++            {speedCards}
 +            {withVideo.length > 0 && (
 +              <label className="switch-row"><span>Keep background videos</span><input type="checkbox" className="switch" checked={video !== "drop"} disabled={busy} onChange={() => chooseVideo(video === "drop" ? "keep" : "drop")} /></label>
 +            )}
@@ -6707,8 +6996,8 @@ index 0000000..c180821
 +            </header>
 +            {goodbye.length > 1 && <p className="flow-note">{goodbye.slice(0, 4).map((row) => row.title).join(", ")}{goodbye.length > 4 ? ` and ${goodbye.length - 4} more` : ""}</p>}
 +            <div className="cards is-three">
-+              <button type="button" className="card" autoFocus onClick={() => removeSongs(false)}><I.close /><b>Only from Autochart</b><small>{goodbye.length === 1 ? "The file stays" : "The files stay"} in your {quick ? "MP3" : "songs"} folder</small></button>
-+              <button type="button" className="card is-danger" onClick={() => removeSongs(true)}><I.trash /><b>Delete the {goodbye.length === 1 ? "file" : "files"} too</b><small>Goes to the Recycle Bin{quick ? "" : replacing ? ". Friends sharing this folder lose it too" : ". Clone Hero loses it too if it uses this folder"}</small></button>
++              <button type="button" className="card" autoFocus onClick={() => removeSongs(false)}><I.close /><b>Only from Autochart</b><small>{goodbye.length === 1 ? "The file stays" : "The files stay"} in your {goodbye.every((row) => row.mp3) ? "MP3" : "songs"} folder</small></button>
++              <button type="button" className="card is-danger" onClick={() => removeSongs(true)}><I.trash /><b>Delete the {goodbye.length === 1 ? "file" : "files"} too</b><small>Goes to the Recycle Bin{goodbye.every((row) => row.mp3) ? "" : replacing ? ". Friends sharing this folder lose it too" : ". Clone Hero loses it too if it uses this folder"}</small></button>
 +            </div>
 +            <p className="flow-note">Either way, any changes made in Autochart go too.{replacing ? "" : " Copies already in your finished folder stay."}</p>
 +          </div>
@@ -7010,42 +7299,6 @@ index 0000000..efacf4d
 +        </form>
 +      )}
 +    </dialog>
-+  );
-+}
-diff --git a/src/pages/FolderPanel.jsx b/src/pages/FolderPanel.jsx
-new file mode 100644
-index 0000000..430c691
---- /dev/null
-+++ b/src/pages/FolderPanel.jsx
-@@ -0,0 +1,30 @@
-+import { I } from "../icons.jsx";
-+
-+const MARKS = {
-+  music: (
-+    <g fill="currentColor">
-+      <circle cx="19" cy="33" r="3.6" /><circle cx="30" cy="31" r="3.6" />
-+      <path d="M20.4 20.5 33.6 18v13h-2.4v-8l-8.4 1.6V33h-2.4z" />
-+    </g>
-+  ),
-+  done: <path d="m16 27 6 6 11-12" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />,
-+};
-+const last = (path) => String(path).split(/[\\/]/).filter(Boolean).pop() || path;
-+
-+/** One of the two folders as a button: blue "in" holds the originals, green "out" the finished songs. */
-+export default function FolderPanel({ kind, name, path, disabled, onChoose, onScan }) {
-+  return (
-+    <div className={`folder is-${kind}${path ? "" : " is-empty"}`}>
-+      <button type="button" className="folder-pick" disabled={disabled} onClick={onChoose} title={path ? `${path}\nClick to change` : `Choose your ${name.toLowerCase()}`}>
-+        <svg viewBox="0 0 48 48" aria-hidden="true">
-+          <path d="M4 12a4 4 0 0 1 4-4h10l5 5h17a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" className="folder-shape" />
-+          {MARKS[kind === "in" ? "music" : "done"]}
-+        </svg>
-+        <span><small>{name}</small><b>{path ? last(path) : "Choose…"}</b></span>
-+      </button>
-+      {onScan && path && (
-+        <button type="button" className="icon-button" disabled={disabled} onClick={onScan} aria-label="Scan folder" title="Scan folder for new or changed files"><I.restart /></button>
-+      )}
-+    </div>
 +  );
 +}
 diff --git a/src/pages/Library.jsx b/src/pages/Library.jsx
@@ -7434,6 +7687,28 @@ index cd0d0a7..6e2d43f 100644
                    </>
                  )}
                </button>
+diff --git a/src/pages/generate/GeneratePage.jsx b/src/pages/generate/GeneratePage.jsx
+index 23e97e3..d1dd7b9 100644
+--- a/src/pages/generate/GeneratePage.jsx
++++ b/src/pages/generate/GeneratePage.jsx
+@@ -60,7 +60,7 @@ function VideoSheet({ project, parts }) {
+ // deck; Inpaint and Edit swap them for the editor panel and the song map +
+ // piano roll. The stage stays put through every switch: one highway, one
+ // playhead.
+-export default function GeneratePage({ importedSong, initialFile = null, onOpenSongFolders, onSongTitle, onSaved, onGeneratedSong, onProjectIdentified, onSetup, onOpenSettings, active = true, workspaceKey, onBusyChange, theme = "light", videoRequest = null, onVideoRequestHandled = null }) {
++export default function GeneratePage({ importedSong, initialFile = null, onOpenSongFolders, onSongTitle, onBack = null, onSaved, onGeneratedSong, onProjectIdentified, onSetup, onOpenSettings, active = true, workspaceKey, onBusyChange, theme = "light", videoRequest = null, onVideoRequestHandled = null }) {
+   const baseProject = useGenerateProject({ importedSong, onSaved, onGeneratedSong, onProjectIdentified, visible: active });
+   const highwayRef = useRef(null);
+   const parts = useParts(baseProject);
+@@ -182,7 +182,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
+     <div className="ac-body">
+       <div className="main" style={{ padding: 0 }}>
+         <div className={"gen-screen" + (editing ? " is-editing" : "")} data-tab={project.workTab} style={{ "--art-accent": tint }}>
+-          <ProjectBar project={project} parts={parts} />
++          <ProjectBar project={project} parts={parts} onBack={onBack} />
+           <PreviewStage project={project} parts={parts} ws={regenWs} highwayRef={highwayRef} onOpenSongFolders={onOpenSongFolders} />
+           {editing && editor === "vocals" ? (
+             <>
 diff --git a/src/pages/generate/ModelSettings.jsx b/src/pages/generate/ModelSettings.jsx
 new file mode 100644
 index 0000000..ebffd8d
@@ -7612,6 +7887,97 @@ index a3c93d4..60da073 100644
          <div className="ms-group">
            <h3>{t("Timing")}</h3>
            <Row label={t("Beat map")} hint={usesSourceChartSync ? t("Taken from the imported chart") : t("Found from the audio")}>
+diff --git a/src/pages/generate/ProjectBar.jsx b/src/pages/generate/ProjectBar.jsx
+index a75f9f7..bbc530a 100644
+--- a/src/pages/generate/ProjectBar.jsx
++++ b/src/pages/generate/ProjectBar.jsx
+@@ -190,7 +190,7 @@ function useCompactParts(barRef, title, artist) {
+       // grow from zero); the actions never get less than their buttons.
+       const style = getComputedStyle(bar);
+       const gap = parseFloat(style.columnGap || 0) || 0;
+-      const art = bar.querySelector(".bar-pop-wrap")?.offsetWidth || 0;
++      const art = (bar.querySelector(".bar-pop-wrap")?.offsetWidth || 0) + (bar.querySelector(".project-back")?.offsetWidth || 0);
+       const actions = bar.querySelector(".project-bar-actions");
+       const actionButtons = actions ? [...actions.children] : [];
+       const actionsWidth = actionButtons.reduce((sum, child) => sum + child.offsetWidth, 0)
+@@ -213,7 +213,7 @@ function useCompactParts(barRef, title, artist) {
+   return compact;
+ }
+ 
+-export default function ProjectBar({ project, parts }) {
++export default function ProjectBar({ project, parts, onBack = null }) {
+   const {
+     songId,
+     details,
+@@ -244,6 +244,7 @@ export default function ProjectBar({ project, parts }) {
+ 
+   return (
+     <header className="project-bar" ref={barRef}>
++      {onBack && <button type="button" className="project-back" title="Back to your songs" aria-label="Back to your songs" onClick={onBack}><I.chevRight /></button>}
+       <CoverMenu artUrl={artUrl}><CoverButtons {...coverProps} /></CoverMenu>
+ 
+       <div className="project-id" onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}>
+diff --git a/src/pages/generate/TakesDeck.jsx b/src/pages/generate/TakesDeck.jsx
+index db2be32..2765300 100644
+--- a/src/pages/generate/TakesDeck.jsx
++++ b/src/pages/generate/TakesDeck.jsx
+@@ -1,6 +1,9 @@
+-import { useEffect, useRef, useState } from "react";
++import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+ import DensityStrip from "../../highway/DensityStrip.jsx";
+ import SplitButton from "../../components/SplitButton.jsx";
++import { getGameSend, subscribeGameSend } from "../../services/gameSend.js";
++import { flushPendingSaves } from "../../services/pendingSaves.js";
++import { askConfirm } from "../../components/ConfirmDialog.jsx";
+ import { DIFF } from "../../data/difficultyMetadata.js";
+ import {
+   ALL_DESCRIPTOR_KNOBS,
+@@ -468,6 +471,26 @@ export default function TakesDeck({ project, parts = null }) {
+     reusedFrom,
+     justGeneratedId,
+   } = project;
++  // A song from the song list is sent the way the list sends it.
++  const game = useSyncExternalStore(subscribeGameSend, getGameSend);
++  const [sent, setSent] = useState("");
++  useEffect(() => {
++    if (sent !== "sent") return undefined;
++    const timer = setTimeout(() => setSent(""), 4000);
++    return () => clearTimeout(timer);
++  }, [sent]);
++  const sendToGame = async () => {
++    if (!finalHasSomething) { showWhereToAssign(); return; }
++    setSent("sending");
++    try {
++      await flushPendingSaves();
++      await game.send(songId);
++      setSent("sent");
++    } catch (error) {
++      setSent("");
++      await askConfirm({ title: "It couldn't be sent", body: String(error?.message || error), confirmLabel: "OK" });
++    }
++  };
+   const badgedGeneratorIds = new Set((project.generators || []).filter((generator) => generator.badge).map((generator) => generator.id));
+ 
+   // Hovering a FINAL chip highlights the take card that fills that slot, so
+@@ -1087,6 +1110,10 @@ export default function TakesDeck({ project, parts = null }) {
+               <span className="final-timing-warning" title={finalTimingIssue}>{t("Timing mismatch")}</span>
+             )}
+ 
++            {game.ids.has(songId) ? (
++              <button type="button" className={"deck-send" + (sent === "sent" ? " just-saved" : "")} disabled={finalBlocked || sent === "sending"} title={finalTimingIssue || "Puts this song in your game"}
++                onClick={sendToGame}>{sent === "sending" ? <span className="cta-spinner" aria-hidden="true" /> : sent === "sent" ? <I.check /> : <I.upload />}<span>{sent === "sending" ? "Sending…" : sent === "sent" ? "In your game" : "Send to the game"}</span></button>
++            ) : (
+             <SplitButton
+               kind="library"
+               className="deck-save-library"
+@@ -1127,6 +1154,7 @@ export default function TakesDeck({ project, parts = null }) {
+                 finalHasSomething ? handleSaveFinalToLibrary(formatId, event) : showWhereToAssign()
+               }
+             />
++            )}
+ 
+             <SplitButton
+               kind="export"
 diff --git a/src/pages/generate/drums/DrumRoll.jsx b/src/pages/generate/drums/DrumRoll.jsx
 index 24a8a69..fe2c05e 100644
 --- a/src/pages/generate/drums/DrumRoll.jsx
@@ -8911,7 +9277,7 @@ index 0000000..5e3799f
 +}
 diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
 new file mode 100644
-index 0000000..2b09703
+index 0000000..6f9cf34
 --- /dev/null
 +++ b/src/pages/studio/apply.js
 @@ -0,0 +1,373 @@
@@ -8991,10 +9357,10 @@ index 0000000..2b09703
 +    const source = takeId ? slotted : original(slotted, all);
 +    const difficulty = slotted.settings?.difficulty || "expert";
 +    const part = takeTrack(source);
-+    const settings = context(source);
++    const settings = { ...context(source), tidy: isFresh(source) };
 +    const body = styleTrack(part.body, style, settings);
 +    // A style that changes nothing here needs no copy.
-+    if (body.join("\n") === styleTrack(part.body, {}, settings).join("\n") && (!takeId || !assign)) continue;
++    if (body.join("\n") === styleTrack(part.body, {}, { ...settings, tidy: false }).join("\n") && (!takeId || !assign)) continue;
 +    const name = altName(source, taken);
 +    taken.add(name);
 +    const meta = { ...(source.meta || {}) };
@@ -9140,9 +9506,9 @@ index 0000000..2b09703
 +      .map((name) => ({ section: partSectionName("bass", name), body: sectionBody(source.chart?.text, partSectionName("bass", name)) }))
 +      .find((track) => track.body?.some((line) => /=\s*N\s/.test(line)));
 +    if (!found) continue;
-+    const settings = { ...context(source), difficulty };
++    const settings = { ...context(source), difficulty, tidy: true };
 +    const body = styleTrack(found.body, forThis, settings);
-+    if (body.join("\n") === styleTrack(found.body, {}, settings).join("\n")) { choose(difficulty, source.id); continue; }
++    if (body.join("\n") === styleTrack(found.body, {}, { ...settings, tidy: false }).join("\n")) { choose(difficulty, source.id); continue; }
 +    const name = altName(source, new Set(takes.map((item) => item.name)));
 +    const meta = { ...(source.meta || {}) };
 +    delete meta.customName;
@@ -9512,15 +9878,15 @@ index 0000000..5eaec9a
 +export const followsExpert = (songId) => lowerFromExpert() && !audioSongs().has(songId);
 diff --git a/src/pages/studio/pages.js b/src/pages/studio/pages.js
 new file mode 100644
-index 0000000..0954cf1
+index 0000000..6b702e0
 --- /dev/null
 +++ b/src/pages/studio/pages.js
 @@ -0,0 +1,9 @@
 +// What each page is called, everywhere it's named.
 +export const PAGES = {
-+  songs: "My songs",
++  songs: "Songs",
 +  library: "Projects",
-+  generate: "Single song editor",
++  generate: "Song editor",
 +  batch: "Chart my songs",
 +  quick: "Chart from MP3s",
 +  studio: "Change playing style",
@@ -9634,10 +10000,10 @@ index 0000000..c9c5e8f
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..19b3b57
+index 0000000..0262411
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,333 @@
 +/* ALT's own pages: one quiet look. Colour only ever means a state or a fret. */
 +.flow, .studio, .sheet { --done: #4fbf7a; --ready: var(--orange); --busy: #5aa9f0; --help: #e9a24b; --todo: var(--text-faint); --line: var(--border-soft); }
 +.flow { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; gap: 18px; padding: 28px 36px 0; box-sizing: border-box; color: var(--text); overflow: hidden; }
@@ -9925,6 +10291,109 @@ index 0000000..19b3b57
 +.console-rail .level-bars { gap: 5px; } .console-rail .level-bars small { font-size: 11px; letter-spacing: -.02em; }
 +.console-rail .level-bars i { min-width: 0; } .console-rail .level-bars button { justify-items: stretch; text-align: center; }
 +.console-rail .level p { font-size: 13px; } .console-rail .level p span { font-size: 12.5px; }
++.song-name em.is-warn { background: var(--help); color: #2b1d08; }
++.songs-alert.is-warn { background: color-mix(in srgb, var(--help) 16%, transparent); } .songs-alert.is-warn > svg { color: var(--help); }
++
++/* Songs: one list, three stages, and how new charts are made beside it. */
++.songs-page { flex: 1 1 0 !important; min-height: 0; display: flex; gap: 24px; }
++.songs-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
++.songs-main > * { flex: none; } .songs-main > .songs { flex: 1 1 0; }
++.songs-side { width: 300px; flex: none; box-sizing: border-box; min-height: 0; margin-bottom: 20px; padding: 18px 18px 20px; overflow-y: auto; border-radius: 16px; background: color-mix(in srgb, var(--surface) 45%, transparent); display: flex; flex-direction: column; gap: 12px; }
++.songs-side > * { flex: none; } .songs-side h2 { margin: 0; font-family: var(--font-display); font-size: 16px; } .songs-side h3 { margin: 2px 0 -4px; color: var(--text-dim); font-size: 13px; font-weight: 600; }
++.side-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; } .side-row .toggle { min-width: 0; padding: 0; font-size: 12.5px; }
++.songs-side .cards.is-styles { grid-template-columns: 1fr 1fr; } .songs-side .cards.is-three { grid-template-columns: 1fr; }
++.songs-side .card { padding: 12px 6px; background: var(--surface); } .songs-side .segments { background: var(--surface); } .songs-side .segments button { padding: 6px 9px; }
++.songs-side .level-bars { gap: 5px; } .songs-side .level-bars button { justify-items: stretch; text-align: center; } .songs-side .level-bars i { min-width: 0; } .songs-side .level-bars small { font-size: 10.5px; letter-spacing: -.02em; }
++.songs-side .level p { font-size: 13px; } .songs-side .level p span { font-size: 12.5px; } .songs-side .tabs { gap: 4px 14px; margin-top: 4px; } .songs-side .fine-now { font-size: 13px; }
++@media (max-width: 1180px) { .songs-side { display: none; } }
++.stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
++.stage { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 16px; background: var(--surface); }
++.stage.is-on { box-shadow: inset 0 0 0 1.5px var(--purple); } .stage.is-next { box-shadow: inset 0 0 0 1.5px var(--ready); }
++.stage-pick { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 0 9px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
++.stage-pick b { font-family: var(--font-display); font-size: 26px; line-height: 1.1; } .stage-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
++.stage-pick small { grid-column: 1 / -1; overflow: hidden; color: var(--text-dim); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
++.flow .stage > .btn-primary, .flow .stage > .btn-quiet { justify-content: center; width: 100%; height: 38px; margin-top: auto; padding: 0 10px; } .flow .stage > .btn-quiet { background: var(--surface-2); }
++.songs-main .flow-chips { margin-top: 0; } .songs-these { margin-top: 8px !important; }
++.songs-main .flow-progress progress { min-width: 80px; }
++.songs-main .song-heads, .songs-main .song-row { gap: 14px; }
++.songs-main .song-row { width: auto; cursor: default; padding: 9px 12px; }
++.song-row > button.song-name { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; } .song-row > button.song-name:disabled { cursor: default; } .song-row > button.song-name:not(:disabled):hover b { text-decoration: underline; text-underline-offset: 3px; }
++.song-row .song-name svg { width: 13px; height: 13px; margin: 0 5px -2px 0; color: var(--purple); }
++.songs-main .song-part { width: 40px; justify-content: center; } .songs-main .song-part.is-single { width: 40px; }
++.songs-main .song-heads .head-part { width: 40px; text-align: center; } .songs-main .rating, .songs-main .song-heads .head-level { margin-right: 0; }
++.song-says { width: 142px; flex: none; min-width: 0; font-size: 13.5px; } .song-says b { display: flex; align-items: center; gap: 8px; font-weight: 600; white-space: nowrap; } .song-says i { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--c, var(--help)); }
++.song-says.is-todo { --c: var(--help); } .song-says.is-part { --c: var(--done); } .song-says small { display: block; overflow: hidden; margin-left: 17px; color: var(--text-dim); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
++.song-heads .song-says { font-size: inherit; }
++.song-next { width: 162px; flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 4px; } .flow .song-next .btn-quiet { height: 32px; padding: 0 12px; font-size: 13px; }
++.song.is-ready .song-next .btn-quiet:nth-child(2) { background: var(--ready); color: #241a2b; }
++.songs-none { padding: 40px 0; color: var(--text-dim); text-align: center; }
++.pop-menu { --line: var(--border-soft); position: fixed; z-index: 60; min-width: 210px; padding: 6px; border-radius: 14px; background: var(--surface); box-shadow: 0 0 0 1px var(--border), 0 18px 48px -10px rgba(10, 12, 24, .6); }
++.pop-menu button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 12px; border: 0; border-radius: 9px; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
++.pop-menu button:hover:not(:disabled), .pop-menu button:focus-visible { background: var(--surface-2); } .pop-menu button:disabled { opacity: .45; cursor: default; }
++.pop-menu svg { width: 16px; height: 16px; flex: none; color: var(--text-dim); } .pop-menu .is-danger, .pop-menu .is-danger svg { color: var(--red-fg); }
++.first { margin: auto; display: grid; gap: 30px; justify-items: center; text-align: center; } .flow .first h1 { font-size: 30px; } .first-cards { display: grid; grid-template-columns: repeat(2, 320px); gap: 18px; }
++.first-cards section { display: grid; justify-items: center; gap: 10px; padding: 32px 24px; border-radius: 18px; background: var(--surface); } .first-cards svg { width: 40px; height: 40px; color: var(--ready); } .first-cards b { font-size: 18px; } .first-cards p { margin: 0 0 8px; color: var(--text-dim); }
++.first-steps { display: flex; gap: 26px; margin: 0; color: var(--text-dim); font-weight: 600; } .first-steps i { display: inline-grid; place-items: center; width: 22px; height: 22px; margin-right: 8px; border-radius: 50%; background: var(--surface-2); font-size: 12px; font-style: normal; }
++.project-back { flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 10px; background: var(--surface); color: var(--text); cursor: pointer; } .project-back svg { width: 18px; height: 18px; transform: rotate(180deg); } .project-back:hover { filter: brightness(1.1); }
++.song-next svg, .pop-menu svg { fill: none; } .song-next [data-menu] svg { fill: currentColor; }
++.deck-send { display: inline-flex; align-items: center; gap: 9px; height: 36px; padding: 0 16px; border: 0; border-radius: var(--r-box); background: var(--orange); color: var(--orange-fg); font: inherit; font-size: 14px; font-weight: 700; white-space: nowrap; cursor: pointer; } .deck-send svg { width: 15px; height: 15px; } .deck-send:disabled { opacity: .55; cursor: default; }
+diff --git a/src/pages/studio/useSoundChecks.js b/src/pages/studio/useSoundChecks.js
+new file mode 100644
+index 0000000..23bcedd
+--- /dev/null
++++ b/src/pages/studio/useSoundChecks.js
+@@ -0,0 +1,51 @@
++// Listens through new MP3s in the background, one at a time, and says which
++// sound bad. Each file is heard once: the answer is kept until it changes.
++import { useEffect, useRef, useState } from "react";
++import { getAutochartBridge } from "../../services/runtimeBridge.js";
++import { urlSoundVerdict } from "../../services/soundQuality.js";
++
++const KEY = "autochart.alt.sound";
++const load = () => {
++  try {
++    return JSON.parse(globalThis.localStorage?.getItem(KEY) || "{}") || {};
++  } catch {
++    return {};
++  }
++};
++
++export const SOUND_WORDS = {
++  muffled: ["Bad sound", "It's muffled"],
++  distorted: ["Bad sound", "It's crackly"],
++  dull: ["Dull sound", "A bit muffled"],
++};
++
++export function useSoundChecks(rows, { paused }) {
++  const [known, setKnown] = useState(load);
++  const busy = useRef(false);
++  const keep = (row, verdict) => setKnown((all) => {
++    const next = { ...all, [row.key]: [row.signature, verdict] };
++    try {
++      globalThis.localStorage?.setItem(KEY, JSON.stringify(next));
++    } catch {
++      // Heard again next time.
++    }
++    return next;
++  });
++  const next = rows.find((row) => row.path && !row.error && known[row.key]?.[0] !== row.signature);
++  useEffect(() => {
++    const listen = getAutochartBridge()?.batch?.listen;
++    if (!next || paused || busy.current || !listen) return;
++    busy.current = true;
++    listen(next.path, "mp3")
++      .then((found) => (found?.urls?.[0] ? urlSoundVerdict(found.urls[0]) : ""))
++      .catch(() => "")
++      .then((verdict) => {
++        busy.current = false;
++        keep(next, verdict);
++      });
++  });
++  return {
++    soundOf: (row) => (row.mp3 && known[row.key]?.[0] === row.signature ? known[row.key][1] : ""),
++    soundsFine: (row) => keep(row, ""),
++  };
++}
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
 index 0000000..35cb1cb
@@ -10234,7 +10703,7 @@ index 0000000..a61a02e
 +}
 diff --git a/src/services/batchScan.js b/src/services/batchScan.js
 new file mode 100644
-index 0000000..f92b07c
+index 0000000..6fbe38d
 --- /dev/null
 +++ b/src/services/batchScan.js
 @@ -0,0 +1,153 @@
@@ -10280,7 +10749,7 @@ index 0000000..f92b07c
 +  filled.vocals = Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, vocals]));
 +  const videoBytes = folder.files.filter((file) => VIDEO_FILE.test(file.name)).reduce((sum, file) => sum + file.size, 0);
 +  const rating = Object.fromEntries(["guitar", "bass", "drums"].map((part) => [part, ratePart(chartText, part)]));
-+  return { title: ini.name || folder.name, artist: ini.artist || "", filled, ai: aiFromFile(ini, chartText), rating, previewReady: ini.autochart_preview_ready === "1", numbered: isNumbered(ini.playlist_track), ...(videoBytes ? { videoBytes } : {}) };
++  return { title: ini.name || folder.name, artist: ini.artist || "", filled, ai: aiFromFile(ini, chartText), rating, previewReady: ini.autochart_preview_ready === "1" && (!(Number(ini.autochart_lead_in) > 0) || filesOf(folder) < 2 || Boolean(ini.autochart_preview_rate)), numbered: isNumbered(ini.playlist_track), ...(videoBytes ? { videoBytes } : {}) };
 +}
 +
 +export const VIDEO_FILE = /^video\.(mp4|m4v|mov|webm|ogv|mkv)$/i;
@@ -10523,6 +10992,25 @@ index a2b6ad3..399ec43 100644
  }
  
  export function inferFinalSlots(versions = [], order = FINAL_SLOT_ORDER) {
+diff --git a/src/services/gameSend.js b/src/services/gameSend.js
+new file mode 100644
+index 0000000..44ab179
+--- /dev/null
++++ b/src/services/gameSend.js
+@@ -0,0 +1,13 @@
++// Lets the song editor send its song to the game the way the song list does.
++// The list says which songs it can send (`ids`) and how.
++let now = { ids: new Set(), send: null };
++const listeners = new Set();
++export const getGameSend = () => now;
++export function subscribeGameSend(listener) {
++  listeners.add(listener);
++  return () => listeners.delete(listener);
++}
++export function setGameSend(next) {
++  now = next;
++  listeners.forEach((listener) => listener());
++}
 diff --git a/src/services/generation.js b/src/services/generation.js
 index 2693f9d..527a0ea 100644
 --- a/src/services/generation.js
@@ -11426,6 +11914,29 @@ index 0000000..44e8a89
 +  listeners.add(listener);
 +  return () => listeners.delete(listener);
 +}
+diff --git a/src/services/playWhenOpen.js b/src/services/playWhenOpen.js
+new file mode 100644
+index 0000000..f3b88ee
+--- /dev/null
++++ b/src/services/playWhenOpen.js
+@@ -0,0 +1,17 @@
++// "Test" on a song: its preview starts by itself once the song is on screen.
++let asked = 0;
++const listeners = new Set();
++export function playWhenOpen() {
++  asked = Date.now();
++  listeners.forEach((listener) => listener());
++}
++/** True once for a request that's still fresh. */
++export function takePlayRequest() {
++  const fresh = Date.now() - asked < 15000;
++  if (fresh) asked = 0;
++  return fresh;
++}
++export function subscribePlayRequest(listener) {
++  listeners.add(listener);
++  return () => listeners.delete(listener);
++}
 diff --git a/src/services/sngStrip.js b/src/services/sngStrip.js
 new file mode 100644
 index 0000000..07f00b5
@@ -11647,6 +12158,129 @@ index 0000000..d3922f4
 +    return { ...match, ...(await bridge.songAlbum(match.albumId)) };
 +  } catch {
 +    return match;
++  }
++}
+diff --git a/src/services/songStages.js b/src/services/songStages.js
+new file mode 100644
+index 0000000..1593ec1
+--- /dev/null
++++ b/src/services/songStages.js
+@@ -0,0 +1,19 @@
++// Which songs the Songs page shows, and how many are at each stage: shared by
++// the page and the menu's shortcuts.
++let now = { filter: "", counts: {} };
++const listeners = new Set();
++const set = (next) => {
++  now = next;
++  listeners.forEach((listener) => listener());
++};
++export const getSongStages = () => now;
++export function subscribeSongStages(listener) {
++  listeners.add(listener);
++  return () => listeners.delete(listener);
++}
++export function showStage(filter) {
++  if (now.filter !== filter) set({ ...now, filter });
++}
++export function setStageCounts(counts) {
++  if (Object.keys(counts).some((key) => now.counts[key] !== counts[key])) set({ ...now, counts });
++}
+diff --git a/src/services/soundQuality.js b/src/services/soundQuality.js
+new file mode 100644
+index 0000000..581d514
+--- /dev/null
++++ b/src/services/soundQuality.js
+@@ -0,0 +1,92 @@
++// Whether a song file sounds bad before time is spent charting it. Squashed
++// files lose everything above a hard edge ("muffled"), and ones recorded too
++// loud have their peaks cut flat ("distorted").
++const SIZE = 4096;
++
++function fft(re, im) {
++  const n = re.length;
++  for (let i = 1, j = 0; i < n; i++) {
++    let bit = n >> 1;
++    for (; j & bit; bit >>= 1) j ^= bit;
++    j ^= bit;
++    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
++  }
++  for (let len = 2; len <= n; len <<= 1) {
++    const step = (-2 * Math.PI) / len;
++    for (let k = 0; k < len / 2; k++) {
++      const wr = Math.cos(step * k);
++      const wi = Math.sin(step * k);
++      for (let i = k; i < n; i += len) {
++        const j = i + len / 2;
++        const xr = re[j] * wr - im[j] * wi;
++        const xi = re[j] * wi + im[j] * wr;
++        re[j] = re[i] - xr; im[j] = im[i] - xi;
++        re[i] += xr; im[i] += xi;
++      }
++    }
++  }
++}
++
++/** Where the sound stops (Hz), and how much of it is cut flat (0 to 1). */
++export function measureSound(channels, rate) {
++  const length = channels[0].length;
++  const power = new Float64Array(SIZE / 2);
++  const window = Float64Array.from({ length: SIZE }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / SIZE));
++  const frames = Math.min(400, Math.floor(length / SIZE));
++  for (let f = 0; f < frames; f++) {
++    const at = Math.floor((length - SIZE) * (0.1 + (0.8 * f) / frames));
++    const re = new Float64Array(SIZE);
++    const im = new Float64Array(SIZE);
++    for (let i = 0; i < SIZE; i++) {
++      let x = 0;
++      for (const data of channels) x += data[at + i];
++      re[i] = (x / channels.length) * window[i];
++    }
++    fft(re, im);
++    for (let b = 0; b < SIZE / 2; b++) power[b] += re[b] * re[b] + im[b] * im[b];
++  }
++  const hz = rate / SIZE;
++  const level = (from, to) => {
++    let sum = 0;
++    let count = 0;
++    for (let b = Math.floor(from / hz); b < Math.min(power.length, Math.ceil(to / hz)); b++) { sum += power[b]; count++; }
++    return count ? 10 * Math.log10(sum / count + 1e-12) : -120;
++  };
++  const middle = level(1000, 4000);
++  // The lowest point with nothing much above it, if the sound drops off a cliff
++  // there. A soft recording fades out gently instead, and isn't marked down.
++  let edge = rate / 2;
++  while (edge > 5000 && level(edge - 500, edge) < middle - 42) edge -= 250;
++  if (level(edge - 1500, edge - 500) - level(edge + 250, edge + 1250) < 18) edge = rate / 2;
++
++  let peak = 0;
++  for (const data of channels) for (let i = 0; i < length; i++) peak = Math.max(peak, Math.abs(data[i]));
++  let flat = 0;
++  let total = 0;
++  for (const data of channels) {
++    for (let i = 0, run = 0; i <= length; i++) {
++      if (i < length && Math.abs(data[i]) >= peak * 0.997 && peak > 0.3) run++;
++      else { if (run >= 4) flat += run; run = 0; }
++    }
++    total += length;
++  }
++  return { edge, flat: flat / total };
++}
++
++/** "muffled", "dull", "distorted" or "" for a file that sounds fine. */
++export function soundVerdict({ edge, flat }) {
++  if (flat > 0.01) return "distorted";
++  if (edge < 12600) return "muffled";
++  return edge < 14600 ? "dull" : "";
++}
++
++/** The same for a file's address; "" when it can't be read. */
++export async function urlSoundVerdict(url) {
++  try {
++    const bytes = await (await fetch(url)).arrayBuffer();
++    const audio = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(bytes);
++    return soundVerdict(measureSound(Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, c) => audio.getChannelData(c)), audio.sampleRate));
++  } catch {
++    return "";
 +  }
 +}
 diff --git a/src/styles.css b/src/styles.css

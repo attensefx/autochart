@@ -1,3 +1,22 @@
+## 0.4.0
+
+**Better notes**
+- Guitar and bass charts made by Autochart no longer hold a note over the ones after it.
+- Notes that start one after another and ring together keep their starts, and their tails now end together.
+- In a quick run, only the first note is strummed. The rest are hammer-ons.
+- Tails too short to hold are gone.
+- Hand-made charts and hand edits aren't changed. AI songs you've already charted get this with another pass.
+
+**One Songs page**
+- Need charting, Charted and In your game are together on one page, with shortcuts in the menu on the left, plus Favourites.
+- Every song has a Test button that opens it and starts playing. Songs only go to the game when you press Send to the game, from the list or from the song editor.
+- MP3s that sound low quality are marked before you chart them, and Chart skips them unless you choose Keep.
+- Clearer wording for songs without vocals, bass or drums.
+
+**Fixed**
+- "Save to Clone Hero / YARG" made a second "(Autochart)" copy in your songs folder, so the song was listed twice in the game. It now replaces the song that's there.
+- Some songs had no sound in the game's song list. Their preview is now saved in the format the game plays.
+
 ## 0.3.6
 
 **Single song editor**
