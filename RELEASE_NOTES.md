@@ -1,3 +1,27 @@
+## 0.4.1
+
+**Fixed**
+- Songs with silence added before the first note showed as "Couldn't be read" in 0.4.0. The songs were fine, and they show normally again.
+- Tidy up kept bringing the same song back after Update.
+- The number on Send now always matches the songs under Charted.
+- Filling in a song that was already in your game moved it back to Need charting.
+
+**Fill in empty spots**
+- Pick the difficulties for each instrument separately, such as Easy guitar with Expert drums, bass and vocals. What's already charted stays as it is.
+
+**Another pass**
+- Uses the same window, so you can pick the difficulties for each instrument. Charts made or edited by hand stay as they are.
+- Works on charted songs you haven't sent yet.
+- Difficulties you don't pick keep their playing style. If Hard, Medium and Easy are made from Expert, they follow a new Expert.
+
+**One set of settings**
+- Fill in and Another pass both use the difficulty, playing style and fine tune in the panel on the right. You can change them in the window too.
+
+**A cleaner Songs page**
+- One row of buttons that act on the songs in the list, in place of the three cards and the row of filters.
+- Anything that needs a look has its own line with the song, the reason and, where there is one, a button that fixes it.
+- The "Send these songs again?" message is gone. Those songs are under Charted.
+
 ## 0.4.0
 
 **Better notes**
