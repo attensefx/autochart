@@ -1,3 +1,20 @@
+## 0.3.6
+
+**Single song editor**
+- New Chart, Style and Fine tune tabs, the same as in My songs: the Expert difficulty meter, all the playing styles and every fine tune setting.
+- The Density, Chords, HOPOs, Taps and Move bars are on the first tab, under the difficulty meter.
+- "Use on this chart now" changes the playing style without charting again.
+- Hard, Medium and Easy can be made from Expert straight away.
+- Sampling, seed and lead-in silence moved to More settings.
+
+**My songs**
+- Export one song at a time: every charted song has its own Export button.
+- Another pass lets you pick Easy, Medium, Hard and Expert as well as the instruments.
+- Every song has "Open in editor", including finished ones.
+
+**Fixed**
+- A song that was open in the editor kept showing its old chart after a new pass or style change in My songs.
+
 ## 0.3.5
 
 **Fixed**

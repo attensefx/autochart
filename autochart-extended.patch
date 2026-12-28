@@ -2011,7 +2011,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..800e04c 100644
+index d91adb4..9269920 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2019,7 +2019,7 @@ index d91adb4..800e04c 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.3.5",
++  "version": "0.3.6",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2027,12 +2027,12 @@ index d91adb4..800e04c 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.3.5",
++      "version": "0.3.6",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..f56c057 100644
+index 81301b9..ce2c60d 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2041,7 +2041,7 @@ index 81301b9..f56c057 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.3.5",
++  "version": "0.3.6",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -4795,10 +4795,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..fd5db70
+index 0000000..c180821
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,2004 @@
+@@ -0,0 +1,2061 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import { StatusMark, Tabs } from "./studio/Glyphs.jsx";
@@ -5366,6 +5366,7 @@ index 0000000..fd5db70
 +    setRechart({
 +      songs,
 +      parts: ["guitar", "bass", "drums"].filter((part) => songs.some((row) => row.ai?.[part]?.length)),
++      only: DIFFICULTIES.filter((d) => ["guitar", "bass", "drums"].some((part) => songs.some((row) => row.ai?.[part]?.includes(d)))),
 +      style: own ? songStyle(id) : houseStyle(),
 +      level: (own && songLevel(id)) || houseLevel(),
 +      moments: houseMoments(),
@@ -5373,8 +5374,13 @@ index 0000000..fd5db70
 +    });
 +  };
 +  // Only what Autochart made in these songs is charted again.
++  // Opens a song in the list and brings it into view.
++  const showRow = (key) => {
++    setOpenRow(key);
++    setTimeout(() => document.querySelector(".song.is-open")?.scrollIntoView({ block: "center", behavior: "smooth" }), 150);
++  };
 +  const chartAgainNow = async (most = Infinity) => {
-+    const { songs: all, parts, style, level, moments } = rechart;
++    const { songs: all, parts, only, style, level, moments } = rechart;
 +    const songs = all.slice(0, most);
 +    closeRechart();
 +    setBusy(true);
@@ -5391,7 +5397,7 @@ index 0000000..fd5db70
 +            record = await importRow(row);
 +            imported.current.set(row.key, record.id);
 +          }
-+          const done = await chartSongAgain(record, aiFromRecord(record, row.fileAi), { parts, style, level, moments });
++          const done = await chartSongAgain(record, aiFromRecord(record, row.fileAi), { parts, only, style, level, moments });
 +          if (!done) continue;
 +          if (done === "queued") queued += 1;
 +          else made += 1;
@@ -5404,7 +5410,8 @@ index 0000000..fd5db70
 +        }
 +      }
 +      persist();
-+      setStatus(problem || (!(queued + made) ? "Nothing here was made by Autochart." : most === 1 ? `Trying ${songs[0].title} first. Listen to it with Change style or in the editor, then do the rest.` : ""));
++      setStatus(problem || (!(queued + made) ? "Nothing here was made by Autochart." : most === 1 ? `Trying ${songs[0].title} first. When it's charted, press Export on it to play it in the game, then do the rest.` : ""));
++      if (most === 1 && queued + made) showRow(songs[0].key);
 +      if (queued) void startQueue(songs.map((row) => imported.current.get(row.key)).filter(Boolean));
 +    } catch (error) {
 +      setStatus(error?.message || String(error));
@@ -5660,10 +5667,17 @@ index 0000000..fd5db70
 +    return () => clearTimeout(timer);
 +  }, [active, busy, view, finishedFolder, queue.running, Boolean(queue.saving)]);
 +
-+  const send = async () => {
++  // Everything that's waiting, or just `only`: that song goes even if the folder
++  // already has it.
++  const send = async (only = null) => {
 +    const bridge = getAutochartBridge()?.batch;
 +    if (!finishedFolder || !bridge?.grantFinished || getQueue().saving) return;
-+    const { copies, ready, todo: all } = waitingToSend();
++    const waiting = waitingToSend();
++    const { ready } = waiting;
++    const onlyId = only && imported.current.get(only.key);
++    const copies = only ? waiting.copies.filter((row) => row.key === only.key) : waiting.copies;
++    const all = only ? [onlyId].filter(Boolean) : waiting.todo;
++    if (onlyId && !ready.has(onlyId)) ready.set(onlyId, sentMark(only));
 +    if (await runExport(copies, async (row) => {
 +      const dropVideo = video === "drop" && Boolean(row.videoBytes);
 +      if (dropVideo && /\.sng$/i.test(row.path)) {
@@ -5713,13 +5727,14 @@ index 0000000..fd5db70
 +    }
 +  };
 +  const rowKeyFor = (songId) => rowsRef.current.find((row) => imported.current.get(row.key) === songId)?.key;
-+  const exportNow = async () => {
++  const exportNow = async (only = null) => {
 +    setSendingNow(view);
 +    setStatus("");
 +    try {
-+      await send();
++      await send(only);
 +      await scan();
-+      await askAlphabetical();
++      if (only) setStatus(problemsRef.current[only.key] ? "" : `${only.title} is exported.`);
++      else await askAlphabetical();
 +    } catch (error) {
 +      setStatus(t("Couldn't save to the finished folder: {reason}", { reason: error?.message || String(error) }));
 +    } finally {
@@ -6343,20 +6358,48 @@ index 0000000..fd5db70
 +  ].filter(Boolean);
 +  const hiddenHere = hidden.current.size;
 +  if (hiddenHere) tidy.push(["Songs you removed", `${hiddenHere} ${hiddenHere === 1 ? "song" : "songs"}`, "Bring back", showHidden]);
-+  const passOf = { redo: 0, keep: 0 };
++  const passOf = { redo: 0, keep: 0, rest: 0 };
 +  for (const row of rechart?.songs || []) for (const part of rechart.parts) {
-+    const redo = row.ai?.[part]?.length || 0;
++    const made = row.ai?.[part] || [];
++    const redo = part === "vocals" ? made.length : made.filter((d) => rechart.only.includes(d)).length;
 +    passOf.redo += redo;
-+    passOf.keep += Math.max(0, DIFFICULTIES.filter((d) => row.filled?.[part]?.[d]).length - redo);
++    passOf.rest += made.length - redo;
++    passOf.keep += Math.max(0, DIFFICULTIES.filter((d) => row.filled?.[part]?.[d]).length - made.length);
 +  }
 +  const closeOptions = () => { optionsDialog.current?.close(); setOptionsOpen(false); };
 +  // What a song can be told to do, as [icon, text, action].
++  // One song at a time, once it has charts and none of them is still being made.
++  const canExport = (row) => Boolean(finishedFolder) && !before.has(row.key) && !row.error && filledCount(row) > 0
++    && (imported.current.has(row.key) || readyKeys.has(row.key)) && !(itemFor(row) && inThisRun(itemFor(row), queue));
++  // A song with no copy in Autochart yet gets one first.
++  const openInEditor = async (row) => {
++    if (!imported.current.has(row.key)) {
++      setStatus(`Opening ${row.title}…`);
++      try {
++        const exported = isExported(row);
++        const record = await importRow(row);
++        imported.current.set(row.key, record.id);
++        const filled = await refresh(row.key, record.id);
++        if (exported) {
++          markSent(record.id, sentMark({ ...row, filled: filled || row.filled }));
++          await remember(record.id);
++        }
++        persist();
++        setStatus("");
++      } catch (error) {
++        setStatus(`${row.title}: ${error?.message || error}`);
++        return;
++      }
++    }
++    await onOpenSong(imported.current.get(row.key));
++  };
 +  const actionsOf = (row) => {
 +    const known = imported.current.has(row.key);
 +    const id = imported.current.get(row.key);
 +    const noVocals = !row.error && row.filled && !row.filled.vocals.expert && !ignored.has(row.key) && !before.has(row.key);
 +    const missingParts = row.filled && filledCount(row) > 0 ? ["guitar", "bass", "drums"].filter((part) => !noPart(row, part) && DIFFICULTIES.every((d) => !row.filled[part][d])) : [];
 +    return [
++      canExport(row) && ["upload", isExported(row) ? "Export again" : "Export", () => exportNow(row)],
 +      noVocals && review.some((entry) => entry.key === row.key) && ["check", "Check lyrics", () => checkFor(row)],
 +      noVocals && known && !review.some((entry) => entry.key === row.key) && ["paste", "Paste lyrics", () => pasteFor(row)],
 +      noVocals && known && ["mic", "Vocals from the audio", () => hearVocals([{ key: row.key, songId: id }])],
@@ -6366,7 +6409,7 @@ index 0000000..fd5db70
 +      known && onChangeStyle && ["star", "Change style", () => onChangeStyle(id)],
 +      (row.mp3 || known) && !row.error && !before.has(row.key) && ["pencil", "Edit details", () => editDetails(row)],
 +      before.has(row.key) && ["loop", "Chart again", () => chartAgain(row)],
-+      known && onOpenSong && ["open", "Open in editor", () => onOpenSong(id)],
++      onOpenSong && !row.error && (known || (!row.mp3 && row.path)) && ["open", "Open in editor", () => openInEditor(row)],
 +      aiCount(row.ai) > 0 && !before.has(row.key) && ["loop", "Chart again", () => openRechart([row])],
 +      row.path && ["trash", "Remove", () => setGoodbye([row])],
 +    ].filter(Boolean);
@@ -6482,7 +6525,7 @@ index 0000000..fd5db70
 +              <button type="button" className={pending > 0 || inTheLibrary ? "btn-quiet" : "btn-primary"} disabled={busy || Boolean(queue.saving) || queue.stopping} onClick={fill}><I.boltFill aria-hidden="true" /><span>{inTheLibrary ? "Fill in" : "Chart"} {toChart} {toChart === 1 ? "song" : "songs"}{queue.running && !inTheLibrary ? " next" : ""}</span></button>
 +            )}
 +            {finishedFolder && pending > 0 && (
-+              <button type="button" className="btn-primary" disabled={busy || Boolean(queue.saving) || sendingNow} onClick={exportNow}><I.upload aria-hidden="true" /><span>{replacing && !quick ? t("Replace originals ({count})", { count: pending }) : tn(pending, "Export {count} song", "Export {count} songs")}</span></button>
++              <button type="button" className="btn-primary" disabled={busy || Boolean(queue.saving) || sendingNow} onClick={() => exportNow()}><I.upload aria-hidden="true" /><span>{replacing && !quick ? t("Replace originals ({count})", { count: pending }) : tn(pending, "Export {count} song", "Export {count} songs")}</span></button>
 +            )}
 +          </div>
 +        )}
@@ -6566,7 +6609,7 @@ index 0000000..fd5db70
 +                  <div>
 +                    {actions.map(([icon, text, run]) => {
 +                      const Icon = icon === "mic" ? Mic : I[icon];
-+                      return <button key={text} type="button" className="btn-quiet" disabled={busy || Boolean(now)} onClick={run}><Icon /><span>{text}</span></button>;
++                      return <button key={text} type="button" className={text === "Export" ? "btn-primary" : "btn-quiet"} disabled={busy || Boolean(now) || (icon === "upload" && (Boolean(queue.saving) || Boolean(sendingOn)))} onClick={run}><Icon /><span>{text}</span></button>;
 +                    })}
 +                  </div>
 +                </div>
@@ -6631,12 +6674,26 @@ index 0000000..fd5db70
 +              })}
 +              <span><I.lock />Charts made by hand never change</span>
 +            </div>
-+            <h3>Expert difficulty</h3>
-+            <LevelMeter value={rechart.level} onChange={(next) => setRechart({ ...rechart, level: next })} />
++            {rechart.parts.some((part) => part !== "vocals") && (
++              <div className="again-parts">
++                {["easy", "medium", "hard", "expert"].map((d) => {
++                  const count = rechart.songs.filter((row) => rechart.parts.some((part) => part !== "vocals" && row.ai?.[part]?.includes(d))).length;
++                  const on = count > 0 && rechart.only.includes(d);
++                  return (
++                    <button key={d} type="button" className={`toggle ${{ easy: "is-green", medium: "is-amber", hard: "is-peach", expert: "is-red" }[d]}`} aria-pressed={on} disabled={!count}
++                      onClick={() => setRechart({ ...rechart, only: on ? rechart.only.filter((other) => other !== d) : [...rechart.only, d] })}>{t(d[0].toUpperCase() + d.slice(1))}</button>
++                  );
++                })}
++              </div>
++            )}
++            {rechart.only.includes("expert") && rechart.parts.some((part) => part === "guitar" || part === "bass") && <>
++              <h3>How hard Expert is</h3>
++              <LevelMeter value={rechart.level} onChange={(next) => setRechart({ ...rechart, level: next })} />
++            </>}
 +            <Tabs label="Playing style" value={rechart.fine ? "fine" : "style"} onChange={(id) => setRechart({ ...rechart, fine: id === "fine" })} items={[["style", "Playing style"], ["fine", "Fine tune"]]} />
 +            {rechart.fine ? <FineTuneAll style={rechart.style} onChange={(style) => setRechart({ ...rechart, style })} /> : <StyleCards style={rechart.style} onChange={(style) => setRechart({ ...rechart, style })} />}
-+            <p className="flow-note">{passOf.redo} {passOf.redo === 1 ? "difficulty" : "difficulties"} will be charted again.{passOf.keep > 0 && ` ${passOf.keep} made or edited by hand ${passOf.keep === 1 ? "stays" : "stay"} as ${passOf.keep === 1 ? "it is" : "they are"}.`}</p>
-+            <div className="sheet-foot">{rechart.songs.length > 1 && <button type="button" className="btn-quiet" disabled={!rechart.parts.length} onClick={() => chartAgainNow(1)}><span>Try one first</span></button>}<button type="button" className="btn-primary" disabled={!rechart.parts.length} onClick={() => chartAgainNow()}><I.boltFill /><span>Chart {rechart.songs.length === 1 ? "it" : `${rechart.songs.length} songs`} again</span></button></div>
++            <p className="flow-note">{passOf.redo} {passOf.redo === 1 ? "difficulty" : "difficulties"} will be charted again.{passOf.keep > 0 && ` ${passOf.keep} made or edited by hand ${passOf.keep === 1 ? "stays" : "stay"} as ${passOf.keep === 1 ? "it is" : "they are"}.`}{passOf.redo > 0 && passOf.rest > 0 && ` ${passOf.rest} more from Autochart ${passOf.rest === 1 ? "isn't" : "aren't"} charted again, but ${passOf.rest === 1 ? "takes" : "take"} on the playing style.`}</p>
++            <div className="sheet-foot">{rechart.songs.length > 1 && <button type="button" className="btn-quiet" disabled={!passOf.redo} onClick={() => chartAgainNow(1)}><span>Try one first</span></button>}<button type="button" className="btn-primary" disabled={!passOf.redo} onClick={() => chartAgainNow()}><I.boltFill /><span>Chart {rechart.songs.length === 1 ? "it" : `${rechart.songs.length} songs`} again</span></button></div>
 +          </div>
 +        </dialog>
 +      )}
@@ -7038,6 +7095,523 @@ index 57fe7a1..cdad82b 100644
          <div className="queue-action-row">
            <button
              type="button"
+diff --git a/src/pages/generate/Console.jsx b/src/pages/generate/Console.jsx
+index cd0d0a7..6e2d43f 100644
+--- a/src/pages/generate/Console.jsx
++++ b/src/pages/generate/Console.jsx
+@@ -1,18 +1,27 @@
+ import {
++  DESCRIPTOR_KNOBS,
+   descriptorKnobsForGenerator,
++  generatorHasNps,
++  resolveNpsControl,
+   DRUM_FLAG_FIELDS,
+   generatorHasDrumFlags,
+   generatorMarksSolos,
+   GENERATION_DIFFICULTIES,
+-  generationPresetsFor,
+ } from "../../data/generationSettings.js";
+ import { I } from "../../icons.jsx";
+ import ProgressRing from "../../components/ProgressRing.jsx";
+-import GenerationProgress from "./GenerationProgress.jsx";
+ import StyleFader, { KNOB_COLORS } from "./StyleFader.jsx";
++import GenerationProgress from "./GenerationProgress.jsx";
++import { LevelMeter } from "../studio/LevelMeter.jsx";
++import { FineTuneAll, StyleCards } from "../studio/StyleCards.jsx";
++import { Tabs } from "../studio/Glyphs.jsx";
++import DensityChips from "../studio/DensityChips.jsx";
++import { canRestyle } from "../studio/apply.js";
++import "../studio/studio.css";
+ import { changedSettingsSummary } from "./MoreSettings.jsx";
+ import WorkTabs from "./WorkTabs.jsx";
+ import { LyricsField } from "./vocals/LyricSets.jsx";
++import { useState } from "react";
+ import { PART_BY_ID, isBetaGenerator } from "../../data/modelFamilies.js";
+ import { t } from "../../i18n/index.js";
+ import { modelLabel } from "../../data/humanLabels.js";
+@@ -67,6 +76,15 @@ function DrumFlagField({ values, disabled, onChange }) {
+ // per second is the guitar's: it lives in the More settings sheet. Vocals add
+ // the song's lyrics and their language. Guitar keeps one fixed layout, since
+ // its models switch in place: a setting one lacks is disabled there.
++// The Density bar's steps as notes per second.
++const DENSITY_NPS = ["2", "3", "4.5", "6", "7.5", "9", "11"];
++function densityStep(value) {
++  const target = resolveNpsControl(value);
++  if (target == null) return "auto";
++  const gaps = DENSITY_NPS.map((step) => Math.abs(Number(step) - target));
++  return String(gaps.indexOf(Math.min(...gaps)));
++}
++
+ export default function Console({ project, parts = null }) {
+   const onPart = Boolean(parts && !parts.isGuitar);
+   const part = onPart ? parts.part : "guitar";
+@@ -85,17 +103,12 @@ export default function Console({ project, parts = null }) {
+     selectableGenerators,
+     selectGenerator,
+     supportedDifficultyIds,
+-    selectedPreset,
+     generationControls,
+-    usesSourceChartSync,
+     setGenerationControls,
+     updateGenerationControl,
+-    updateAdvancedNumberControl,
+-    applyGenerationPreset,
+     advancedSettingsOpen,
+     setAdvancedSettingsOpen,
+     reusedSettingsMatch,
+-    randomSeedValue,
+     genRun,
+     handleGenerate,
+     handleStopGenerate,
+@@ -132,18 +145,36 @@ export default function Console({ project, parts = null }) {
+     difficultyIds?.includes(option.id)
+   );
+   const hasKnobs = Boolean(selectedGenerator?.capabilities?.descriptorKnobs);
+-  const styleKnobs = descriptorKnobsForGenerator(selectedGenerator);
+-  const allKnobsAuto = styleKnobs.every((knob) => (generationControls[knob.key] ?? "auto") === "auto");
+   // A part with no model has nothing for these settings to steer.
+   const partModel = !onPart || Boolean(partGenerator);
+   const showDifficulty = !onPart || (partModel && visibleDifficulties.length > 1);
+-  const showStyle = !onPart || hasKnobs;
+   const showDrumFlags = onPart && part === "drums" && generatorHasDrumFlags(selectedGenerator);
+-  const showSampling = !onPart || (partModel && selectedGenerator?.capabilities?.sampling !== false);
+-  // The sampling presets this part runs with; drums have their own table.
+-  const samplingPresets = generationPresetsFor(part);
+   const generatorChoices = selectableGenerators || [];
+   const partChoices = onPart ? project.partGeneratorChoicesFor?.(part) || [] : [];
++  // The look: guitar and bass have the playing styles and the difficulty meter
++  // from My songs, and every part with difficulties can follow its Expert.
++  const [tab, setTab] = useState("chart");
++  const look = project.chartLook;
++  const setLook = project.setChartLook;
++  const styled = part === "guitar" || part === "bass";
++  const onTab = styled ? tab : "chart";
++  const difficulty = generationControls.difficulty;
++  const lower = showDifficulty && difficulty !== "expert";
++  const canFollow = showDifficulty && !onVocals && visibleDifficulties.length > 1;
++  const partSlotsNow = onPart ? parts.slotsByPart[part] : project.cleanedFinalSlots;
++  const fromExpert = lower && canFollow && look.fromExpert && Boolean(partSlotsNow?.expert);
++  // The bars: what's set here outranks the meter. A model without a density
++  // bar of its own has a notes-per-second target, which stands in for it.
++  const knobs = descriptorKnobsForGenerator(selectedGenerator);
++  const feel = knobs.some((knob) => knob.id === "speed") || onPart || !generatorHasNps(selectedGenerator)
++    ? knobs
++    : [{ ...DESCRIPTOR_KNOBS.find((knob) => knob.id === "speed"), key: "nps", fromNps: true }, ...knobs];
++  const byHand = feel.some((knob) => (generationControls[knob.key] ?? "auto") !== "auto");
++  const allAuto = () => setGenerationControls((current) => ({ ...current, ...Object.fromEntries(feel.map((knob) => [knob.key, "auto"])) }));
++  // The take on the stage, when it's one a style can go on without charting.
++  const shownTakes = onPart ? parts.other?.takes || [] : project.candidateVersions || [];
++  const shownTakeId = onPart ? parts.other?.selectedId || "" : project.selectedSingleVersion?.id || "";
++  const restylable = styled && onTab !== "chart" && !busyAction && canRestyle(shownTakes, shownTakeId);
+   const changed = changedSettingsSummary(project);
+   // The browser version downloads a model the first time it runs; Generate
+   // says so, with the size, until it's in the browser.
+@@ -265,7 +296,13 @@ export default function Console({ project, parts = null }) {
+               <LyricsField lyrics={parts.lyrics} disabled={lock} />
+             )}
+ 
+-            {showDifficulty && (
++            {styled && (
++              <Tabs label="Chart settings" value={onTab} onChange={setTab} items={[["chart", "Chart"], ["style", "Style"], ["fine", "Fine tune"]]} />
++            )}
++            {onTab === "style" && <StyleCards style={look.style} disabled={lock} onChange={(style) => setLook({ style })} />}
++            {onTab === "fine" && <FineTuneAll style={look.style} disabled={lock} onChange={(style) => setLook({ style })} />}
++
++            {onTab === "chart" && showDifficulty && (
+               <div className="variant-field generation-field">
+                 <div className="field-line">
+                   <label>{t("Difficulty")}</label>
+@@ -291,64 +328,47 @@ export default function Console({ project, parts = null }) {
+               </div>
+             )}
+ 
+-            {showSampling && (
++            {onTab === "chart" && styled && !lower && (
+               <div className="variant-field generation-field">
+-                <div className="field-line">
+-                  <label>{t("Sampling")}</label>
+-                  <small>{t(samplingPresets.find((preset) => preset.id === generationControls.presetId)?.summary || selectedPreset.summary)}</small>
+-                </div>
+-                <div className="preset-grid">
+-                  {samplingPresets.map((preset) => (
+-                    <button
+-                      key={preset.id}
+-                      className={generationControls.presetId === preset.id ? "active" : ""}
+-                      onClick={() => applyGenerationPreset(preset.id)}
+-                      disabled={lock}
+-                    >
+-                      <b>{t(preset.name)}</b>
+-                    </button>
+-                  ))}
+-                </div>
++                <div className="field-line"><label>How hard Expert is</label></div>
++                {hasKnobs ? <LevelMeter value={look.level} disabled={lock} onChange={(level) => setLook({ level })} /> : <small>{t("Not on this model")}</small>}
+               </div>
+             )}
+ 
+-            {showStyle && (
+-              <div className={"variant-field generation-field style-field" + (hasKnobs ? "" : " is-off")}>
++            {onTab === "chart" && styled && hasKnobs && !fromExpert && (
++              <div className="variant-field generation-field style-field">
+                 <div className="field-line">
+-                  <label>{t("Style")}</label>
+-                  {hasKnobs ? (
+-                    <button
+-                      type="button"
+-                      className="field-link"
+-                      onClick={() =>
+-                        setGenerationControls((current) => ({
+-                          ...current,
+-                          ...Object.fromEntries(styleKnobs.map((knob) => [knob.key, "auto"])),
+-                        }))
+-                      }
+-                      disabled={lock || allKnobsAuto}
+-                    >
+-                      {t("All auto")}
+-                    </button>
+-                  ) : (
+-                    <small>{t("Not on this model")}</small>
+-                  )}
++                  <label>Feel</label>
++                  {byHand
++                    ? <button type="button" className="field-link" disabled={lock} onClick={allAuto}>{t("All auto")}</button>
++                    : <small>{lower ? "The model decides" : "Follows the meter"}</small>}
+                 </div>
+-                <div className="style-faders" style={{ "--knob-count": styleKnobs.length }}>
+-                  {styleKnobs.map((knob, index) => (
++                <div className="style-faders" style={{ "--knob-count": feel.length }}>
++                  {feel.map((knob, index) => (
+                     <StyleFader
+                       key={knob.id}
+                       knob={knob}
+                       color={KNOB_COLORS[index % KNOB_COLORS.length]}
+-                      raw={hasKnobs ? generationControls[knob.key] ?? "auto" : "auto"}
+-                      disabled={lock || !hasKnobs}
+-                      onChange={(value) => updateGenerationControl(knob.key, value)}
++                      raw={knob.fromNps ? densityStep(generationControls.nps) : generationControls[knob.key] ?? "auto"}
++                      disabled={lock}
++                      onChange={(value) => updateGenerationControl(knob.key, knob.fromNps && value !== "auto" ? DENSITY_NPS[value] : value)}
+                     />
+                   ))}
+                 </div>
+               </div>
+             )}
+ 
++            {onTab === "chart" && canFollow && (
++              <div className="rail-follow">
++                <label className="switch-row">
++                  <span>Make Hard, Medium and Easy from Expert</span>
++                  <input type="checkbox" className="switch" checked={look.fromExpert} disabled={lock} onChange={(event) => setLook({ fromExpert: event.target.checked })} />
++                </label>
++                {look.fromExpert && <DensityChips value={look.density} disabled={lock} onChange={(density) => setLook({ density })} />}
++                {lower && look.fromExpert && !partSlotsNow?.expert && <p className="fine-help">There's no Expert yet, so this one is charted from the audio.</p>}
++              </div>
++            )}
++
+             {showDrumFlags && (
+               <DrumFlagField
+                 values={generationControls}
+@@ -357,83 +377,6 @@ export default function Console({ project, parts = null }) {
+               />
+             )}
+ 
+-            {showSampling && (
+-              <div className="variant-field generation-field">
+-                <div className="field-line">
+-                  <label>{t("Seed")}</label>
+-                </div>
+-                <div className="seed-row">
+-                  <div className="seed-mode">
+-                    <button
+-                      className={generationControls.seedMode === "random" ? "active" : ""}
+-                      onClick={() => setGenerationControls((current) => ({ ...current, seedMode: "random", seed: "" }))}
+-                      disabled={lock}
+-                    >
+-                      {t("Random")}
+-                    </button>
+-                    <button
+-                      className={generationControls.seedMode === "fixed" ? "active" : ""}
+-                      onClick={() =>
+-                        setGenerationControls((current) => ({
+-                          ...current,
+-                          seedMode: "fixed",
+-                          seed: current.seed || randomSeedValue(),
+-                        }))
+-                      }
+-                      disabled={lock}
+-                    >
+-                      {t("Fixed")}
+-                    </button>
+-                  </div>
+-                  <input
+-                    inputMode="numeric"
+-                    value={generationControls.seed}
+-                    placeholder={generationControls.seedMode === "random" ? t("random") : t("Seed")}
+-                    disabled={lock || generationControls.seedMode === "random"}
+-                    onChange={(e) => updateGenerationControl("seed", e.target.value.replace(/[^\d-]/g, ""))}
+-                    aria-label={t("Variation seed")}
+-                  />
+-                  <button
+-                    className="seed-spark"
+-                    onClick={() =>
+-                      setGenerationControls((current) => ({
+-                        ...current,
+-                        seedMode: "fixed",
+-                        seed: randomSeedValue(),
+-                      }))
+-                    }
+-                    disabled={lock}
+-                    title={t("Pick fixed seed")}
+-                    aria-label={t("Pick fixed seed")}
+-                  >
+-                    <I.spark />
+-                  </button>
+-                </div>
+-              </div>
+-            )}
+-
+-            <div className="variant-field generation-field lead-in-field">
+-              <div className="lead-in-label">
+-                <label>{t("Lead-in silence")}</label>
+-                <small>{usesSourceChartSync ? t("Set by the imported chart") : t("Added before the song")}</small>
+-              </div>
+-              <div className="lead-in-row">
+-                <input
+-                  type="number"
+-                  inputMode="decimal"
+-                  min="0"
+-                  max="30"
+-                  step="0.5"
+-                  value={generationControls.leadInSilenceSeconds ?? "0"}
+-                  placeholder="0"
+-                  disabled={lock || usesSourceChartSync}
+-                  onChange={(e) => updateAdvancedNumberControl("leadInSilenceSeconds", e.target.value)}
+-                  aria-label={t("Lead-in silence seconds")}
+-                />
+-                <span>s</span>
+-              </div>
+-            </div>
+-
+             <button
+               type="button"
+               className={"more-settings-row" + (advancedSettingsOpen ? " open" : "")}
+@@ -449,6 +392,11 @@ export default function Console({ project, parts = null }) {
+             </button>
+ 
+             <div className="generation-actions">
++              {restylable && (
++                <button type="button" className="gen-restyle" onClick={() => project.useStyleOn(part, shownTakeId)} title="Changes how it plays without charting it again">
++                  <I.spark /> Use on this chart now
++                </button>
++              )}
+               <button
+                 className={
+                   "gen-cta" +
+@@ -462,6 +410,8 @@ export default function Console({ project, parts = null }) {
+                       ? () => project.removeFromPartQueue(part)
+                       : modelDownload
+                         ? () => (project.downloadModel ? project.downloadModel(modelDownload.packId) : downloadSelectedModel())
++                        : fromExpert
++                          ? () => project.makeFromExpert(part, difficulty)
+                         : anotherRunning
+                           ? queuePart
+                           : onPart
+@@ -475,7 +425,7 @@ export default function Console({ project, parts = null }) {
+                       ? false
+                       : modelDownload
+                         ? busyElsewhere || modelDownload.installing || modelDownload.waiting || modelDownload.downloadable === false
+-                        : busyElsewhere || Boolean(generateReason)
++                        : fromExpert ? Boolean(busyAction) : busyElsewhere || Boolean(generateReason)
+                 }
+                 aria-describedby="generate-cta-reason"
+                 title={generateDisabledReason
+@@ -520,7 +470,7 @@ export default function Console({ project, parts = null }) {
+                   </>
+                 ) : (
+                   <>
+-                    <I.boltFill /> {t(partText.generate)}
++                    <I.boltFill /> {fromExpert ? `Make ${difficulty[0].toUpperCase()}${difficulty.slice(1)} from Expert` : t(partText.generate)}
+                   </>
+                 )}
+               </button>
+diff --git a/src/pages/generate/ModelSettings.jsx b/src/pages/generate/ModelSettings.jsx
+new file mode 100644
+index 0000000..ebffd8d
+--- /dev/null
++++ b/src/pages/generate/ModelSettings.jsx
+@@ -0,0 +1,120 @@
++import { generationPresetsFor } from "../../data/generationSettings.js";
++import { I } from "../../icons.jsx";
++import { t } from "../../i18n/index.js";
++
++// The raw model controls, in the More settings sheet: how freely it plays,
++// the seed, and lead-in.
++export default function ModelSettings({ project, part, lock }) {
++  const {
++    generationControls,
++    selectedPreset,
++    usesSourceChartSync,
++    setGenerationControls,
++    updateGenerationControl,
++    updateAdvancedNumberControl,
++    applyGenerationPreset,
++    randomSeedValue,
++    partGenerator: selectedGenerator,
++  } = project;
++  const showSampling = part === "guitar" || (Boolean(selectedGenerator) && selectedGenerator.capabilities?.sampling !== false);
++  const samplingPresets = generationPresetsFor(part);
++  return (
++    <div className="ms-model">
++    {showSampling && (
++      <div className="variant-field generation-field">
++        <div className="field-line">
++          <label>{t("Sampling")}</label>
++          <small>{t(samplingPresets.find((preset) => preset.id === generationControls.presetId)?.summary || selectedPreset.summary)}</small>
++        </div>
++        <div className="preset-grid">
++          {samplingPresets.map((preset) => (
++            <button
++              key={preset.id}
++              className={generationControls.presetId === preset.id ? "active" : ""}
++              onClick={() => applyGenerationPreset(preset.id)}
++              disabled={lock}
++            >
++              <b>{t(preset.name)}</b>
++            </button>
++          ))}
++        </div>
++      </div>
++    )}
++    {showSampling && (
++      <div className="variant-field generation-field">
++        <div className="field-line">
++          <label>{t("Seed")}</label>
++        </div>
++        <div className="seed-row">
++          <div className="seed-mode">
++            <button
++              className={generationControls.seedMode === "random" ? "active" : ""}
++              onClick={() => setGenerationControls((current) => ({ ...current, seedMode: "random", seed: "" }))}
++              disabled={lock}
++            >
++              {t("Random")}
++            </button>
++            <button
++              className={generationControls.seedMode === "fixed" ? "active" : ""}
++              onClick={() =>
++                setGenerationControls((current) => ({
++                  ...current,
++                  seedMode: "fixed",
++                  seed: current.seed || randomSeedValue(),
++                }))
++              }
++              disabled={lock}
++            >
++              {t("Fixed")}
++            </button>
++          </div>
++          <input
++            inputMode="numeric"
++            value={generationControls.seed}
++            placeholder={generationControls.seedMode === "random" ? t("random") : t("Seed")}
++            disabled={lock || generationControls.seedMode === "random"}
++            onChange={(e) => updateGenerationControl("seed", e.target.value.replace(/[^\d-]/g, ""))}
++            aria-label={t("Variation seed")}
++          />
++          <button
++            className="seed-spark"
++            onClick={() =>
++              setGenerationControls((current) => ({
++                ...current,
++                seedMode: "fixed",
++                seed: randomSeedValue(),
++              }))
++            }
++            disabled={lock}
++            title={t("Pick fixed seed")}
++            aria-label={t("Pick fixed seed")}
++          >
++            <I.spark />
++          </button>
++        </div>
++      </div>
++    )}
++    <div className="variant-field generation-field lead-in-field">
++      <div className="lead-in-label">
++        <label>{t("Lead-in silence")}</label>
++        <small>{usesSourceChartSync ? t("Set by the imported chart") : t("Added before the song")}</small>
++      </div>
++      <div className="lead-in-row">
++        <input
++          type="number"
++          inputMode="decimal"
++          min="0"
++          max="30"
++          step="0.5"
++          value={generationControls.leadInSilenceSeconds ?? "0"}
++          placeholder="0"
++          disabled={lock || usesSourceChartSync}
++          onChange={(e) => updateAdvancedNumberControl("leadInSilenceSeconds", e.target.value)}
++          aria-label={t("Lead-in silence seconds")}
++        />
++        <span>s</span>
++      </div>
++    </div>
++    </div>
++  );
++}
+diff --git a/src/pages/generate/MoreSettings.jsx b/src/pages/generate/MoreSettings.jsx
+index a3c93d4..60da073 100644
+--- a/src/pages/generate/MoreSettings.jsx
++++ b/src/pages/generate/MoreSettings.jsx
+@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
+ import {
+   BEAT_FINDERS,
+   chartNps,
++  controlsForGenerationPreset,
+   DEFAULT_GENERATION_CONTROLS,
+   descriptorKnobsForGenerator,
+   effectiveBeatFinder,
+@@ -20,6 +21,7 @@ import {
+   timingDetectorLabel,
+ } from "../../data/generationSettings.js";
+ import { beatThisPackFor, packDownloadSizes } from "../../data/generationCatalog.js";
++import ModelSettings from "./ModelSettings.jsx";
+ import { I } from "../../icons.jsx";
+ import { t } from "../../i18n/index.js";
+ import { isWebApp } from "../../services/runtimeBridge.js";
+@@ -149,6 +151,9 @@ export function changedSettingsSummary(project) {
+     stemPart,
+   } = project;
+   const items = [];
++  if (c.presetId !== DEFAULT_GENERATION_CONTROLS.presetId) items.push(t(selectedPreset.name));
++  if (c.seedMode === "fixed") items.push(`Seed ${c.seed}`);
++  if (Number(c.leadInSilenceSeconds) > 0 && !usesSourceChartSync) items.push(`${c.leadInSilenceSeconds}s lead-in`);
+   if (projectDefaultTimingDetector && c.timingDetector !== projectDefaultTimingDetector) {
+     items.push(timingDetectorLabel(c.timingDetector, { short: true }));
+   }
+@@ -308,9 +313,10 @@ export default function MoreSettings({ project }) {
+ 
+   const resetAll = () => {
+     setGenerationControls((current) => ({
+-      ...current,
+-      temperature: selectedPreset.temperature.toFixed(2),
+-      topP: selectedPreset.topP.toFixed(2),
++      ...controlsForGenerationPreset(DEFAULT_GENERATION_CONTROLS.presetId, current),
++      seedMode: "random",
++      seed: "",
++      leadInSilenceSeconds: DEFAULT_GENERATION_CONTROLS.leadInSilenceSeconds,
+       guidanceScale: DEFAULT_GENERATION_CONTROLS.guidanceScale,
+       timingDetector: projectDefaultTimingDetector,
+       timingSmoothing: DEFAULT_GENERATION_CONTROLS.timingSmoothing,
+@@ -334,6 +340,7 @@ export default function MoreSettings({ project }) {
+       </header>
+ 
+       <div className="ms-body">
++        <ModelSettings project={project} part={stemPart || "guitar"} lock={lock} />
+         <div className="ms-group">
+           <h3>{t("Timing")}</h3>
+           <Row label={t("Beat map")} hint={usesSourceChartSync ? t("Taken from the imported chart") : t("Found from the audio")}>
 diff --git a/src/pages/generate/drums/DrumRoll.jsx b/src/pages/generate/drums/DrumRoll.jsx
 index 24a8a69..fe2c05e 100644
 --- a/src/pages/generate/drums/DrumRoll.jsx
@@ -7257,6 +7831,307 @@ index 0b217e4..473c293 100644
          </div>
        </div>
      </div>
+diff --git a/src/pages/generate/useChartLook.js b/src/pages/generate/useChartLook.js
+new file mode 100644
+index 0000000..7ceaa45
+--- /dev/null
++++ b/src/pages/generate/useChartLook.js
+@@ -0,0 +1,107 @@
++// How the song editor's next chart plays: the difficulty bracket, the playing
++// style and where lower difficulties come from. It starts on the song's own
++// (or what My songs gives new charts) and is kept on the song once charted.
++import { useEffect, useState } from "react";
++import { urlHitsPerSecond } from "../../services/audioDensity.js";
++import { levelControls, levelFor } from "../../services/expertLevel.js";
++import { getRecordAudioUrl, getSongRecord, updateSongRecord } from "../../services/songLibrary.js";
++import { handEdited } from "../../../shared/chartProvenance.js";
++import { partSlotIds } from "../../../shared/partTracks.js";
++import { buildFinalArrangementList, finalSlotsFromRecord } from "../../services/finalChart.js";
++import { reduceFromExpert, styleNewTakes, styleOneTake } from "../studio/apply.js";
++import { hasSongStyle, houseLevel, houseStyle, lowerDensity, lowerFromExpert, setSongStyle, songLevel, songStyle } from "../studio/houseStyle.js";
++
++const startingLook = (songId) => {
++  const own = Boolean(songId) && hasSongStyle(songId);
++  return {
++    style: own ? songStyle(songId) : houseStyle(),
++    level: (own && songLevel(songId)) || houseLevel(),
++    fromExpert: lowerFromExpert(),
++    density: lowerDensity(),
++  };
++};
++
++export const STYLED_PARTS = ["guitar", "bass"];
++const heard = new Map();
++
++export function useChartLook(songId) {
++  const [look, setLook] = useState(() => startingLook(songId));
++  const [from, setFrom] = useState(songId);
++  useEffect(() => {
++    if (songId === from) return;
++    setFrom(songId);
++    // The first save of a new song keeps what was picked for it.
++    if (from || !songId) setLook(startingLook(songId));
++    else if (hasSongStyle(songId)) setLook((current) => ({ ...current, style: songStyle(songId), level: songLevel(songId) || current.level }));
++  }, [songId, from]);
++  return { look, setLook: (patch) => setLook((current) => ({ ...current, ...patch })) };
++}
++
++/** What the difficulty meter asks of the model; set by hand, a control stays. */
++export async function meterControls(songId, controls, look) {
++  if (controls.difficulty !== "expert") return {};
++  if (!heard.has(songId)) {
++    heard.set(songId, getSongRecord(songId).then(getRecordAudioUrl).then(urlHitsPerSecond).catch(() => 0));
++  }
++  const hits = await heard.get(songId);
++  return Object.fromEntries(Object.entries(levelControls(levelFor(look.level, hits), "expert", hits))
++    .filter(([key]) => (controls[key] ?? "auto") === "auto"));
++}
++
++const slotsOf = (record, part) => (part === "guitar" ? finalSlotsFromRecord(record, record.versions || []) : partSlotIds(record, part));
++
++/**
++ * The look on a take that was just charted: its playing style, and the lower
++ * difficulties made from it when it's the song's Expert. Returns the id of the
++ * take to show.
++ */
++export async function finishTake(songId, part, takeId, look) {
++  let record = await getSongRecord(songId);
++  if (!record) return takeId;
++  if (STYLED_PARTS.includes(part)) setSongStyle(songId, look.style, look.level);
++  if (look.fromExpert && part !== "vocals" && slotsOf(record, part).expert === takeId) {
++    const lower = reduceFromExpert(record, { parts: [part], replaceGenerated: true, density: look.density });
++    if (lower.patch) {
++      await updateSongRecord(songId, lower.patch);
++      record = await getSongRecord(songId);
++      if (STYLED_PARTS.includes(part)) {
++        const patch = styleNewTakes(record, look.style);
++        if (patch) {
++          await updateSongRecord(songId, patch);
++          record = await getSongRecord(songId);
++        }
++        return slotsOf(record, part).expert || takeId;
++      }
++    }
++  }
++  return restyleTake(songId, part, takeId, look, record);
++}
++
++/** The picked style on one take, at once. Returns the styled take's id. */
++export async function restyleTake(songId, part, takeId, look, saved = null) {
++  if (!STYLED_PARTS.includes(part)) return takeId;
++  const record = saved || await getSongRecord(songId);
++  const styled = record && styleOneTake(record, part, takeId, look.style);
++  if (!styled) return takeId;
++  await updateSongRecord(songId, styled.patch);
++  return styled.id;
++}
++
++/** `difficulty` made from the song's Expert, at once. Returns the new take's id, or "". */
++export async function lowerTake(songId, part, difficulty, look) {
++  let record = await getSongRecord(songId);
++  const before = slotsOf(record, part);
++  const { patch } = reduceFromExpert(record, { parts: [part], difficulties: [difficulty], force: true, density: look.density });
++  if (!patch) return "";
++  const takes = part === "guitar" ? patch.versions : patch.parts[part].takes;
++  const made = takes[takes.length - 1];
++  // A chart the song came with, or one edited by hand, stays the one in use.
++  const old = takes.find((item) => item.id === before[difficulty]);
++  if (before[difficulty] && (!old || old.importedFrom || old.source !== "generated" || handEdited(old, takes))) {
++    if (part === "guitar") patch.arrangements = buildFinalArrangementList(record, before, patch.versions);
++    else patch.parts = { ...patch.parts, [part]: { ...patch.parts[part], slots: before } };
++  }
++  await updateSongRecord(songId, patch);
++  record = await getSongRecord(songId);
++  return restyleTake(songId, part, made.id, look, record);
++}
+diff --git a/src/pages/generate/useGenerateProject.js b/src/pages/generate/useGenerateProject.js
+index 9091d4d..1db8562 100644
+--- a/src/pages/generate/useGenerateProject.js
++++ b/src/pages/generate/useGenerateProject.js
+@@ -113,6 +113,8 @@ import {
+ import { DEFAULT_DEMUCS_ID, importedTakeName, newSongId } from "../../services/songSchema.js";
+ import { flushPendingSaves, registerPendingSave } from "../../services/pendingSaves.js";
+ import { initialPartSlots, matchedLyricsTake, withLyrics } from "../../services/runInput.js";
++import { finishTake, lowerTake, meterControls, restyleTake, useChartLook } from "./useChartLook.js";
++import { withoutLevelControls } from "../../services/expertLevel.js";
+ import { queueJobFor, queueJobIdFor, queueRunByJob, stopQueue, subscribeQueue, subscribeQueueRecords } from "../../services/generationQueue.js";
+ import {
+   generatorDifficultyIds,
+@@ -954,6 +956,7 @@ function defaultOpeningPart(generators = []) {
+ export default function useGenerateProject({ importedSong, onSaved, onGeneratedSong, onProjectIdentified, visible = true }) {
+   const songId = importedSong?.id ?? null;
+   const [generationControls, setGenerationControls] = useState(DEFAULT_GENERATION_CONTROLS);
++  const { look: chartLook, setLook: setChartLook } = useChartLook(songId);
+   // Id of the take that just finished generating, so the deck can flash it as
+   // new for a beat. Cleared on a timer.
+   const [justGeneratedId, setJustGeneratedId] = useState("");
+@@ -1468,6 +1471,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+     });
+   }, []);
+ 
++  const shownRef = useRef({ id: "", slots: {} });
++  shownRef.current = { id: singleVersion, slots: finalSlots };
++
+   // A take the queue finishes for this open project joins its takes and final
+   // chart without touching what's on screen, unless the run was being watched.
+   // The other parts come back as the queue saved them (their takes, slots and
+@@ -1484,9 +1490,17 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+         const { playable: versions, unplayable } = readVersionsFromRecord(record);
+         unplayableVersionsRef.current = unplayable;
+         setLocalVersions((current) => [...current, ...versions.filter((version) => !current.some((item) => item.id === version.id))]);
+-        setFinalSlots(finalSlotsFromRecord(record, versions));
++        const before = shownRef.current;
++        const slots = finalSlotsFromRecord(record, versions);
++        setFinalSlots(slots);
+         setSourceArtifacts(normalizeSourceArtifactsState(record.sourceArtifacts));
+         setSongParts(record.parts || {});
++        // Looking at the chart a difficulty used: its new one takes its place.
++        const level = FINAL_SLOT_ORDER.find((difficulty) => before.slots[difficulty] && before.slots[difficulty] === before.id);
++        if (level && slots[level] && slots[level] !== before.id && !previewPlayingRef.current && previewModeRef.current !== "compare") {
++          setSingleVersion(slots[level]);
++          flashJustGenerated(slots[level]);
++        }
+         const newest = versions.filter((version) => version.source === "generated").at(-1);
+         if (newest && watched) {
+           if (!previewPlayingRef.current && previewModeRef.current !== "compare") setSingleVersion(newest.id);
+@@ -1671,11 +1685,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+     setGeneratorId(savedGeneratorId || defaultGeneratorIdFrom(generators, generatorPreferences));
+     const savedGenerator = generators.find((item) => item.id === savedGeneratorId) || null;
+     setGenerationControls(
+-      controlsFromSavedGeneration(
++      withoutLevelControls(controlsFromSavedGeneration(
+         importedSong.settings?.generation,
+         m.difficulty || importedSong.settings?.difficulty || "expert",
+         { fallbackTimingDetector: defaultTimingDetectorFor(versions, importedSong), generator: savedGenerator }
+-      )
++      ))
+     );
+     setAdvancedSettingsOpen(false);
+     setReusedFrom(null);
+@@ -2025,14 +2039,14 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+ 
+   // part: which part the run charts ("guitar" for a guitar run). A drums run
+   // samples with the drums preset table, resolved from the shared controls.
+-  const buildRunSettings = (activeId = null, runGenerator = null, part = "guitar") => {
++  const buildRunSettings = (activeId = null, runGenerator = null, part = "guitar", meter = {}) => {
+     const selectedRunGenerator = runGenerator || effectiveGenerator(generators, generatorId, generatorPreferences);
+     // A part's model with one difficulty (vocals) makes that one, whatever
+     // the guitar's difficulty is.
+     const partDifficulties = runGenerator ? generatorDifficultyIds(runGenerator) : null;
+     // NPS is the guitar's control: a part run never sends a target, whatever
+     // the guitar's NPS setting says.
+-    const runControls = runGenerator ? { ...generationControls, nps: "auto" } : generationControls;
++    const runControls = runGenerator ? { ...generationControls, ...meter, nps: "auto" } : { ...generationControls, ...meter };
+     const generationSettings = buildGenerationSettings({
+       generatorId: selectedRunGenerator?.id || generatorId || DEFAULT_GENERATOR_ID,
+       controls: partDifficulties?.length === 1 ? { ...runControls, difficulty: partDifficulties[0] } : runControls,
+@@ -2701,6 +2715,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+       runAudioSource = runAudioResolution.source || runAudioSource;
+       runAudioWasPersisted = runAudioWasPersisted || runAudioResolution.persisted;
+       retrySource = { songId: runSongId, audioSource: runAudioSource, audioWasPersisted: runAudioWasPersisted };
++      if (!settingsSnapshot && (part === "guitar" || part === "bass") && runGenerator?.capabilities?.descriptorKnobs) {
++        const meter = await meterControls(runSongId, generationControls, chartLook);
++        if (Object.keys(meter).length) runSettings = buildRunSettings(null, runPartGenerator, part, meter);
++      }
+       const runJobId = crypto.randomUUID();
+       setGenRun({
+         songId: runSongId,
+@@ -2785,6 +2803,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+         // A part change still waiting goes in now, before the record is read
+         // back with this run's take.
+         await flushSongPartsRef.current();
++        // The chart is saved by now: a style that can't go on leaves it as charted.
++        const shownId = await finishTake(runSongId, part, result.savedVersion.id, chartLook).catch(() => result.savedVersion.id);
+         const savedRecord = await getSongRecord(runSongId);
+         if (songId) {
+           setSongParts(savedRecord?.parts || {});
+@@ -2796,7 +2816,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+           pendingSeedSongIdRef.current = null;
+           onGeneratedSong?.(payload);
+         }
+-        flashJustGenerated(result.savedVersion.id);
++        flashJustGenerated(shownId);
+         setStatusMsg(part === "vocals" && !hasVocalNotes(result.savedVersion.vocals)
+           ? t("{take} heard no singing, so it isn't in the final chart.", { take: result.savedVersion.name })
+           : t("Generated {take} as a new take.", { take: result.savedVersion.name }));
+@@ -2856,22 +2876,25 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+           patch.assets = pendingMedia.assets;
+         }
+         if (!result.savedVersion) await updateSongRecord(runSongId, patch);
++        const shownId = await finishTake(runSongId, "guitar", generated.id, chartLook).catch(() => generated.id);
++        const finishedRecord = await getSongRecord(runSongId);
++        const finishedSlots = finalSlotsFromRecord(finishedRecord, finishedRecord?.versions || []);
+         const keepListening =
+           previewPlayingRef.current || previewModeRef.current === "compare";
+         if (songId) {
+-          await refreshImportedSong(keepListening ? null : generated.id);
++          await refreshImportedSong(keepListening ? null : shownId);
+         } else {
+           const savedRecord = await getSongRecord(runSongId);
+           const payload = await recordToImported(savedRecord);
+           unplayableVersionsRef.current = payload.unplayableVersions || [];
+       setLocalVersions(payload.versions || []);
+-          setSingleVersion(generated.id);
++          setSingleVersion(shownId);
+           pendingSeedSongIdRef.current = null;
+           onGeneratedSong?.(payload);
+         }
+         setSourceArtifacts(nextSourceArtifacts);
+-        setFinalSlots(nextFinalSlots);
+-        flashJustGenerated(generated.id);
++        setFinalSlots(finishedSlots);
++        flashJustGenerated(shownId);
+         setStatusMsg(t("Generated {take} as a new take.", { take: generated.name }));
+         onSaved?.();
+       } else {
+@@ -2917,6 +2940,36 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+     }
+   };
+ 
++  // The quick makes: nothing is listened to again. `make` returns the take to show.
++  const quickMake = async (part, make, nothing) => {
++    if (!songId || busyAction) return;
++    setBusyAction("saving");
++    setStatusMsg("");
++    try {
++      await flushPendingSaves();
++      const madeId = await make();
++      if (!madeId) {
++        setStatusMsg(nothing);
++        return;
++      }
++      const record = await refreshImportedSong(part === "guitar" ? madeId : null);
++      if (record && part === "guitar") setFinalSlots(finalSlotsFromRecord(record, record.versions || []));
++      flashJustGenerated(madeId);
++      setStatusMsg("");
++      onSaved?.();
++      return madeId;
++    } catch (err) {
++      setStatusMsg(err.message || t("Could not save the take."));
++    } finally {
++      setBusyAction("");
++    }
++  };
++  const makeFromExpert = (part, difficulty) => quickMake(part, () => lowerTake(songId, part, difficulty, chartLook), "The Expert chart has no notes to work from.");
++  const useStyleOn = (part, takeId) => quickMake(part, async () => {
++    const id = await restyleTake(songId, part, takeId, chartLook);
++    return id === takeId ? "" : id;
++  }, "This chart already plays that way.");
++
+   const handleStopGenerate = async () => {
+     if (!genRun || genRun.finishedAt || genRun.stopping || !genRun.jobId) return;
+     const jobId = genRun.jobId;
+@@ -4205,6 +4258,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
+     updateGenerationControl,
+     updateAdvancedNumberControl,
+     applyGenerationPreset,
++    chartLook,
++    setChartLook,
++    makeFromExpert,
++    useStyleOn,
+     advancedSettingsOpen,
+     setAdvancedSettingsOpen,
+     reuseVersionSettings,
 diff --git a/src/pages/studio/DensityChips.jsx b/src/pages/studio/DensityChips.jsx
 new file mode 100644
 index 0000000..754fc42
@@ -7913,7 +8788,7 @@ index 0000000..a73e68f
 +}
 diff --git a/src/pages/studio/StyleCards.jsx b/src/pages/studio/StyleCards.jsx
 new file mode 100644
-index 0000000..bc2749b
+index 0000000..8bee09c
 --- /dev/null
 +++ b/src/pages/studio/StyleCards.jsx
 @@ -0,0 +1,78 @@
@@ -7957,7 +8832,7 @@ index 0000000..bc2749b
 +  );
 +}
 +
-+const BAND_NOTE = <p className="fine-help"><b>Band moments</b> are placed for you in Guitar Hero. Move them in the song editor, on the Band strip.</p>;
++const BAND_NOTE = <p className="fine-help"><b>Band moments</b> are placed for you in Guitar Hero. Move them on the song editor's Edit tab, on the Band strip.</p>;
 +
 +/** Every single setting, group under group, and a way back to what was charted. */
 +export function FineTuneAll({ style, disabled, onChange }) {
@@ -8036,10 +8911,10 @@ index 0000000..5e3799f
 +}
 diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
 new file mode 100644
-index 0000000..8c3f144
+index 0000000..2b09703
 --- /dev/null
 +++ b/src/pages/studio/apply.js
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,373 @@
 +// Making ALT takes of a song in a style. Pure: the caller saves the patch.
 +import { handEdited, isStyledCopy } from "../../../shared/chartProvenance.js";
 +import { DEFAULT_STYLE, matchStyle, styleTrack, trackStats } from "../../../shared/chartStyle.js";
@@ -8201,6 +9076,45 @@ index 0000000..8c3f144
 +    ...(changed ? { versions, arrangements: buildFinalArrangementList(record, next, versions) } : {}),
 +    ...(parts ? { parts } : {}),
 +  };
++}
++
++/**
++ * One fresh guitar or bass take in `chosenStyle`, for the song editor. The
++ * styled copy takes the slot its take holds, or an empty one; a slot that
++ * holds something else keeps it. Returns { patch, id }, or null when the
++ * style changes nothing or the take was made or edited by hand.
++ */
++export function styleOneTake(record, part, takeId, chosenStyle, { now = Date.now(), newId = () => newVersionId("alt") } = {}) {
++  const { style } = resolveStyle(record, chosenStyle);
++  if (part === "bass") {
++    const bass = record.parts?.bass;
++    const take = bass?.takes?.find((item) => item.id === takeId);
++    if (!take) return null;
++    const difficulty = take.settings?.difficulty || "expert";
++    const plain = Object.keys(DEFAULT_STYLE).every((key) => (style[key] ?? DEFAULT_STYLE[key]) === DEFAULT_STYLE[key]);
++    const slots = partSlotIds(record, "bass");
++    const alone = { ...Object.fromEntries(DIFFICULTIES.map((name) => [name, ""])), [difficulty]: takeId };
++    const styled = styleNewBass({ ...record, parts: { ...record.parts, bass: { ...bass, slots: alone } } }, style, { plain, now, newId });
++    const id = styled?.bass.slots[difficulty];
++    if (!id || id === takeId) return null;
++    const takesSlot = !slots[difficulty] || slots[difficulty] === takeId;
++    return { id, patch: { parts: { ...styled, bass: { ...styled.bass, slots: { ...slots, ...(takesSlot ? { [difficulty]: id } : {}) } } } } };
++  }
++  const all = guitarTakes(record);
++  const take = all.find((item) => item.id === takeId);
++  if (!take || !isFresh(original(take, all))) return null;
++  const difficulty = take.settings?.difficulty || "expert";
++  const source = original(take, all);
++  const { patch, made } = applyStyle(record, styleFor(difficulty, style), { takeId: source.id, assign: false, now, newId });
++  if (!made.length) return source.id === takeId ? null : { id: source.id, patch: slotPatch(record, difficulty, takeId, source.id, record.versions) };
++  return { id: made[0].id, patch: { versions: patch.versions, ...slotPatch(record, difficulty, takeId, made[0].id, patch.versions) } };
++}
++
++// `to` in the slot `from` holds, or in an empty one.
++function slotPatch(record, difficulty, from, to, versions) {
++  const slots = finalSlotsFromRecord(record, record.versions || []);
++  if (slots[difficulty] && slots[difficulty] !== from) return {};
++  return { arrangements: buildFinalArrangementList(record, { ...slots, [difficulty]: to }, versions) };
 +}
 +
 +// The same for generated bass, which keeps its takes and slots apart from the
@@ -8367,6 +9281,12 @@ index 0000000..8c3f144
 +    if (changed) patch.parts = { ...(record.parts || {}), ...(patch.parts || {}), [part]: { ...saved, takes, slots: next } };
 +  }
 +  return { patch: made ? patch : null, made };
++}
++
++/** Whether a take is one Autochart made, so it can be restyled. */
++export function canRestyle(takes, takeId) {
++  const take = takes.find((item) => item.id === takeId);
++  return Boolean(take) && !handEdited(take, takes) && isFresh(original(take, takes));
 +}
 diff --git a/src/pages/studio/chartData.js b/src/pages/studio/chartData.js
 new file mode 100644
@@ -8714,10 +9634,10 @@ index 0000000..c9c5e8f
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..e588d12
+index 0000000..19b3b57
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,287 @@
 +/* ALT's own pages: one quiet look. Colour only ever means a state or a fret. */
 +.flow, .studio, .sheet { --done: #4fbf7a; --ready: var(--orange); --busy: #5aa9f0; --help: #e9a24b; --todo: var(--text-faint); --line: var(--border-soft); }
 +.flow { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; gap: 18px; padding: 28px 36px 0; box-sizing: border-box; color: var(--text); overflow: hidden; }
@@ -8988,6 +9908,23 @@ index 0000000..e588d12
 +.fine-now b { color: var(--text); }
 +.sheet > .lib-prompt-panel > * { flex: none; }
 +.sheet .lib-prompt-panel > .tabs { position: sticky; top: -24px; z-index: 2; margin: 0 -28px; padding: 8px 28px 0; background: var(--sheet-bg, var(--surface)); }
++
++/* The song editor's settings: the My songs controls in its rail. */
++.console-rail { --done: #4fbf7a; --ready: var(--orange); --line: var(--border-soft); }
++.console-rail .tabs { margin: 0 0 16px; }
++.console-rail .cards.is-styles { grid-template-columns: 1fr 1fr; margin-bottom: 16px; }
++.console-rail .fine { margin-bottom: 16px; } .console-rail .fine-now { font-size: 13px; }
++.console-rail .fine .btn-quiet { height: 30px; padding: 0 12px; border-radius: 9px; }
++.console-rail .segments button { padding: 6px 9px; }
++.rail-follow { display: grid; gap: 6px; margin-bottom: 16px; font-size: 13px; }
++.rail-follow .switch-row:has(.segments) { flex-direction: column; align-items: flex-start; gap: 6px; }
++.gen-restyle { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 40px; border: 0; border-radius: var(--r-box); background: var(--surface-2); color: var(--text); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
++.gen-restyle:hover { filter: brightness(1.1); }
++.gen-restyle svg { width: 15px; height: 15px; }
++.ms-model { padding-top: 6px; }
++.console-rail .level-bars { gap: 5px; } .console-rail .level-bars small { font-size: 11px; letter-spacing: -.02em; }
++.console-rail .level-bars i { min-width: 0; } .console-rail .level-bars button { justify-items: stretch; text-align: center; }
++.console-rail .level p { font-size: 13px; } .console-rail .level p span { font-size: 12.5px; }
 diff --git a/src/pages/studio/words.js b/src/pages/studio/words.js
 new file mode 100644
 index 0000000..35cb1cb
@@ -9504,10 +10441,10 @@ index 8c97938..15da748 100644
      chartText = replaceOrAppendSection(chartText, sectionNameForDifficulty(difficulty), written);
 diff --git a/src/services/expertLevel.js b/src/services/expertLevel.js
 new file mode 100644
-index 0000000..f06296c
+index 0000000..9eb3ae8
 --- /dev/null
 +++ b/src/services/expertLevel.js
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,64 @@
 +// The Expert difficulty meter: what each step asks of the charting model.
 +export const LEVELS = [
 +  { id: 1, name: "Easygoing", blurb: "Slower, simple shapes" },
@@ -9562,6 +10499,16 @@ index 0000000..f06296c
 +  if (level === 5) out.nps = heard ? within(heard * 0.95, 5.5, 11) : "8";
 +  return out;
 +}
++
++/** `controls` without what a step put there, so a song reopens on the meter. */
++export function withoutLevelControls(controls) {
++  const step = Object.values(KNOBS).find((knobs) => {
++    const keys = Object.keys(knobs);
++    return keys.length && keys.every((key) => (controls[key] ?? "auto") !== "auto" && Number(controls[key]) === Number(knobs[key]));
++  });
++  if (!step) return controls;
++  return { ...controls, ...Object.fromEntries([...Object.keys(step), "nps"].map((key) => [key, "auto"])) };
++}
 diff --git a/src/services/finalChart.js b/src/services/finalChart.js
 index a2b6ad3..399ec43 100644
 --- a/src/services/finalChart.js
@@ -9608,7 +10555,7 @@ index 2693f9d..527a0ea 100644
  }
  
 diff --git a/src/services/generationQueue.js b/src/services/generationQueue.js
-index 2868825..a13e32f 100644
+index 2868825..a8ad11d 100644
 --- a/src/services/generationQueue.js
 +++ b/src/services/generationQueue.js
 @@ -17,11 +17,16 @@ import { isJapaneseText } from "../../shared/jaLyrics.js";
@@ -9720,7 +10667,7 @@ index 2868825..a13e32f 100644
    return { queued: true, queuedCount: plans.length };
  }
  
-@@ -1132,6 +1155,249 @@ export async function queueMissingDifficulties(songId, missing = {}) {
+@@ -1132,6 +1155,252 @@ export async function queueMissingDifficulties(songId, missing = {}) {
    return queueMissingDifficultiesBatch([{ songId, missing }]);
  }
  
@@ -9819,14 +10766,14 @@ index 2868825..a13e32f 100644
 +  const record = await getSongRecord(songId);
 +  if (!record) return 0;
 +  const { patch, made } = reduceFromExpert(record, { parts: from, difficulties });
-+  if (patch) await updateSongRecord(songId, patch);
++  if (patch) await patchRecord(songId, patch);
 +  return made;
 +}
 +
 +// Whether Guitar Hero gets band moments for a song.
 +export async function setMoments(record, value) {
 +  if ((record.meta?.bandMoments === "none") === (value === "none")) return;
-+  await updateSongRecord(record.id, { meta: { bandMoments: value === "none" ? "none" : "" } });
++  await patchRecord(record.id, { meta: { bandMoments: value === "none" ? "none" : "" } });
 +}
 +
 +async function reduceAgain(songId, again, density) {
@@ -9835,7 +10782,7 @@ index 2868825..a13e32f 100644
 +    const record = await getSongRecord(songId);
 +    const result = record && reduceFromExpert(record, { parts: [part], difficulties, force: true, ...(density ? { density } : {}) });
 +    if (!result?.patch) continue;
-+    await updateSongRecord(songId, result.patch);
++    await patchRecord(songId, result.patch);
 +    made += result.made;
 +  }
 +  return made;
@@ -9843,20 +10790,22 @@ index 2868825..a13e32f 100644
 +
 +/**
 + * Charts again only what `ai` lists ({ guitar: ["expert", …], … }: the
-+ * difficulties Autochart made). Everything else in the song stays. Returns
++ * difficulties Autochart made), and of those the `only` ones. The rest stays. Returns
 + * "queued", "reduced" (nothing for the model to do) or "".
 + */
-+export async function chartSongAgain(record, ai, { parts, style, level, density, moments = "auto" }) {
++export async function chartSongAgain(record, ai, { parts, only = null, style, level, density, moments = "auto" }) {
 +  getQueue();
 +  const existing = state.items.find((item) => item.songId === record.id);
 +  if (existing && isRunning(existing)) return "";
 +  const overrides = {};
 +  const lower = {};
 +  for (const part of parts) {
-+    let difficulties = ai[part] || [];
++    const theirs = ai[part] || [];
++    // Vocals are one chart, whatever difficulty it's kept under.
++    let difficulties = only && part !== "vocals" ? theirs.filter((difficulty) => only.includes(difficulty)) : theirs;
 +    if (!difficulties.length) continue;
 +    // A hand-made or hand-edited Expert is what the others are made from.
-+    const theirExpert = part !== "vocals" && !difficulties.includes("expert") && reduceFromExpert(record, { parts: [part], difficulties, force: true }).made > 0;
++    const theirExpert = part !== "vocals" && !theirs.includes("expert") && reduceFromExpert(record, { parts: [part], difficulties, force: true }).made > 0;
 +    if (part !== "vocals" && (followsExpert(record.id) || theirExpert)) {
 +      const rest = difficulties.filter((difficulty) => difficulty !== "expert");
 +      if (rest.length) lower[part] = rest;
@@ -9864,6 +10813,7 @@ index 2868825..a13e32f 100644
 +    }
 +    if (difficulties.length && queuePartAvailable(part, state)) overrides[part] = { difficulties };
 +  }
++  if (!Object.keys(overrides).length && !Object.keys(lower).length) return "";
 +  setSongStyle(record.id, style, level);
 +  await setMoments(record, moments);
 +  state.items = state.items.filter((item) => item !== existing);
@@ -9894,13 +10844,13 @@ index 2868825..a13e32f 100644
 +    // from it before they go out.
 +    const lower = reduceFromExpert(record, { replaceGenerated: true, fillEmpty: false });
 +    if (lower.patch) {
-+      await updateSongRecord(songId, lower.patch);
++      await patchRecord(songId, lower.patch);
 +      record = await getSongRecord(songId);
 +    }
 +  }
 +  const patch = styleNewTakes(record, songStyle(songId));
 +  if (!patch) return record;
-+  await updateSongRecord(songId, patch);
++  await patchRecord(songId, patch);
 +  return getSongRecord(songId);
 +}
 +
@@ -9970,7 +10920,7 @@ index 2868825..a13e32f 100644
  // Turns a part off or on for one waiting song only.
  export function toggleQueueItemPart(songId, part) {
    const item = getQueue().items.find((candidate) => candidate.songId === songId);
-@@ -1186,12 +1452,12 @@ export function togglePauseAfterSong() {
+@@ -1186,12 +1455,12 @@ export function togglePauseAfterSong() {
  const WATCHED_EVENTS = new Set(["stage", "log", "partial_chart", "analysis_audio", "runtime_fallback", "song_map"]);
  
  export function queueJobIdFor(songId) {
@@ -9985,7 +10935,7 @@ index 2868825..a13e32f 100644
    const part = run.part || "guitar";
    const gen = state.generators[part];
    const cfg = state.settings.parts[part];
-@@ -1218,8 +1484,9 @@ export function queueRunByJob(jobId) {
+@@ -1218,8 +1487,9 @@ export function queueRunByJob(jobId) {
  // ---------- execution ----------
  
  function handleEvent(event) {
@@ -9997,7 +10947,7 @@ index 2868825..a13e32f 100644
    if (WATCHED_EVENTS.has(event.type)) {
      const key = event.type === "song_map"
        ? `song_map:${event.kind}:${event.final ? "final" : event.from || 0}`
-@@ -1399,6 +1666,7 @@ async function buildJobForRun(item, run) {
+@@ -1399,6 +1669,7 @@ async function buildJobForRun(item, run) {
    const controls = controlsForGenerationPreset(partCfg.presetId, {
      ...DEFAULT_GENERATION_CONTROLS,
      ...Object.fromEntries(styleEntries),
@@ -10005,7 +10955,7 @@ index 2868825..a13e32f 100644
      difficulty: run.difficulty,
    });
  
-@@ -1412,10 +1680,20 @@ async function buildJobForRun(item, run) {
+@@ -1412,10 +1683,20 @@ async function buildJobForRun(item, run) {
      jobId: run.jobId,
      hardwareMode: item.hardwareMode,
      // Guitar keeps queue replacement behavior; drums/bass/vocals fill empty slots.
@@ -10027,7 +10977,7 @@ index 2868825..a13e32f 100644
  async function runPartJob(item, run) {
    if (run.part === "vocals" && state.settings.parts.vocals.mode === "timed") {
      await runTimedLyricsVocals(item, run);
-@@ -1426,7 +1704,7 @@ async function runPartJob(item, run) {
+@@ -1426,7 +1707,7 @@ async function runPartJob(item, run) {
    item.onCpu = false;
    item.saved = false;
    item.saveError = "";
@@ -10036,7 +10986,7 @@ index 2868825..a13e32f 100644
    emit();
    try {
      if (run.part === "vocals" && state.settings.parts.vocals.mode === "sing") {
-@@ -1465,7 +1743,7 @@ async function runPartJob(item, run) {
+@@ -1465,7 +1746,7 @@ async function runPartJob(item, run) {
        error: run.error,
      });
    } finally {
@@ -10045,7 +10995,7 @@ index 2868825..a13e32f 100644
      item.stage = "";
      plan(item);
      changed();
-@@ -1481,8 +1759,18 @@ async function saveItem(item) {
+@@ -1481,8 +1762,18 @@ async function saveItem(item) {
    item.saveError = "";
  }
  
@@ -10065,7 +11015,7 @@ index 2868825..a13e32f 100644
    if (!state.settings.saveWhenDone || item.saved) return;
    if (item.runs.some((run) => run.status === "waiting" || run.status === "running")) return;
    if (!item.runs.some((run) => run.status === "done")) return;
-@@ -1494,9 +1782,21 @@ async function autoSave(item) {
+@@ -1494,9 +1785,21 @@ async function autoSave(item) {
    changed();
  }
  
@@ -10089,7 +11039,7 @@ index 2868825..a13e32f 100644
    // Nothing starts before the model list is in: the runs would pick the
    // stand-in models the panel shows while it loads.
    if (!state.manifestLoaded) return;
-@@ -1511,6 +1811,8 @@ export async function startQueue() {
+@@ -1511,6 +1814,8 @@ export async function startQueue() {
    stopSignal = new Promise((resolve) => {
      wakeStop = resolve;
    });
@@ -10098,7 +11048,7 @@ index 2868825..a13e32f 100644
    state.running = true;
    state.stopping = false;
    state.pauseAfterSong = false;
-@@ -1519,21 +1821,40 @@ export async function startQueue() {
+@@ -1519,21 +1824,40 @@ export async function startQueue() {
    keepAwake(true);
    const unsubscribe = subscribeGenerationEvents(handleEvent);
    try {
@@ -10151,7 +11101,7 @@ index 2868825..a13e32f 100644
    } finally {
      unsubscribe();
      keepAwake(false);
-@@ -1543,6 +1864,8 @@ export async function startQueue() {
+@@ -1543,6 +1867,8 @@ export async function startQueue() {
        state.items = state.items.filter((item) => !cleared.has(item.songId));
        state.note = "";
      }
@@ -10160,7 +11110,7 @@ index 2868825..a13e32f 100644
      state.running = false;
      state.stopping = false;
      state.pauseAfterSong = false;
-@@ -1558,7 +1881,7 @@ export function stopQueue() {
+@@ -1558,7 +1884,7 @@ export function stopQueue() {
    state.pauseAfterSong = false;
    emit();
    wakeStop?.();
@@ -10169,7 +11119,7 @@ index 2868825..a13e32f 100644
  }
  
  export function retryQueueItem(songId, { cpu = false } = {}) {
-@@ -1573,7 +1896,7 @@ export function retryQueueItem(songId, { cpu = false } = {}) {
+@@ -1573,7 +1899,7 @@ export function retryQueueItem(songId, { cpu = false } = {}) {
    }
    plan(item);
    changed();
@@ -10178,7 +11128,7 @@ index 2868825..a13e32f 100644
  }
  
  // Saving and exporting take whatever has finished, and can run while the queue does.
-@@ -1612,6 +1935,86 @@ function rb3PackQueueFormat(formatId) {
+@@ -1612,6 +1938,86 @@ function rb3PackQueueFormat(formatId) {
  
  let exportQueueLock = false;
  
@@ -10265,7 +11215,7 @@ index 2868825..a13e32f 100644
  // Export all queued songs that aren't generating now and have a chart. RB3
  // formats pre-flight missing difficulties first; filling copies them in the
  // exported file only. One batch at a time, including the early returns.
-@@ -1632,6 +2035,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1632,6 +2038,8 @@ async function runExportQueue(formatId = "folder", options = {}) {
    const targets = [];
    for (const item of getQueue().items) {
      if (item.runs.some((run) => run.status === "running")) continue;
@@ -10274,7 +11224,7 @@ index 2868825..a13e32f 100644
      let record = null;
      try {
        record = await getSongRecord(item.songId);
-@@ -1696,6 +2101,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1696,6 +2104,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
    let failed = 0;
    let filledTotal = 0;
    const total = targets.length;
@@ -10282,7 +11232,7 @@ index 2868825..a13e32f 100644
    state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
    emit();
    let unsubscribeProgress = () => {};
-@@ -1743,6 +2149,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
+@@ -1743,6 +2152,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
        done = total;
      } else {
        for (const target of targets) {
