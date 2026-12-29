@@ -35,25 +35,46 @@ const read = () => new Map(fs.readFileSync(path.join(library, "library.txt"), "u
 // An album: more notes in a part than the game's arrays hold. Its whole chart goes beside the short one.
 const many = Array.from({ length: 9000 }, (_, i) => `  ${768 + i * 48} = N ${i % 5} 0`).join("\n");
 folder("Album", { "song.ini": Buffer.from(ini("Album")), "notes.chart": Buffer.from(chart.replace(/\[ExpertSingle\]\n\{\n[^}]*\}/, `[ExpertSingle]\n{\n${many}\n}`)), "song.wav": wav(1150, 8000, 220) });
+// Every note but each fourth a tap: those are left to strum.
+const taps = Array.from({ length: 400 }, (_, i) => `  ${768 + i * 48} = N ${i % 5} 0${i % 4 ? `\n  ${768 + i * 48} = N 6 0` : ""}`).join("\n");
+folder("Taps", files("Taps", { "notes.chart": Buffer.from(chart.replace(/\[ExpertSingle\]\n\{\n[^}]*\}/, `[ExpertSingle]\n{\n${taps}\n}`)) }));
 // Left by the launcher edit before, when it made the previews.
 fs.mkdirSync(path.join(library, "charts"), { recursive: true }); const old = path.join(library, "charts", "ch_0123456789abcdef_preview.wav"); fs.writeFileSync(old, wav(1, 8000, 220));
-assert.match(scan(), /songs 6 converted 6 left out 0/); const now = read(); console.log([...now].map(([title, song]) => `  ${title}: start ${song.start}, ${song.stems.join("+")}`).join("\n"));
+assert.match(scan(), /songs 7 converted 7 left out 0/); const now = read(); console.log([...now].map(([title, song]) => `  ${title}: start ${song.start}, ${song.stems.join("+")}`).join("\n"));
 // The game mixes the previews itself (2.5.0): each song says where its own starts, and no preview file is listed.
 for (const [title, song] of now) { assert.equal(song.start, "12000", title); assert.deepEqual(song.stems, ["Whole song in one file!", "Album"].includes(title) ? ["song"] : ["song", "guitar"], title); }
 assert.equal(now.get("Packed").parts, 2); assert.ok(!fs.existsSync(old), "the made previews go");
-assert.match(scan(), /songs 6 converted 0 left out 0/, "nothing changed, nothing converted");
+assert.match(scan(), /songs 7 converted 0 left out 0/, "nothing changed, nothing converted");
 const album = fs.readFileSync(path.join(library, "library.txt"), "utf8").split("[song]").find((block) => block.includes("title=Album")); console.log("album:", album.match(/notes_past=.*/)[0], album.match(/file_full=.*/)[0]);
 assert.match(album, /notes_past=809/); assert.ok(fs.existsSync(path.join(library, album.match(/file_full=([^|\r\n]*)/)[1])));
 // A song charted again is noticed.
 fs.writeFileSync(path.join(songs, "Without", "notes.chart"), chart + "[Again]\n{\n}\n"); assert.match(scan(), /converted 1/);
 // Every song gets goals, the pack is on once, and a second time changes nothing.
 const goals = execFileSync(exe, [songs, library, path.join(root, "goals")], { encoding: "utf8" }); console.log(goals.trim());
-assert.equal((goals.match(/goals 6 left out 0 records \d+/g) || []).length, 2); assert.equal((goals.match(/on: custom-song-goals/g) || []).length, 1);
+assert.equal((goals.match(/goals 7 left out 0 records \d+/g) || []).length, 2); assert.equal((goals.match(/on: custom-song-goals/g) || []).length, 1);
+// What "Alternate Strum" asks a share of: the notes less the HOPOs less the taps, never below nothing.
+{
+  const b = fs.readFileSync(path.join(root, "goals", "Mods", "custom-song-goals", "files", "data", "compressed", "PAK", "songstat.pak.xen")); const parts = [];
+  for (let o = 0; ;) { const size = b.readUInt32BE(o + 8), next = b.readUInt32BE(o + 12); parts.push(zlib.inflateRawSync(b.subarray(o + 0x80, o + 0x80 + size))); if (next === 0xffffffff) break; o += next; }
+  const pak = Buffer.concat(parts); const id = fs.readFileSync(path.join(library, "library.txt"), "utf8").split("[song]").find((block) => /title=Taps/.test(block)).match(/^id=(\S+)/m)[1];
+  const key = (name) => { let c = 0xffffffff; for (const byte of Buffer.from(name)) { c ^= byte; for (let i = 0; i < 8; i += 1) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } return c >>> 0; };
+  const field = (d, bit, width) => { let v = 0; for (let i = 0; i < width; i += 1) { let p = bit + i; if (p >= 1984) p += 3; v += ((d[12 + (p >> 5) * 4 + 3 - ((p % 32) >> 3)] >> (p % 8)) & 1) * 2 ** i; } return v; };
+  let seen = 0;
+  for (let o = 0; pak.readUInt32BE(o) !== key(".last"); o += 32) {
+    const d = pak.subarray(o + pak.readUInt32BE(o + 4), o + pak.readUInt32BE(o + 4) + pak.readUInt32BE(o + 8));
+    if (pak.readUInt32BE(o + 20) === key("again")) continue;
+    for (let level = 0; level < 4; level += 1) { const at = level * 806; assert.ok(field(d, at + 66, 13) - field(d, at + 32, 13) - field(d, at + 6, 13) >= 0); }
+    if (pak.readUInt32BE(o + 20) !== key(id)) continue;
+    const at = 3 * 806; const [tapped, hopos, count] = [field(d, at + 6, 13), field(d, at + 32, 13), field(d, at + 66, 13)]; console.log("Taps:", tapped, "tapped", hopos, "hopos", count, "notes", count - hopos - tapped, "to strum");
+    assert.deepEqual([tapped, count], [300, 400]); assert.ok(count - hopos - tapped >= 0 && hopos <= 100); seen += 1;
+  }
+  assert.equal(seen, 1);
+}
 // Ratings come from the notes (two moving notes a second here), and each song has band moments.
 const text = fs.readFileSync(path.join(library, "library.txt"), "utf8"); const levels = [...text.matchAll(/^(guitar|band)=(\d+)/gm)].map(([, key, value]) => `${key} ${value}`); console.log("ratings", levels.join(", "));
-assert.ok(levels.length === 12 && levels.filter((level) => / [123]$/.test(level)).length >= 10);
+assert.ok(levels.length === 14 && levels.filter((level) => / [123]$/.test(level)).length >= 10);
 const crc = (name) => { let c = 0xffffffff; for (const byte of Buffer.from(name)) { c ^= byte; for (let i = 0; i < 8; i += 1) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } const b = Buffer.alloc(4); b.writeUInt32BE(c >>> 0); return b; };
 const charts = fs.readdirSync(path.join(library, "charts")); let seen = 0;
 for (const name of charts) { let pak = fs.readFileSync(path.join(library, "charts", name)); if (pak.subarray(0, 4).toString() === "GXZ1") pak = zlib.inflateRawSync(pak.subarray(8)); const at = pak.indexOf(crc("bandmoment")); if (at < 0) continue; const count = pak.readUInt32BE(at + 4); console.log(name, "band moments", count, count ? `first at ${pak.readUInt32BE(at + 16)} ms for ${pak.readUInt32BE(at + 20)}` : ""); assert.ok(count >= 1 && count <= 3); seen += 1; }
-assert.ok(seen >= 7);
+assert.ok(seen >= 8);
 console.log("scan test passed");

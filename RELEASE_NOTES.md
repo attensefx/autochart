@@ -2,6 +2,8 @@ An edited launcher file (gxnova.dll) for GHWoR: Ultimate Edition **v2.5.0**. It 
 
 **New in this one**
 - **Made for GHWoR 2.5.0**, with everything that version adds to the launcher. Update the game first: this file doesn't fit 2.3.0.
+- **Alternate Strum challenge fixed.** On songs with tapped notes it was finished within a few notes, because each tap was counted twice. It now asks for the right number of strums.
+- **Playing online.** The game only offers a song when everyone's copy was converted in the same way. This edit converts every song again, so everyone who uses it with the same songs folder has matching copies. **Everyone in the session needs this same launcher.**
 - **Previews now come from the game.** 2.5.0 plays the full band in the song list by itself, with a fade in and out, so this edit no longer makes its own. The ones it made before are removed.
 - **Long songs keep their challenges.** 2.5.0 plays every note of very long songs, and the challenge note counts go with them.
 - 2.5.0's notice about songs an older version converted won't come up for songs this edit has already updated.
