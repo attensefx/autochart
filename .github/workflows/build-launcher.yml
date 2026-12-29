@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 60
     env:
-      GAME: 7db54b949fe48572cfc7f9b878b1b5ba59f7f14a
+      GAME: fffbaf085743c430bffb74a5a21f5ceeec36ae6e
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
@@ -43,8 +43,8 @@ jobs:
       - name: Open the released launcher with it
         shell: pwsh
         run: |
-          $zip = "GHWoR-Ultimate-Edition-v2.3.0-win64.zip"
-          Invoke-WebRequest "https://github.com/ElGuslml/GHWoR-Ultimate-Edition/releases/download/v2.3.0/$zip" -OutFile real.zip
+          $zip = "GHWoR-Ultimate-Edition-v2.5.0-win64.zip"
+          Invoke-WebRequest "https://github.com/ElGuslml/GHWoR-Ultimate-Edition/releases/download/v2.5.0/$zip" -OutFile real.zip
           Expand-Archive real.zip real
           $old = Get-ChildItem real -Recurse -Filter gxnova.dll | Select-Object -First 1
           $folder = $old.DirectoryName
@@ -86,4 +86,4 @@ jobs:
           mkdir pack && cp out/gxnova.dll LICENSE ADDITIONAL-TERMS.md preview.patch pack/ && cp HOW-TO.txt "pack/READ ME FIRST.txt"
           7z a -tzip "GH-launcher-edit-${{ github.run_number }}.zip" ./pack/* >/dev/null
           gh release create "gh-launcher-${{ github.run_number }}" "GH-launcher-edit-${{ github.run_number }}.zip" --target "$GITHUB_SHA" --latest=false \
-            --title "Guitar Hero launcher edit ${{ github.run_number }} (for GHWoR v2.3.0)" --notes-file RELEASE_NOTES.md
+            --title "Guitar Hero launcher edit ${{ github.run_number }} (for GHWoR v2.5.0)" --notes-file RELEASE_NOTES.md

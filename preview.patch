@@ -1,5 +1,5 @@
 diff --git a/modules/guitar_hero/clonehero_import.cpp b/modules/guitar_hero/clonehero_import.cpp
-index 2d29780..c8b5015 100644
+index 35119ba..4ae5f98 100644
 --- a/modules/guitar_hero/clonehero_import.cpp
 +++ b/modules/guitar_hero/clonehero_import.cpp
 @@ -33,6 +33,8 @@
@@ -11,24 +11,16 @@ index 2d29780..c8b5015 100644
  #include "launcher_log.h"
  #include "loudness.h"
  #include "backing_voices.h"
-@@ -41,6 +43,7 @@
- #include "rockband_import.h"
- #include "sng_file.h"
- #include "song_import.h"
-+#include "song_preview.h"
- #include "vocal_chart.h"
- #include "wtde_song.h"
- 
-@@ -54,7 +57,7 @@ using Bytes = std::vector<uint8_t>;
+@@ -54,7 +56,7 @@ using Bytes = std::vector<uint8_t>;
  
  // A change in the conversion of the notes: the next scan offers to convert every song's chart again (its audio is not
  // read again). The window says what the version brings (CloneHeroConverterNews).
 -constexpr int kConverterVersion = 13;  // 13: Rock Band's own show
-+constexpr int kConverterVersion = 16;  // 16: a preview made for a song without one the game can play; 15: a song's own band moments; 14: this edited launcher's ratings, band moments and records; 13: Rock Band's own show
++constexpr int kConverterVersion = 17;  // 17: the game makes the previews (2.5.0), the list has none of ours; 15: a song's own band moments; 14: this edited launcher's ratings, band moments and records; 13: Rock Band's own show
  // The same for Rock Band's songs only.
  constexpr int kRockBandVersion = 2;  // 2: Rock Band's own face animation
  // World Tour: Definitive Edition's songs have their own converter (wtde_song.h) and measure of their loudness, and their
-@@ -574,6 +577,7 @@ constexpr const char* kChartDiffs[] = {"Easy", "Medium", "Hard", "Expert"};
+@@ -574,6 +576,7 @@ constexpr const char* kChartDiffs[] = {"Easy", "Medium", "Hard", "Expert"};
  struct Converted {
    CustomSong song;
    uint32_t parts = 0;
@@ -36,7 +28,7 @@ index 2d29780..c8b5015 100644
    double guitar_rate = 0, bass_rate = 0, drums_rate = 0;  // the hardest difficulty's notes a second
    bool double_kick = false;                               // the drums have the second pedal's notes
    double vocals_rate = 0;                                 // the singer's notes a second of singing
-@@ -1312,6 +1316,7 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
+@@ -1313,6 +1316,7 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
        if (t) last_tick = std::max(last_tick, t->notes.back().tick + t->notes.back().length);
      }
    }
@@ -44,7 +36,7 @@ index 2d29780..c8b5015 100644
    for (const auto& [name, part, rate] : {std::tuple{"guitar", &guitar, &out.guitar_rate},
                                           std::tuple{"bass", &bass, &out.bass_rate},
                                           std::tuple{"drums", &source.drums, &out.drums_rate}}) {
-@@ -1336,6 +1341,16 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
+@@ -1337,6 +1341,16 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
        if (d == 3) {
          const double span = (map.Ms(t->notes.back().tick) - map.Ms(t->notes.front().tick)) / 1000.0;
          *rate = span > 1.0 ? double(t->notes.size()) / span : 1.0;
@@ -59,9 +51,9 @@ index 2d29780..c8b5015 100644
 +        (pads ? out.drums_level : part == &guitar ? out.guitar_level : out.bass_level) = rating::Rate(hits);
 +        band.push_back(std::move(times));
        }
-       out.notes_cut += CapNotes(out.song.sections, key);
+       out.notes_cut += CapNotes(out.song.sections, key, &out.whole);
      }
-@@ -1382,6 +1397,25 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
+@@ -1383,6 +1397,25 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
    }
    out.song.sections["guitarmarkers"] = std::move(markers.s);
  
@@ -87,81 +79,40 @@ index 2d29780..c8b5015 100644
    // The singer's part.
    VocalSource voice;
    for (const Source::SungNote& n : source.sing.notes) voice.notes.push_back({map.Ms(n.tick), map.Ms(n.end), n.pitch});
-@@ -1864,6 +1898,7 @@ struct Work {
+@@ -1877,6 +1910,7 @@ struct Work {
    std::optional<FileSpan> chart_file;
    Ini ini;
    std::vector<std::pair<std::string, FileSpan>> stems;
-+  std::optional<FileSpan> preview;  // the song's own recording for the song list (preview.ogg), if it has one
++
    std::string audio_key;  // of a song without a drum chart
    std::string drum_note;
    std::optional<RockBandSong> rock_band;
-@@ -1949,6 +1984,8 @@ bool IsPakName(const std::string& lower) {
+@@ -1976,6 +2010,9 @@ bool IsPakName(const std::string& lower) {
    return lower.ends_with("_song.pak.xen") || lower.ends_with("_song.pak.z");
  }
  
++// Made by this edited launcher until the game made the previews itself: taken away.
 +bool IsPreviewName(const std::string& lower) { return lower.starts_with("ch_") && lower.ends_with("_preview.wav"); }
 +
  // The pak as the game reads it from charts\ (src/clonehero_songs.cpp, PackedReader): "GXZ1", the pak's size (32 bits,
  // little-endian), then the pak in raw deflate. A song's pak is mostly its singer's mouth (.ska): 503 KB become 215
  // (zlib 6 on 455 paks). Empty when it does not get smaller.
-@@ -2206,6 +2243,14 @@ void LookHead(Work& w, bool ini) {
-       for (const FilePart& part : p.parts) w.audio_bytes += part.size;
-     }
-   }
-+  // Not one of the stems: it is not part of what plays in the song.
-+  for (const char* name : {"preview.ogg", "preview.opus", "preview.mp3", "preview.wav"}) {
-+    if (const FileSpan* p = FileOf(w, name)) {
-+      w.preview = *p;
-+      AddStat(w, p->path, sng, true);
-+      break;
-+    }
-+  }
- }
- 
- // Then: whether it changed since the last scan and why. `left`: the songs left out before.
-@@ -2616,7 +2661,7 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
-       Log("clone hero: %s: %d notes past the game's %d a part left out", Utf8Of(w.folder).c_str(),
-           int(c.notes_cut), int(kMaxTrackNotes));
+@@ -2715,10 +2752,10 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+       Log("clone hero: %s: %d notes past the game's %d a part: a second chart has them",
+           Utf8Of(w.folder).c_str(), int(c.notes_cut), int(kMaxTrackNotes));
      }
 -    if (c.parts & (kChartGuitar | kChartBass | kChartDrums)) pak = CustomSongPak(c.song);
 +    if (c.parts & (kChartGuitar | kChartBass | kChartDrums)) pak = goals::WithRecord(CustomSongPak(c.song), w.id, g_game_data);
+     if (c.notes_cut && !pak.empty()) {
+       for (auto& [name, section] : c.whole) c.song.sections[name] = std::move(section);
+-      whole = CustomSongPak(c.song);
++      whole = goals::WithRecord(CustomSongPak(c.song), w.id, g_game_data);
+     }
    } catch (const std::exception& e) {
      w.LeaveOut("chart", e.what());
-     return;
-@@ -2630,14 +2675,40 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
-   std::string year = YearOf(Get(w.ini, "year"));
-   if (year.empty()) year = YearOf(Get(source.song, "year"));
-   const int seconds = int(audio.frames / audio.rate);
--  int preview = Number(Get(w.ini, "preview_start_time"), -1);
--  if (preview < 0 || preview >= seconds * 1000) preview = seconds * 300;  // none: at three tenths of the song
-+  int preview_ms = Number(Get(w.ini, "preview_start_time"), -1);
-+  if (preview_ms < 0 || preview_ms >= seconds * 1000) preview_ms = seconds * 300;  // none: at three tenths of the song
-+  // The song's own recording for the list plays from its first moment. The game plays it at the song's rate.
-+  bool own_preview = false;
-+  if (w.preview) {
-+    try {
-+      const std::unique_ptr<AudioFile> file = AudioFile::Open(*w.preview);
-+      own_preview = file && file->rate() == audio.rate && file->Frames() > 0;
-+    } catch (const std::exception&) {
-+    }
-+    if (own_preview) preview_ms = 0;
-+    else Log("clone hero: %s: its preview file is at another rate than the song: made again", Utf8Of(w.folder).c_str());
-+  }
-+  // Without one the list would play the backing alone: made here, beside the song's pak.
-+  const fs::path made_file = charts / PathOf(w.id + "_preview.wav");
-+  bool made_preview = false;
-+  if (!own_preview && (w.preview || w.stems.size() > 1)) {
-+    try {
-+      const Bytes wav = preview::Make(w.preview ? &*w.preview : nullptr, w.stems, preview_ms, audio.rate);
-+      if (!wav.empty()) {
-+        WriteWhole(made_file, wav.data(), wav.size());
-+        made_preview = true;
-+        preview_ms = 0;
-+      }
-+    } catch (const std::exception& e) {
-+      Log("clone hero: %s: no preview made (%s)", Utf8Of(w.folder).c_str(), e.what());
-+    }
-+  }
+@@ -2737,11 +2774,11 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+   int preview = Number(Get(w.ini, "preview_start_time"), -1);
+   if (preview < 0 || preview >= seconds * 1000) preview = seconds * 300;  // none: at three tenths of the song
    const int level = Number(Get(w.ini, "diff_guitar"), -1);
 -  const int guitar = c.parts & kChartGuitar ? Rating(level, c.guitar_rate) : 0;
 +  const int guitar = c.parts & kChartGuitar ? c.guitar_level : 0;
@@ -174,7 +125,7 @@ index 2d29780..c8b5015 100644
    const int vocals = c.parts & kChartVocals ? Rating(Number(Get(w.ini, "diff_vocals"), -1), c.vocals_rate) : 0;
    const int band_level = Number(Get(w.ini, "diff_band"), -1);
    char gain[32];
-@@ -2659,7 +2730,7 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+@@ -2763,7 +2800,7 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
    b.Add("bass", std::to_string(bass));
    b.Add("vocals", std::to_string(vocals));
    if (c.vocals_why == "alphabet") b.Add("vocals_note", c.vocals_why);
@@ -183,30 +134,7 @@ index 2d29780..c8b5015 100644
    if (drums) {
      b.Add("drums", std::to_string(drums));
      b.Add("drum_lanes", source.five_lanes ? "5" : "4");
-@@ -2671,7 +2742,7 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
-     if (drummer.stem) b.Add("drum_source", "stem");
-   }
-   if (!w.drum_note.empty()) b.Add("drum_note", OneLine(w.drum_note));
--  b.Add("preview_start", std::to_string(preview));
-+  b.Add("preview_start", std::to_string(preview_ms));
-   b.Add("rate", std::to_string(audio.rate));
-   b.Add("frames", std::to_string(audio.frames));
-   if (audio.channels) b.Add("channels", std::to_string(audio.channels));
-@@ -2691,8 +2762,11 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
-   b.Add("stamp", w.stamp);
-   SetVersions(b, w, kConverterVersion, kRockBandVersion, w.reuse_audio ? w.measured_was : kAudioMeasureVersion);
-   b.Add("file", file);
--  for (const auto& [name, span] : w.stems) {
--    const std::string playback = w.stems.size() == 1 ? "song" : name;
-+  auto stems = w.stems;
-+  if (own_preview) stems.emplace_back("preview", *w.preview);
-+  else if (made_preview) stems.emplace_back("preview", FileSpan{fs::absolute(made_file), {}, {}});
-+  for (const auto& [name, span] : stems) {
-+    const std::string playback = w.stems.size() == 1 && name != "preview" ? "song" : name;
-     if (playback != name) b.Add("drum_stem", "1");
-     b.Add("stem", playback + "|" + Utf8Of(span.path));
-     if (!span.parts.empty()) {  // inside a .sng
-@@ -3776,6 +3850,7 @@ CloneHeroResult ScanSongs(const std::vector<fs::path>& roots, const fs::path& fo
+@@ -3887,6 +3924,7 @@ CloneHeroResult ScanSongs(const std::vector<fs::path>& roots, const fs::path& fo
      for (fs::directory_iterator it(charts, ec), end; !ec && it != end; it.increment(ec)) {
        const std::string name = LowerAscii(Utf8Of(it->path().filename()));
        if (IsPakName(name) && !files.count(name)) stale.push_back(it->path());
@@ -214,7 +142,7 @@ index 2d29780..c8b5015 100644
      }
      for (const fs::path& p : stale) fs::remove(p, ec);
      result.ok = true;
-@@ -4318,7 +4393,7 @@ void RemoveCloneHero(const fs::path& folder) {
+@@ -4437,7 +4475,7 @@ void RemoveCloneHero(const fs::path& folder) {
    std::vector<fs::path> charts;
    for (fs::directory_iterator it(folder / L"charts", ec), end; !ec && it != end; it.increment(ec)) {
      const std::string name = LowerAscii(Utf8Of(it->path().filename()));
@@ -224,10 +152,10 @@ index 2d29780..c8b5015 100644
    for (const fs::path& p : charts) fs::remove(p, ec);
    fs::remove(folder / L"charts", ec);  // only when empty
 diff --git a/modules/guitar_hero/guitar_hero.cpp b/modules/guitar_hero/guitar_hero.cpp
-index 82ae8a0..ed5c6d9 100644
+index c93bf61..180e173 100644
 --- a/modules/guitar_hero/guitar_hero.cpp
 +++ b/modules/guitar_hero/guitar_hero.cpp
-@@ -12,6 +12,8 @@
+@@ -14,6 +14,8 @@
  #include "highway_import.h"
  #include "install.h"
  #include "launcher_log.h"
@@ -236,7 +164,7 @@ index 82ae8a0..ed5c6d9 100644
  #include "ui/gfx.h"
  
  namespace launcher {
-@@ -60,7 +62,14 @@ GuitarHero::GuitarHero(App& app)
+@@ -62,7 +64,14 @@ GuitarHero::GuitarHero(App& app)
        mod_packs_scan_(app.mod_packs_scan_),
        mod_packs_(app.mod_packs_),
        mod_packs_read_(app.mod_packs_read_),
@@ -252,7 +180,7 @@ index 82ae8a0..ed5c6d9 100644
  
  GuitarHero::~GuitarHero() = default;
  
-@@ -68,6 +77,7 @@ void GuitarHero::Poll() {
+@@ -70,6 +79,7 @@ void GuitarHero::Poll() {
    PollCharacters();
    PollCloneHero();
    PollRescan();
@@ -260,12 +188,12 @@ index 82ae8a0..ed5c6d9 100644
    PollSongGeneration();
    PollDlcIndex();
    PollDlcCharts();
-@@ -98,12 +108,12 @@ std::vector<const char*> GuitarHero::BusyWith() const {
+@@ -102,12 +112,12 @@ std::vector<const char*> GuitarHero::BusyWith() const {
  
  bool GuitarHero::Progressing() const {
    return songs_analysis_ || drum_speed_ || generation_job_ || songs_job_ || songs_rescan_ || songs_changes_job_ ||
--         songs_rescan_job_ || charts_job_;
-+         songs_rescan_job_ || songs_auto_ || charts_job_;
+-         songs_rescan_job_ || charts_job_ || outdated_songs_job_;
++         songs_rescan_job_ || songs_auto_ || charts_job_ || outdated_songs_job_;
  }
  
  bool GuitarHero::HoldsPlay() const {
@@ -275,18 +203,18 @@ index 82ae8a0..ed5c6d9 100644
  }
  
  void GuitarHero::PreparePlay() {
-@@ -112,6 +122,7 @@ void GuitarHero::PreparePlay() {
-   if (songs_rescan_job_) songs_rescan_job_->cancel = true;
+@@ -117,6 +127,7 @@ void GuitarHero::PreparePlay() {
    if (drum_speed_) drum_speed_->cancel = true;
    if (songs_changes_job_) songs_changes_job_->cancel = true;
+   if (outdated_songs_job_) outdated_songs_job_->cancel = true;
 +  StartAutoUpdate();  // the songs as their folders have them now
    // The content index of every package, before the game reads its downloadable content. Play is pressed again once
    // it is done (a launcher with mod packs waits for HoldsPlay; without them it is made here, at once).
    if (game::kDlcIndex && !dlc_index_job_.valid() &&
-@@ -129,6 +140,16 @@ void GuitarHero::DrawOverlay() {
-   DrawSongAnalysis();
+@@ -135,6 +146,16 @@ void GuitarHero::DrawOverlay() {
    DrawRescan();
    DrawDlcCharts();
+   DrawImportNotice();
 +  if (page_ == Page::kPlay && (songs_auto_ || songs_job_) && !generation_job_ && !app_.GameRunning()) {
 +    const ImGuiViewport* viewport = ImGui::GetMainViewport();
 +    const ImVec2 at = viewport->Pos + ImVec2(viewport->Size.x - Px(315), viewport->Size.y - Px(79));
@@ -300,7 +228,7 @@ index 82ae8a0..ed5c6d9 100644
    if (page_ == Page::kPlay && generation_job_ && !app_.GameRunning()) {
      const ImGuiViewport* viewport = ImGui::GetMainViewport();
      const ImVec2 at = viewport->Pos + ImVec2(viewport->Size.x - Px(315), viewport->Size.y - Px(79));
-@@ -154,6 +175,10 @@ void GuitarHero::WaitForTasks() {
+@@ -191,6 +212,10 @@ void GuitarHero::WaitForTasks() {
      songs_rescan_job_->cancel = true;
      WaitLogged(songs_rescan_job_->result, "the song folders' comparison");
    }
@@ -312,10 +240,10 @@ index 82ae8a0..ed5c6d9 100644
    WaitLogged(character_scan_, "the imported characters' reading");
    WaitLogged(dlc_index_job_, "the DLC index of every package");
 diff --git a/modules/guitar_hero/guitar_hero.h b/modules/guitar_hero/guitar_hero.h
-index 2b7b70f..39b4ad7 100644
+index 55eb5d8..6017853 100644
 --- a/modules/guitar_hero/guitar_hero.h
 +++ b/modules/guitar_hero/guitar_hero.h
-@@ -409,6 +409,19 @@ class GuitarHero final : public Module {
+@@ -461,6 +461,19 @@ class GuitarHero final : public Module {
    void PollRescan();
    void DrawRescan();
    std::unique_ptr<RescanJob> songs_rescan_job_;
@@ -336,7 +264,7 @@ index 2b7b70f..39b4ad7 100644
    // library (page_song_generation.cpp).
    struct AnalysisJob {
 diff --git a/modules/guitar_hero/page_custom_songs.cpp b/modules/guitar_hero/page_custom_songs.cpp
-index ace4e9d..6e90e1e 100644
+index 9a2f950..db17894 100644
 --- a/modules/guitar_hero/page_custom_songs.cpp
 +++ b/modules/guitar_hero/page_custom_songs.cpp
 @@ -23,8 +23,10 @@
@@ -350,7 +278,7 @@ index ace4e9d..6e90e1e 100644
  #include "ui/gfx.h"
  
  namespace launcher {
-@@ -173,7 +175,7 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
+@@ -174,7 +176,7 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
    CloneHeroJob* raw = job.get();
    job->choice = std::move(choice);
    ReserveCloneHeroIds(GameFilesFolder(exe_dir_));
@@ -359,7 +287,7 @@ index ace4e9d..6e90e1e 100644
      CloneHeroScan how;
      how.only = only;
      how.choice = raw->choice.get();
-@@ -185,7 +187,17 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
+@@ -186,7 +188,17 @@ void GuitarHero::StartCloneHero(std::shared_ptr<const CloneHeroChoice> choice, s
        raw->total = p.total;
        raw->seconds_left = p.seconds_left;
      };
@@ -378,11 +306,24 @@ index ace4e9d..6e90e1e 100644
    });
    if (job->choice) {
      Log("clone hero: converting %d songs chosen (%d again) in %s", int(job->choice->folders.size()),
+diff --git a/modules/guitar_hero/page_import_notice.cpp b/modules/guitar_hero/page_import_notice.cpp
+index 50ba914..b8dd36f 100644
+--- a/modules/guitar_hero/page_import_notice.cpp
++++ b/modules/guitar_hero/page_import_notice.cpp
+@@ -89,7 +89,7 @@ bool Outdated(CloneHeroReason r) {
+ 
+ void GuitarHero::LookForOutdatedSongs() {
+   if (own_.clonehero_folders.empty() || outdated_songs_looked_ || outdated_songs_job_ || app_.GameRunning() || app_.preparing_ ||
+-      app_.installing_ || songs_job_ || songs_rescan_job_ || songs_analysis_ || songs_changes_job_) {
++      app_.installing_ || songs_auto_ || songs_job_ || songs_rescan_job_ || songs_analysis_ || songs_changes_job_) {
+     outdated_songs_at_ = std::chrono::steady_clock::now();
+     return;
+   }
 diff --git a/modules/guitar_hero/page_rescan.cpp b/modules/guitar_hero/page_rescan.cpp
-index 8143460..fed5e1e 100644
+index 3ba44c4..a03b0e7 100644
 --- a/modules/guitar_hero/page_rescan.cpp
 +++ b/modules/guitar_hero/page_rescan.cpp
-@@ -115,6 +115,64 @@ void GuitarHero::PollRescan() {
+@@ -116,6 +116,65 @@ void GuitarHero::PollRescan() {
    job->survey = std::move(survey);
  }
  
@@ -397,6 +338,7 @@ index 8143460..fed5e1e 100644
 +  }
 +  std::vector<fs::path> roots;
 +  for (const std::string& f : own_.clonehero_folders) roots.push_back(PathOf(f));
++  if (outdated_songs_job_) outdated_songs_job_->cancel = true;  // the same comparison
 +  auto job = std::make_unique<AutoUpdate>();
 +  job->result = std::async(std::launch::async, [raw = job.get(), roots, folder = CloneHeroFolder(exe_dir_)] {
 +    return SurveyCloneHero(roots, folder, raw->cancel);
@@ -1091,106 +1033,6 @@ index 0000000..2f08f94
 +}
 +
 +}  // namespace launcher::goals
-diff --git a/modules/guitar_hero/song_preview.h b/modules/guitar_hero/song_preview.h
-new file mode 100644
-index 0000000..239b975
---- /dev/null
-+++ b/modules/guitar_hero/song_preview.h
-@@ -0,0 +1,94 @@
-+// The list's preview of a song whose folder has none the game can play: it plays one file, at the song's own rate.
-+// Without it the list plays the song's backing alone, which is near silence when every instrument has its own file.
-+#pragma once
-+
-+#include <algorithm>
-+#include <cmath>
-+#include <cstdint>
-+#include <cstring>
-+#include <exception>
-+#include <memory>
-+#include <string>
-+#include <utility>
-+#include <vector>
-+
-+#include "audio_file.h"
-+
-+namespace launcher::preview {
-+
-+inline constexpr int kSeconds = 30;
-+
-+// A file's `seconds` from `from`, in two channels at `rate`; empty when it cannot be read.
-+inline std::vector<float> Clip(const FileSpan& span, double from, uint32_t rate) {
-+  const std::unique_ptr<AudioFile> file = AudioFile::Open(span);
-+  if (!file || !file->rate() || !rate) return {};
-+  const double step = double(file->rate()) / rate;
-+  const uint64_t first = uint64_t(from * file->rate());
-+  if (first && !file->Seek(first)) return {};
-+  std::vector<float> in(size_t(kSeconds * uint64_t(file->rate()) + 2) * 2);
-+  size_t have = 0;
-+  while (have < in.size() / 2) {
-+    const size_t got = file->ReadStereo(&in[have * 2], std::min<size_t>(8192, in.size() / 2 - have));
-+    if (!got) break;
-+    have += got;
-+  }
-+  if (have < 2) return {};
-+  std::vector<float> out;
-+  out.reserve(size_t(kSeconds) * rate * 2);
-+  for (size_t i = 0; i < size_t(kSeconds) * rate; ++i) {
-+    const double at = double(i) * step;
-+    const size_t a = size_t(at);
-+    if (a + 1 >= have) break;
-+    const float part = float(at - double(a));
-+    for (size_t c = 0; c < 2; ++c) out.push_back(in[a * 2 + c] + (in[a * 2 + 2 + c] - in[a * 2 + c]) * part);
-+  }
-+  return out;
-+}
-+
-+// A .wav of the preview: the song's own one, given the song's rate, or all its instruments from `start_ms`.
-+// Empty when there is nothing to play.
-+inline std::vector<uint8_t> Make(const FileSpan* own, const std::vector<std::pair<std::string, FileSpan>>& stems,
-+                                 int start_ms, uint32_t rate) {
-+  std::vector<float> mix;
-+  if (own) {
-+    try {
-+      mix = Clip(*own, 0, rate);
-+    } catch (const std::exception&) {
-+    }
-+  }
-+  if (mix.empty()) {
-+    for (const auto& [name, span] : stems) {
-+      if (name == "crowd") continue;
-+      try {
-+        const std::vector<float> part = Clip(span, start_ms / 1000.0, rate);
-+        if (part.size() > mix.size()) mix.resize(part.size(), 0.0f);
-+        for (size_t i = 0; i < part.size(); ++i) mix[i] += part[i];
-+      } catch (const std::exception&) {
-+      }
-+    }
-+    const size_t frames = mix.size() / 2;
-+    const size_t in = std::min<size_t>(rate / 2, frames), out = std::min<size_t>(rate * size_t(2), frames);
-+    for (size_t f = 0; f < frames; ++f) {
-+      float g = 1.0f;
-+      if (f < in) g *= float(f) / float(in);
-+      if (frames - f < out) g *= float(frames - f) / float(out);
-+      mix[f * 2] *= g;
-+      mix[f * 2 + 1] *= g;
-+    }
-+  }
-+  if (mix.empty()) return {};
-+  float peak = 1.0f;
-+  for (const float s : mix) peak = std::max(peak, std::fabs(s));
-+  const uint32_t data = uint32_t(mix.size() * 2);
-+  std::vector<uint8_t> wav(44 + data);
-+  const auto put = [&](size_t at, uint32_t v, int bytes) {
-+    for (int i = 0; i < bytes; ++i) wav[at + size_t(i)] = uint8_t(v >> (8 * i));
-+  };
-+  std::memcpy(&wav[0], "RIFF", 4), put(4, 36 + data, 4), std::memcpy(&wav[8], "WAVEfmt ", 8), put(16, 16, 4);
-+  put(20, 1, 2), put(22, 2, 2), put(24, rate, 4), put(28, rate * 4, 4), put(32, 4, 2), put(34, 16, 2);
-+  std::memcpy(&wav[36], "data", 4), put(40, data, 4);
-+  for (size_t i = 0; i < mix.size(); ++i) put(44 + i * 2, uint16_t(int16_t(std::lround(mix[i] / peak * 32767.0f))), 2);
-+  return wav;
-+}
-+
-+}  // namespace launcher::preview
 diff --git a/modules/guitar_hero/song_rating.h b/modules/guitar_hero/song_rating.h
 new file mode 100644
 index 0000000..b18f0a6
