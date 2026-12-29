@@ -102,10 +102,10 @@ index 9d82732..48297c3 100644
    const keepNames = () => [file()?.name, image()?.name].filter(Boolean);
 diff --git a/electron/batchFolder.cjs b/electron/batchFolder.cjs
 new file mode 100644
-index 0000000..3f5b45d
+index 0000000..bacc5e3
 --- /dev/null
 +++ b/electron/batchFolder.cjs
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,133 @@
 +// Batch charting's folders (songs, MP3s, finished songs): remembered between launches, listed and read
 +// for the renderer. Only files inside the chosen folder can be read.
 +const fs = require("fs/promises");
@@ -124,6 +124,8 @@ index 0000000..3f5b45d
 +}
 +
 +function createBatchFolder({ settingsFile }) {
++  const listingFile = () => settingsFile().replace(/\.json$/, "") + "-listing.json";
++  let listed = "";
 +  async function folder() {
 +    try {
 +      return String(JSON.parse(await fs.readFile(settingsFile(), "utf8")).folder || "");
@@ -139,7 +141,12 @@ index 0000000..3f5b45d
 +  // Links aren't followed: they could lead outside the folder.
 +  async function walk(root, relative, depth, out) {
 +    const entries = await fs.readdir(path.join(root, relative), { withFileTypes: true });
-+    for (const entry of entries) {
++    // A few at a time: a folder on Google Drive answers slowly.
++    const waiting = [...entries];
++    const next = async () => {
++      for (let entry = waiting.shift(); entry; entry = waiting.shift()) await look(entry);
++    };
++    const look = async (entry) => {
 +      const next = relative ? `${relative}/${entry.name}` : entry.name;
 +      if (entry.isDirectory() && depth < MAX_DEPTH) {
 +        await walk(root, next, depth + 1, out).catch(() => {});
@@ -147,7 +154,8 @@ index 0000000..3f5b45d
 +        const info = await fs.stat(path.join(root, next)).catch(() => null);
 +        if (info) out.push({ path: next, size: info.size, mtime: Math.round(info.mtimeMs) });
 +      }
-+    }
++    };
++    await Promise.all([next(), next(), next()]);
 +  }
 +
 +  // Copies a song (a .sng, or a song folder) somewhere else; what's already
@@ -168,7 +176,25 @@ index 0000000..3f5b45d
 +    if (!root) return { name: "", files: [] };
 +    const files = [];
 +    await walk(root, "", 0, files);
++    files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
++    const text = JSON.stringify({ folder: root, files });
++    if (text !== listed) {
++      listed = text;
++      await fs.writeFile(listingFile(), text).catch(() => {});
++    }
 +    return { name: path.basename(root), files };
++  }
++
++  // What the folder held last time, at once; null when that isn't known.
++  async function listBefore() {
++    const root = await folder();
++    if (!root) return null;
++    try {
++      const saved = JSON.parse(await fs.readFile(listingFile(), "utf8"));
++      return saved.folder === root && saved.files.length ? { name: path.basename(root), files: saved.files } : null;
++    } catch {
++      return null;
++    }
 +  }
 +
 +  // The full path of something inside the folder, never the folder itself.
@@ -196,7 +222,7 @@ index 0000000..3f5b45d
 +    return fs.readFile(target);
 +  }
 +
-+  return { folder, setFolder, list, read, resolveInside, copyTo };
++  return { folder, setFolder, list, listBefore, read, resolveInside, copyTo };
 +}
 +
 +module.exports = { createBatchFolder };
@@ -898,7 +924,7 @@ index fb1c1cf..e31a8d3 100644
  
    return { request };
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..1d36200 100644
+index b628015..de6a895 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
 @@ -14,6 +14,7 @@ const settingsStore = require("./settingsStore.cjs");
@@ -974,7 +1000,7 @@ index b628015..1d36200 100644
      downloadFile: assetInstaller.downloadFile,
      readSettings: readAppSettings,
      onChange: sendUpdateState,
-@@ -840,6 +857,106 @@ function registerIpcHandlers() {
+@@ -840,6 +857,107 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -1030,6 +1056,7 @@ index b628015..1d36200 100644
 +  });
 +  ipcMain.handle("batch:folder", (_event, kind) => batchFolder(kind).folder());
 +  ipcMain.handle("batch:list", (_event, kind) => batchFolder(kind).list());
++  ipcMain.handle("batch:listBefore", (_event, kind) => batchFolder(kind).listBefore());
 +  ipcMain.handle("batch:read", (_event, relative, kind) => batchFolder(kind).read(relative));
 +  // A few seconds of a song, for the play button in My songs.
 +  ipcMain.handle("batch:listen", async (_event, relative, kind) => songListen.listen(await batchFolder(kind).resolveInside(relative)));
@@ -1081,7 +1108,7 @@ index b628015..1d36200 100644
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1305,7 +1422,7 @@ function registerIpcHandlers() {
+@@ -1305,7 +1423,7 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(selectedRoot);
@@ -1090,7 +1117,7 @@ index b628015..1d36200 100644
      } catch (err) {
        throw await annotateWriteFailure(err, dest);
      }
-@@ -1333,6 +1450,50 @@ function registerIpcHandlers() {
+@@ -1333,6 +1451,50 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
@@ -1141,7 +1168,7 @@ index b628015..1d36200 100644
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1375,10 +1536,12 @@ function registerIpcHandlers() {
+@@ -1375,10 +1537,12 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(exportGrant.folder);
@@ -1155,7 +1182,7 @@ index b628015..1d36200 100644
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1426,12 +1589,28 @@ function registerIpcHandlers() {
+@@ -1426,12 +1590,28 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(settings.cloneHeroLibraryFolder);
@@ -1186,7 +1213,7 @@ index b628015..1d36200 100644
      } catch (err) {
        throw await annotateWriteFailure(err, settings.cloneHeroLibraryFolder);
      }
-@@ -1549,7 +1728,13 @@ function registerIpcHandlers() {
+@@ -1549,7 +1729,13 @@ function registerIpcHandlers() {
        async ({ enginePayload, settings }) => {
          const result = await engineManager.generateChart(userDataPath(), event.sender, enginePayload, { settings });
          if (result.status !== "completed") return { jobId: result.jobId, status: result.status };
@@ -1201,7 +1228,7 @@ index b628015..1d36200 100644
        }
      )
    );
-@@ -1703,7 +1888,7 @@ function createWindow() {
+@@ -1703,7 +1889,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -1210,7 +1237,7 @@ index b628015..1d36200 100644
      ...(iconPath ? { icon: iconPath } : {}),
      // Match the app's dark window plane so there's no white flash before the
      // renderer paints; reveal the window only once it has content.
-@@ -1770,6 +1955,7 @@ function registerMediaProtocol() {
+@@ -1770,6 +1956,7 @@ function registerMediaProtocol() {
      MEDIA_SCHEME,
      createMediaProtocolHandler({
        getPreviewSource: getVideoPreviewSource,
@@ -1357,10 +1384,10 @@ index e352312..5d39dde 100644
          const { relPath } = parseMediaCacheUrl(request.url);
          const source = await getCacheSource?.(relPath);
 diff --git a/electron/preload.cjs b/electron/preload.cjs
-index a116268..1845f75 100644
+index a116268..f6d52fc 100644
 --- a/electron/preload.cjs
 +++ b/electron/preload.cjs
-@@ -188,6 +188,36 @@ contextBridge.exposeInMainWorld("autochart", {
+@@ -188,6 +188,37 @@ contextBridge.exposeInMainWorld("autochart", {
        return () => ipcRenderer.removeListener("modelSetup:installEvent", listener);
      },
    },
@@ -1380,6 +1407,7 @@ index a116268..1845f75 100644
 +    choose: (labels, kind) => invoke("batch:choose", labels, kind),
 +    folder: (kind) => invoke("batch:folder", kind),
 +    list: (kind) => invoke("batch:list", kind),
++    listBefore: (kind) => invoke("batch:listBefore", kind),
 +    read: (relative, kind) => invoke("batch:read", relative, kind),
 +    trash: (relative, kind) => invoke("batch:trash", relative, kind),
 +    replaceOriginals: (kind) => invoke("batch:replaceOriginals", kind),
@@ -2203,7 +2231,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..e9442af 100644
+index d91adb4..bfb02d4 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2211,7 +2239,7 @@ index d91adb4..e9442af 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.4.2",
++  "version": "0.4.3",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2219,12 +2247,12 @@ index d91adb4..e9442af 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.4.2",
++      "version": "0.4.3",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..27b33bc 100644
+index 81301b9..5b277c5 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2233,7 +2261,7 @@ index 81301b9..27b33bc 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.4.2",
++  "version": "0.4.3",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -5186,10 +5214,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..bc6c852
+index 0000000..e852039
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,2235 @@
+@@ -0,0 +1,2291 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import { Tabs } from "./studio/Glyphs.jsx";
@@ -5210,7 +5238,7 @@ index 0000000..bc6c852
 +import SongCover from "../components/SongCover.jsx";
 +import { getListening, stopListening, subscribeListening, toggleListening } from "../services/listen.js";
 +import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
-+import { keepProject, keepRead, lastRows, projectBefore, readBefore, saveCache } from "../services/songCache.js";
++import { keepProject, keepRead, lastRows, projectBefore, readBefore, saveCache, saveProgress } from "../services/songCache.js";
 +import { calmDown, isCrowded } from "../services/calmCharts.js";
 +import { completeDetails, importMp3 } from "../services/mp3Import.js";
 +import { covers, findCharted, indexCharted, readFinished, songName } from "../services/batchExported.js";
@@ -5380,23 +5408,31 @@ index 0000000..bc6c852
 +  const status = statuses[view] || "";
 +  const say = (text) => setStatuses((all) => ({ ...all, [view]: typeof text === "function" ? text(all[view] || "") : text }));
 +  const setStatus = say;
-+  const [working, setBusy] = useState(false);
++  const [working, setWorking] = useState(false);
++  // Counts the jobs started, so a look through the folders that one overtook is dropped.
++  const jobs = useRef(0);
++  const setBusy = (on) => {
++    if (on) jobs.current += 1;
++    setWorking(on);
++  };
 +  const busy = working || rows.some((row) => row.remembered);
 +  // Songs whose lyrics weren't certain, and which one is open for checking.
-+  const [review, setReview] = useState(() => loadSaved().review);
++  // Read once: it's far too much to read again each time something is drawn.
++  const [saved] = useState(loadSaved);
++  const [review, setReview] = useState(() => saved.review);
 +  const [checking, setChecking] = useState(false);
 +  const [choice, setChoice] = useState(0);
 +  // Lyrics typed or pasted by hand; null while a found set is shown.
 +  const [pasted, setPasted] = useState(null);
 +  // Why a song was left out or has no vocals yet, by row key.
-+  const [problems, setProblems] = useState(() => sortedNotes(loadSaved().problems));
++  const [problems, setProblems] = useState(() => sortedNotes(saved.problems));
 +  const problemsRef = useRef(problems);
 +  // Songs with no lyrics to find (instrumentals), so vocals are left off.
-+  const [ignored, setIgnored] = useState(() => new Set(loadSaved().ignored));
++  const [ignored, setIgnored] = useState(() => new Set(saved.ignored));
 +  const ignoredRef = useRef(ignored);
 +  ignoredRef.current = ignored;
 +  // Instruments a song doesn't have, by "key|part".
-+  const [leftOut, setLeftOut] = useState(() => new Set(loadSaved().leftOut));
++  const [leftOut, setLeftOut] = useState(() => new Set(saved.leftOut));
 +  const leftOutRef = useRef(leftOut);
 +  leftOutRef.current = leftOut;
 +  const noPart = (row, part) => leftOutRef.current.has(`${row.key}|${part}`);
@@ -5453,7 +5489,7 @@ index 0000000..bc6c852
 +    if (optionsOpen && active && !optionsDialog.current?.open) optionsDialog.current?.showModal();
 +  }, [optionsOpen, active]);
 +  // Files taken off the lists, by row key, and the songs being asked about.
-+  const hidden = useRef(new Set(loadSaved().hidden));
++  const hidden = useRef(new Set(saved.hidden));
 +  const [goodbye, setGoodbye] = useState(null);
 +  const goodbyeDialog = useRef(null);
 +  useEffect(() => {
@@ -5473,8 +5509,9 @@ index 0000000..bc6c852
 +    if (removing && active && !duplicatesDialog.current?.open) duplicatesDialog.current?.showModal();
 +  }, [removing, active]);
 +  const [videoProblems, setVideoProblems] = useState([]);
-+  const scanning = useRef(false);
++  const scanning = useRef(null);
 +  const scanAgain = useRef(false);
++  const lookedAt = useRef(0);
 +  const rescan = useRef(() => {});
 +  // Picking the songs folder as the finished one: "ask", then "sure".
 +  const [replaceStep, setReplaceStep] = useState("");
@@ -5500,19 +5537,19 @@ index 0000000..bc6c852
 +  rowsRef.current = rows;
 +  const dialog = useRef(null);
 +  // Row key -> library project, so a second run doesn't import a song twice.
-+  const imported = useRef(new Map(loadSaved().imported));
++  const imported = useRef(new Map(saved.imported));
 +  const doneCounts = useRef(new Map());
 +  // What has gone to the finished folder: song id or source key -> what it held.
-+  const sent = useRef(new Map(loadSaved().sent));
++  const sent = useRef(new Map(saved.sent));
 +  // Projects edited since they were exported.
-+  const dirty = useRef(new Set(loadSaved().dirty));
++  const dirty = useRef(new Set(saved.dirty));
 +  // What each exported project held, to notice changes: id -> { mark, at }.
-+  const marks = useRef(new Map(loadSaved().marks));
++  const marks = useRef(new Map(saved.marks));
 +  const askedAbout = useRef(new Map());
 +  // What the finished folder holds, by song name.
 +  const finishedSongs = useRef(new Map());
 +  // MP3s to chart even though the finished folder has them.
-+  const again = useRef(new Set(loadSaved().again));
++  const again = useRef(new Set(saved.again));
 +  const chartedIndex = useRef({});
 +  const [finishedFolder, setFinishedFolder] = useState("");
 +  const [sourceFolders, setSourceFolders] = useState({ songs: "", mp3: "", known: false });
@@ -5654,17 +5691,33 @@ index 0000000..bc6c852
 +  }, [done]);
 +
 +  // Reads what's new or changed in the folder; the rest keeps its row.
-+  const scan = async ({ quiet = false } = {}) => {
++  // `quiet`: in the background, with every button still working. `quick`: from
++  // what the folders held last time, to start with; they're looked through after.
++  const scan = async ({ quiet = false, quick = false } = {}) => {
 +    const setStatus = quiet ? () => {} : say;
-+    const bridge = getAutochartBridge()?.batch;
-+    if (!bridge) return;
-+    if (scanning.current) {
++    const real = getAutochartBridge()?.batch;
++    if (!real) return;
++    let bridge = real;
++    if (scanning.current && (quiet || quick)) {
 +      scanAgain.current = true;
 +      return;
 +    }
-+    scanning.current = true;
-+    setBusy(true);
++    // One in the background gives way to one that was asked for.
++    if (scanning.current) jobs.current += 1;
++    while (scanning.current) await scanning.current;
++    let finished = () => {};
++    scanning.current = new Promise((resolve) => { finished = resolve; });
++    if (!quiet) setBusy(true);
++    const job = jobs.current;
 +    try {
++      if (quick && real.listBefore) {
++        const last = { songs: await real.listBefore("songs"), mp3: await real.listBefore("mp3") };
++        const mp3Folder = await real.folder?.("mp3");
++        if (last.songs && (last.mp3 || !mp3Folder)) {
++          bridge = { ...real, importVideos: undefined, list: async (kind) => (kind === "mp3" ? last.mp3 || { name: "", files: [] } : kind === "finished" ? real.list(kind) : last.songs) };
++        }
++      }
++      if (bridge === real) setStatus("Looking through your song folders…");
 +      setFinishedFolder((await bridge.folder?.("finished")) || "");
 +      setSourceFolders({ songs: (await bridge.folder?.("songs")) || "", mp3: (await bridge.folder?.("mp3")) || "", known: true });
 +      // Videos in the MP3 folder become songs before it's listed.
@@ -5685,6 +5738,14 @@ index 0000000..bc6c852
 +      const before = new Map(rowsRef.current.filter((row) => !row.remembered).map((row) => [row.key, row]));
 +      const next = [];
 +      const fresh = [];
++      // Drawing the whole list for every song read would take longer than reading.
++      let told = 0;
++      let savedAt = Date.now();
++      const report = (text) => {
++        const now = Date.now();
++        if (now - told > 400) { told = now; setStatus(text); }
++        if (now - savedAt > 8000) { savedAt = now; saveProgress(); }
++      };
 +      for (const [index, entry] of entries.entries()) {
 +        const old = before.get(entry.key);
 +        // One that just turned up may still be syncing: it waits until two
@@ -5701,7 +5762,7 @@ index 0000000..bc6c852
 +          continue;
 +        }
 +        const known = readBefore(entry.signature);
-+        if (!known) setStatus(t("Reading {number} of {total}…", { number: index + 1, total: entries.length }));
++        if (!known) report(t("Reading {number} of {total}…", { number: index + 1, total: entries.length }));
 +        const row = { ...(known ? { ...entry, ...known } : await (entry.mp3 ? readMp3 : readSong)(entry)), isNew: before.size > 0 && !old };
 +        if (!known) keepRead(entry.signature, row);
 +        // What the file itself has; `filled` later follows the project.
@@ -5711,10 +5772,21 @@ index 0000000..bc6c852
 +        fresh.push(row);
 +      }
 +      if (fresh.length) {
-+        const shown = await reconnect(fresh, setStatus);
++        const shown = await reconnect(fresh, report);
 +        next.forEach((row, i) => { if (shown.has(row.key)) next[i] = { ...row, ...shown.get(row.key), rating: { ...row.rating, ...shown.get(row.key).rating } }; });
 +      }
++      if (quiet) {
++        // Something was started meanwhile: it may have changed these very files.
++        if (jobs.current !== job || getQueue().running || getQueue().saving) return;
++        // Rows that changed or were taken off while looking stay that way.
++        const now = new Map(rowsRef.current.map((row) => [row.key, row]));
++        const changed = new Set(fresh.map((row) => row.key));
++        next.splice(0, next.length, ...next.filter((row) => !hidden.current.has(row.key) && (now.has(row.key) || !before.has(row.key)))
++          .map((row) => (changed.has(row.key) ? row : { ...now.get(row.key), isNew: false })));
++      }
 +      setRows(next);
++      if (bridge !== real) setTimeout(() => rescan.current({ quiet: true }), 500);
++      else lookedAt.current = Date.now();
 +      if (fresh.length || next.length !== before.size) saveCache(next, new Set(imported.current.values()));
 +      const output = (await bridge.folder?.("finished")) || "";
 +      if (output && output !== ((await bridge.folder?.("songs")) || "")) {
@@ -5731,12 +5803,13 @@ index 0000000..bc6c852
 +    } catch (error) {
 +      setStatus(error?.message || String(error));
 +    } finally {
-+      scanning.current = false;
++      scanning.current = null;
++      finished();
 +      setRows((list) => (list.some((row) => row.remembered) ? list.filter((row) => !row.remembered) : list));
-+      setBusy(false);
++      if (!quiet) setBusy(false);
 +      if (scanAgain.current) {
 +        scanAgain.current = false;
-+        setTimeout(() => rescan.current(), 0);
++        setTimeout(() => rescan.current({ quiet: rowsRef.current.length > 0 }), 0);
 +      }
 +    }
 +  };
@@ -5757,7 +5830,7 @@ index 0000000..bc6c852
 +      imported.current.set(row.key, songId);
 +      const record = byId.get(songId);
 +      const facts = projectBefore(songId, record.updatedAt, row.fileAi);
-+      if (!facts) setStatus(`Opening your charts: ${index + 1} of ${found.length}`);
++      if (!facts) setStatus(`Opening your charts: ${index + 1} of ${found.length}. Only needed once.`);
 +      const { filled, ai, rating, crowded } = facts || {};
 +      const now = facts ? { filled, ai, rating, crowded, ...(await cardFor(row, record)) } : await showing(row, songId);
 +      if (now) shown.set(row.key, now);
@@ -5959,13 +6032,24 @@ index 0000000..bc6c852
 +    }
 +  };
 +
++  // What changed since is kept too, once things are quiet.
++  useEffect(() => {
++    if (busy || queue.running || queue.saving || !rows.length) return undefined;
++    const timer = setTimeout(() => saveCache(rowsRef.current, new Set(imported.current.values())), 3000);
++    return () => clearTimeout(timer);
++  }, [rows, busy, queue.running, Boolean(queue.saving)]);
++
 +  // Looks again on opening the page and on coming back to the app.
 +  rescan.current = working || queue.running || queue.saving ? () => {} : scan;
 +  useEffect(() => {
 +    if (!active) return undefined;
-+    const look = () => rescan.current({ quiet: rowsRef.current.some((row) => !row.remembered) });
++    const look = () => {
++      const open = rowsRef.current.some((row) => !row.remembered);
++      rescan.current({ quiet: open, quick: !open });
++    };
 +    setStatus((text) => (scanning.current || busy ? text : ""));
-+    look();
++    // Going from page to page isn't a reason to look again each time.
++    if (Date.now() - lookedAt.current > 60000) look();
 +    window.addEventListener("focus", look);
 +    return () => window.removeEventListener("focus", look);
 +  }, [active, view]);
@@ -12477,10 +12561,10 @@ index 0000000..07f00b5
 +}
 diff --git a/src/services/songCache.js b/src/services/songCache.js
 new file mode 100644
-index 0000000..2c29494
+index 0000000..85e5dcf
 --- /dev/null
 +++ b/src/services/songCache.js
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,76 @@
 +// What Batch charting read last time, so opening the app again reads only the
 +// songs and projects that changed since. Kept in localStorage.
 +const STORE = "autochart.batch.cache.v1";
@@ -12495,8 +12579,9 @@ index 0000000..2c29494
 +    // Read again.
 +  }
 +  // files: a file's signature -> what was read of it. projects: a project's id
-+  // -> what its row shows. rows: the list as it last stood.
-+  kept = { files: new Map(saved.files || []), projects: new Map(saved.projects || []), rows: saved.rows || [] };
++  // and its file's AI marks -> what its row shows, as an MP3 and a chart folder
++  // can share one project. rows: the list as it last stood.
++  kept = { files: new Map(saved.files || []), projects: new Map((saved.projects || []).map(([key, facts]) => [key.includes("|") ? key : `${key}|${facts.file}`, facts])), rows: saved.rows || [] };
 +  return kept;
 +}
 +
@@ -12522,31 +12607,39 @@ index 0000000..2c29494
 +  open().files.set(short(signature), pick(row, READ));
 +}
 +
++const projectKey = (id, fileAi) => `${id}|${JSON.stringify(fileAi || null)}`;
++
 +/** What a project showed when it last changed at `at`, for a file marked `fileAi`; or null. */
 +export function projectBefore(id, at, fileAi) {
-+  const found = open().projects.get(id);
-+  return found && at && found.at === at && found.file === JSON.stringify(fileAi || null) ? found : null;
++  const found = open().projects.get(projectKey(id, fileAi));
++  return found && at && found.at === at ? found : null;
 +}
 +export function keepProject(id, at, fileAi, facts) {
-+  if (id && at) open().projects.set(id, { at, file: JSON.stringify(fileAi || null), ...facts });
++  if (id && at) open().projects.set(projectKey(id, fileAi), { at, ...facts });
 +}
 +
 +const SHOWN = ["key", "name", "path", "mp3", "size", "modified", ...READ, "disk", "fileAi", "crowded"];
 +/** The list as it last stood, to show while the folders are looked through. */
 +export const lastRows = () => open().rows.map((row) => ({ ...row, remembered: true }));
 +
-+/** Saves it all; `rows` and `projects` still there, the rest is let go. */
-+export function saveCache(rows, projectIds) {
-+  const cache = open();
-+  const files = new Set(rows.map((row) => short(row.signature || "")));
-+  for (const key of cache.files.keys()) if (!files.has(key)) cache.files.delete(key);
-+  for (const id of cache.projects.keys()) if (!projectIds.has(id)) cache.projects.delete(id);
-+  cache.rows = rows.map((row) => ({ ...pick(row, SHOWN), ...(row.card ? { card: { ...row.card, cover: null } } : {}) }));
++const write = (cache) => {
 +  try {
 +    localStorage.setItem(STORE, JSON.stringify({ files: [...cache.files], projects: [...cache.projects], rows: cache.rows }));
 +  } catch {
 +    // Without room for it, everything is read again next time.
 +  }
++};
++/** Saves what's been read so far, so closing halfway doesn't lose it. */
++export const saveProgress = () => write(open());
++
++/** Saves it all; `rows` and `projects` still there, the rest is let go. */
++export function saveCache(rows, projectIds) {
++  const cache = open();
++  const files = new Set(rows.map((row) => short(row.signature || "")));
++  for (const key of cache.files.keys()) if (!files.has(key)) cache.files.delete(key);
++  for (const key of cache.projects.keys()) if (!projectIds.has(key.slice(0, key.indexOf("|")))) cache.projects.delete(key);
++  cache.rows = rows.map((row) => ({ ...pick(row, SHOWN), ...(row.card ? { card: { ...row.card, cover: null } } : {}) }));
++  write(cache);
 +}
 diff --git a/src/services/songChanges.js b/src/services/songChanges.js
 new file mode 100644
