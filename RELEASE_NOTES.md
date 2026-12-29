@@ -1,3 +1,27 @@
+## 0.4.2
+
+**Charts follow the song again**
+- The harder levels were asking the AI for more notes than the guitar plays. The Search went from 535 notes to 2,523, most of them not on anything you can hear. Levels no longer ask for extra notes.
+- New songs are charted the way the original Fretformer hears them (Standard). You can still pick a harder level.
+- Runs too fast for anyone to play are thinned out.
+
+**Tap notes**
+- Fast runs are no longer turned into taps, which is what made whole songs tapped. The AI decides where taps go, as it did originally.
+- Taps stay in one unbroken passage, with no normal notes scattered through it. A few taps on their own become normal notes.
+
+**Easy and Medium**
+- No orange notes. Orange starts at Hard.
+
+**Fix the songs already charted**
+- Songs with extra notes, taps or oranges are listed as Overdone charts at the top of Songs. Fix them puts their earlier charts back without charting them again. Then press Send.
+
+**Hand-made songs**
+- Another pass never redoes an Expert that came with the song, even if one of Autochart's was in its place.
+- Another pass now lists every song it will change, with a tick beside each. Songs with a hand-made Expert are unticked.
+
+**Faster start**
+- The app remembers what it read, so opening it again only reads songs that changed. The first start after this update still reads everything once.
+
 ## 0.4.1
 
 **Fixed**

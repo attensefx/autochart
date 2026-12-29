@@ -628,10 +628,71 @@ index 965f53b..6481156 100644
          cacheParentFolder,
          cacheFolder: path.join(cacheParentFolder, settingsStore.CACHE_DIR_NAME),
 diff --git a/electron/libraryStore.cjs b/electron/libraryStore.cjs
-index 6bac741..c3387a0 100644
+index 6bac741..f0db9e0 100644
 --- a/electron/libraryStore.cjs
 +++ b/electron/libraryStore.cjs
-@@ -1632,6 +1632,17 @@ function runFfmpeg(args) {
+@@ -1387,6 +1387,32 @@ async function listSongs(context) {
+ // visit. Projects are read in full when opened, exported or saved.
+ // Listings are kept by project folder while its song.json is unchanged.
+ const summaryCache = new Map();
++// They're also kept on disk, so starting the app reads only the projects that
++// changed since. Another version of the app may list other things.
++const SUMMARY_FILE = "library-listing.json";
++const SUMMARY_VERSION = require("../package.json").version;
++const summariesRead = new Set();
++
++async function readSummaries(context, root) {
++  if (summariesRead.has(root) || !context.userDataPath) return;
++  summariesRead.add(root);
++  try {
++    const saved = JSON.parse(await fs.readFile(path.join(context.userDataPath, SUMMARY_FILE), "utf8"));
++    if (saved.version !== SUMMARY_VERSION || saved.root !== root) return;
++    for (const [name, entry] of saved.projects) {
++      const dir = path.join(root, name);
++      if (!summaryCache.has(dir)) summaryCache.set(dir, entry);
++    }
++  } catch {
++    /* none yet, or unreadable: every project is read */
++  }
++}
++
++async function writeSummaries(context, root) {
++  if (!context.userDataPath) return;
++  const projects = [...summaryCache].filter(([dir]) => path.dirname(dir) === root).map(([dir, entry]) => [path.basename(dir), entry]);
++  await atomicWrite(path.join(context.userDataPath, SUMMARY_FILE), JSON.stringify({ version: SUMMARY_VERSION, root, projects })).catch(() => {});
++}
+ 
+ function forgetSummary(id) {
+   let name;
+@@ -1406,6 +1432,8 @@ async function listSongSummaries(context, { coverUrl = null } = {}) {
+   await recoverInterruptedSavesOnce(context, root);
+   const entries = await fs.readdir(root, { withFileTypes: true });
+   const seen = new Set();
++  await readSummaries(context, root);
++  let changed = false;
+   const results = await Promise.all(entries
+     .filter((ent) => ent.isDirectory() && SAFE_ID_RE.test(ent.name))
+     .map(async (ent) => {
+@@ -1428,6 +1456,7 @@ async function listSongSummaries(context, { coverUrl = null } = {}) {
+           }
+           const entry = { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, summary: librarySummary(manifest, chartTimingKey), cover };
+           summaryCache.set(dir, entry);
++          changed = true;
+           return entry;
+         });
+       } catch {
+@@ -1435,8 +1464,9 @@ async function listSongSummaries(context, { coverUrl = null } = {}) {
+       }
+     }));
+   for (const key of summaryCache.keys()) {
+-    if (path.dirname(key) === root && !seen.has(key)) summaryCache.delete(key);
++    if (path.dirname(key) === root && !seen.has(key)) { summaryCache.delete(key); changed = true; }
+   }
++  if (changed) await writeSummaries(context, root);
+   return results
+     .filter(Boolean)
+     .map(({ summary, cover }) => (cover && coverUrl ? { ...summary, coverUrl: coverUrl(summary.id, cover.name, cover.revision) } : summary))
+@@ -1632,6 +1662,17 @@ function runFfmpeg(args) {
    });
  }
  
@@ -649,7 +710,7 @@ index 6bac741..c3387a0 100644
  async function writeCloneHeroAudioFile(
    src,
    destDir,
-@@ -1648,15 +1659,7 @@ async function writeCloneHeroAudioFile(
+@@ -1648,15 +1689,7 @@ async function writeCloneHeroAudioFile(
    }
    // Lead-in silence goes in front the way the engine pads its analysis audio
    // (engineManager.cjs applySourceTransform), with the bundled FFmpeg's filters.
@@ -666,7 +727,7 @@ index 6bac741..c3387a0 100644
    const variant = leadInSilenceMs ? `-lead-in-${leadInSilenceMs}` : "";
    const q = Number.isFinite(Number(quality)) ? Number(quality) : 5;
    const cachePath = await cachePathForSource(
-@@ -1693,6 +1696,18 @@ async function writeCloneHeroAudio(src, destDir, sourceFileName, cacheDir, leadI
+@@ -1693,6 +1726,18 @@ async function writeCloneHeroAudio(src, destDir, sourceFileName, cacheDir, leadI
    await writeCloneHeroAudioFile(src, destDir, "song.ogg", sourceFileName, cacheDir, leadInSilenceMs);
  }
  
@@ -685,7 +746,7 @@ index 6bac741..c3387a0 100644
  function folderStemDestBase(key, entries, index, entry) {
    if (key === "backing" || key === "other") return entries.length === 1 ? "song" : `song_${index + 1}`;
    const originalBase = path.basename(String(entry?.name || "").replace(/\.[^.]+$/, "")).toLowerCase();
-@@ -2185,10 +2200,17 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2185,10 +2230,17 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
    // project file can bring every take back; this take moves later by the rest.
    const takeLeadInMs = projectFile.versionLeadInMs(exportVersion || { meta: exportChart.meta });
    const leadInSilenceMs = projectFile.audioLeadInMs(song, exportVersion || { meta: exportChart.meta });
@@ -705,7 +766,7 @@ index 6bac741..c3387a0 100644
    const analysisAudioPath = String(exportChart.meta?.analysisAudioPath || "");
    const configuredCacheFolder =
      userDataPath && typeof userDataPath === "object"
-@@ -2227,18 +2249,18 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2227,18 +2279,18 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      video: bg?.type === "video" ? backgroundName : "",
      // The exported audio has silence prepended, but the source video does not.
      // Clone Hero and YARG use negative values to delay video playback.
@@ -728,7 +789,7 @@ index 6bac741..c3387a0 100644
    const tables = await exportTables(song, exportVersion, engineCacheRoots, projectFile);
    // "Mute a part on a miss": the charted parts whose sound goes out as its
    // own stem file, when the separation the export's audio was made with can
-@@ -2328,6 +2350,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2328,6 +2380,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
          songStems = stemResult?.stems || [];
        }
      }
@@ -736,7 +797,7 @@ index 6bac741..c3387a0 100644
      if (preparedAlbum) {
        await atomicWrite(path.join(stageDir, preparedAlbum.name), preparedAlbum.data);
      } else if (albumAsset) {
-@@ -2341,12 +2364,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2341,12 +2394,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      const projectJson = await projectFile.buildProjectFile(song, {
        version: exportVersion,
        chartText: notesFile.name === "notes.chart" ? notesFile.data : chartText,
@@ -753,7 +814,7 @@ index 6bac741..c3387a0 100644
        await atomicWrite(path.join(stageDir, table.name), await fs.readFile(table.path));
      }
  
-@@ -2374,14 +2399,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2374,14 +2429,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      }
    }
  
@@ -770,7 +831,7 @@ index 6bac741..c3387a0 100644
    return exportSongToFolder(userDataPath, songId, destDir, options);
  }
  
-@@ -2397,6 +2422,7 @@ async function exportSongIntoFolder(userDataPath, songId, folder, taken, options
+@@ -2397,6 +2452,7 @@ async function exportSongIntoFolder(userDataPath, songId, folder, taken, options
  }
  
  module.exports = {
@@ -2142,7 +2203,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..25d4012 100644
+index d91adb4..e9442af 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2150,7 +2211,7 @@ index d91adb4..25d4012 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.4.1",
++  "version": "0.4.2",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2158,12 +2219,12 @@ index d91adb4..25d4012 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.4.1",
++      "version": "0.4.2",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..6dd5120 100644
+index 81301b9..27b33bc 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2172,7 +2233,7 @@ index 81301b9..6dd5120 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.4.1",
++  "version": "0.4.2",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -2254,7 +2315,7 @@ index ecbece0..dbf89af 100644
            assert.ok(!noDrums.includes("\ndiff_drums ="), "no tier for a part the export leaves out");
 diff --git a/scripts/test-chart-studio.mjs b/scripts/test-chart-studio.mjs
 new file mode 100644
-index 0000000..b60b560
+index 0000000..6461e17
 --- /dev/null
 +++ b/scripts/test-chart-studio.mjs
 @@ -0,0 +1,133 @@
@@ -2321,7 +2382,7 @@ index 0000000..b60b560
 +const back = styleNewTakes(after, DEFAULT_STYLE, { newId });
 +assert.equal(finalSlotsFromRecord({ ...after, ...back }, back.versions).easy, "gen_easy", "back to as generated");
 +assert.equal(styleNewTakes(batch, DEFAULT_STYLE, { newId }), null);
-+assert.deepEqual(styleFor("easy", { ...DEFAULT_STYLE, hopo: "8", taps: "runs", gap: "16" }),
++assert.deepEqual(styleFor("easy", { ...DEFAULT_STYLE, hopo: "8", taps: "keep", gap: "16" }),
 +  { ...DEFAULT_STYLE, gap: "16" }, "no extra HOPOs or taps on Easy");
 +assert.equal(styleFor("expert", { ...DEFAULT_STYLE, hopo: "8" }).hopo, "8");
 +assert.equal(styleNewTakes(batch, { ...DEFAULT_STYLE, hopo: "8" }, { newId }), null, "nothing changes on an Easy-only fill");
@@ -2393,10 +2454,10 @@ index 0000000..b60b560
 +console.log("chart studio: passed");
 diff --git a/scripts/test-chart-style.mjs b/scripts/test-chart-style.mjs
 new file mode 100644
-index 0000000..9572c2d
+index 0000000..26c2711
 --- /dev/null
 +++ b/scripts/test-chart-style.mjs
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,56 @@
 +import assert from "node:assert/strict";
 +import { styleTrack, readTrack, techniques, trackStats, checkTrack, fixAll } from "../shared/chartStyle.js";
 +const res=192;
@@ -2423,8 +2484,15 @@ index 0000000..9572c2d
 +// extended sustain over a later note is left alone
 +n=readTrack(styleTrack(tr([[0,0,768],[192,1]]),{gap:"16"},{resolution:res})).notes; assert.equal(n[0].frets.get(0),768);
 +const run=tr(Array.from({length:10},(_,i)=>[i*48,i%3]));
-+assert.ok(how(styleTrack(run,{taps:"runs"},{resolution:res})).every(k=>k==="tap"));
-+assert.ok(how(styleTrack(styleTrack(run,{taps:"runs"},{resolution:res}),{taps:"none"},{resolution:res})).every(k=>k!=="tap"));
++// Fast runs aren't taps by themselves, whatever an old style says.
++assert.ok(how(styleTrack(run,{taps:"runs"},{resolution:res,tidy:true})).every(k=>k!=="tap"));
++{ const mk=(k,taps)=>[...tr(Array.from({length:k},(_,i)=>[i*96,i%3])),...taps.map(i=>`  ${i*96} = N 6 0`)]; const T=(k,taps)=>how(styleTrack(mk(k,taps),{},{resolution:res,tidy:true})).map((x,i)=>x==="tap"?i:-1).filter(i=>i>=0);
++  const span=(a,b)=>Array.from({length:b-a},(_,i)=>a+i);
++  assert.deepEqual(T(60,span(10,30).filter(i=>i!==15&&i!==16)),span(10,30),"plain notes inside a tapped passage");
++  assert.deepEqual(T(60,[3,4,20,40,41]),[],"stray taps"); assert.deepEqual(T(60,span(0,55)),[],"a whole song of taps"); }
++// Easy and Medium never reach orange, or a fret they didn't use.
++{ const same=[];for(let b=0;b<12;b++)for(const [o,f] of [[0,1],[192,3],[384,2],[576,7]])same.push([b*768+o,f]);
++  for(const d of ["easy","medium"]){ const k=readTrack(styleTrack(tr(same),{variety:"lots",opens:"mix",jumps:"swap",chords:"mixed"},{resolution:res,tidy:true,difficulty:d})).notes; assert.ok(k.every(x=>!x.frets.has(4))); } }
 +const solo=['  0 = E solo',...run,'  200 = E soloend','  0 = S 2 96'];
 +let out=styleTrack(solo,{taps:"solos",starPower:"none"},{resolution:res});
 +assert.equal(how(out).filter(k=>k==="tap").length,5); assert.ok(!out.some(l=>/S 2/.test(l))); assert.ok(out.some(l=>/E solo$/.test(l)));
@@ -3050,10 +3118,10 @@ index 0000000..0531fe1
 +export const tierOf = (rating) => [0, 0, 0, 1, 2, 2, 3, 4, 5, 5, 6][rating] ?? 0;
 diff --git a/shared/chartStyle.js b/shared/chartStyle.js
 new file mode 100644
-index 0000000..a6d931a
+index 0000000..da8ddf2
 --- /dev/null
 +++ b/shared/chartStyle.js
-@@ -0,0 +1,640 @@
+@@ -0,0 +1,724 @@
 +// Chart Studio: rewrites a five-fret track in a chosen charting style. Pure and
 +// deterministic: the same chart and choices always give the same result, and a
 +// choice left at "keep" leaves that side of the chart alone.
@@ -3072,7 +3140,7 @@ index 0000000..a6d931a
 +  opens: "keep", // keep | mix (fretted to fit the notes around them) | green
 +  lanes: "5", // 5 | 4 | 3
 +  hopo: "keep", // keep | natural | strum | 16 | 12 | 8
-+  taps: "keep", // keep | none | runs | solos
++  taps: "keep", // keep (the model's own) | none | solos
 +  minSustain: "keep", // keep | 8 | 4 | none
 +  gap: "keep", // keep | 32 | 16 | 12
 +  starPower: "keep", // keep | auto | none
@@ -3148,10 +3216,14 @@ index 0000000..a6d931a
 +  return lines.map((line) => `  ${line.tick} = ${line.text}`);
 +}
 +
-+function snapToGrid(notes, step) {
++function snapToGrid(notes, step, triplets = false) {
 +  const byTick = new Map();
++  const thirds = (step * 4) / 3;
 +  for (const note of notes) {
-+    const tick = Math.round(Math.round(note.tick / step) * step);
++    // On the finest grid a triplet keeps its place instead of being pulled off it.
++    const even = Math.round(Math.round(note.tick / step) * step);
++    const third = Math.round(Math.round(note.tick / thirds) * thirds);
++    const tick = triplets && Math.abs(note.tick - third) < Math.abs(note.tick - even) ? third : even;
 +    const off = Math.abs(note.tick - tick);
 +    const there = byTick.get(tick);
 +    // Two notes landing together: the one that was nearer the line stays.
@@ -3163,7 +3235,7 @@ index 0000000..a6d931a
 +// Open notes given a fret. One between fretted notes goes just below them (or
 +// just above when they're already on green), so the hand moves; a long run of
 +// them walks a little instead of sitting on one fret.
-+function mixOpens(notes, resolution) {
++function mixOpens(notes, resolution, top = 4) {
 +  const out = [...notes];
 +  const open = (note) => note?.frets.has(OPEN);
 +  const low = (note) => Math.min(...note.frets.keys());
@@ -3176,9 +3248,9 @@ index 0000000..a6d931a
 +    const taken = new Set(beside.flatMap((note) => [...note.frets.keys()]));
 +    const near = beside.length ? Math.min(...beside.map(low)) : 1;
 +    const far = beside.length ? Math.max(...beside.map(high)) : 0;
-+    const base = [near - 1, far + 1, near + 1, near, 0].find((fret) => fret >= 0 && fret <= 4 && !taken.has(fret)) ?? 0;
-+    const up = base < 4 ? base + 1 : base - 1;
-+    const other = base > 0 ? base - 1 : Math.min(4, base + 2);
++    const base = [near - 1, far + 1, near + 1, near, 0].find((fret) => fret >= 0 && fret <= top && !taken.has(fret)) ?? 0;
++    const up = base < top ? base + 1 : base - 1;
++    const other = base > 0 ? base - 1 : Math.min(top, base + 2);
 +    for (let i = from; i <= to; i++) {
 +      // A longer run changes fret on the beat: home, up, home, other.
 +      const beat = Math.floor(notes[i].tick / resolution) % 4;
@@ -3278,6 +3350,14 @@ index 0000000..a6d931a
 +    const moved = new Map();
 +    for (const fret of frets) moved.set(Math.max(0, fret - shift), note.frets.get(fret));
 +    return { ...note, frets: moved };
++  });
++}
++
++// Nothing above `top`; a chord slides down as a whole.
++export function keepUnder(notes, top) {
++  return notes.map((note) => {
++    const over = Math.max(...[...note.frets.keys()].filter((fret) => fret !== OPEN), 0) - top;
++    return over > 0 ? { ...note, frets: new Map([...note.frets].map(([fret, length]) => [Math.max(0, fret - over), length])) } : note;
 +  });
 +}
 +
@@ -3396,32 +3476,10 @@ index 0000000..a6d931a
 +  return ranges;
 +}
 +
-+function setTaps(notes, mode, resolution, others) {
++function setTaps(notes, mode, others) {
 +  if (mode === "none") return notes.map((note) => ({ ...note, tap: false }));
-+  const tapped = new Set();
-+  if (mode === "solos") {
-+    for (const [from, to] of soloRanges(others)) {
-+      notes.forEach((note, i) => {
-+        if (note.tick >= from && note.tick <= to && note.frets.size === 1 && !note.frets.has(OPEN)) tapped.add(i);
-+      });
-+    }
-+  } else {
-+    // Runs: eight or more single notes, a sixteenth apart or closer.
-+    const step = ticksFor(16, resolution) + 1;
-+    let run = [];
-+    const close = () => {
-+      if (run.length >= 8) run.forEach((i) => tapped.add(i));
-+      run = [];
-+    };
-+    notes.forEach((note, i) => {
-+      const single = note.frets.size === 1 && !note.frets.has(OPEN);
-+      const previous = notes[i - 1];
-+      if (!single || (run.length && note.tick - previous.tick > step)) close();
-+      if (single) run.push(i);
-+    });
-+    close();
-+  }
-+  return notes.map((note, i) => (tapped.has(i) ? { ...note, tap: true, force: false } : note));
++  const ranges = soloRanges(others);
++  return notes.map((note) => (single(note) && ranges.some(([from, to]) => note.tick >= from && note.tick <= to) ? { ...note, tap: true, force: false } : note));
 +}
 +
 +// Sustains: the shortest worth holding, and the gap left before the next note.
@@ -3505,14 +3563,103 @@ index 0000000..a6d931a
 +  return notes.map((note, i) => ({ ...note, frets: new Map([...note.frets.keys()].map((fret) => [fret, lengths[i]])) }));
 +}
 +
-+export const tidyNotes = (notes, resolution) => playRuns(tidyTails(notes, resolution), resolution);
++/**
++ * Tap notes as charters use them: for a passage with a sound of its own, from
++ * its first note to its last. A few plain notes inside one are tapped too, a
++ * handful of taps on their own are not, and a song tapped mostly throughout
++ * has nothing to set apart.
++ */
++export function settleTaps(notes, resolution) {
++  if (!notes.some((note) => note.tap)) return notes;
++  const tapped = notes.map((note) => note.tap);
++  const close = (i) => notes[i].tick - notes[i - 1].tick <= resolution * 2;
++  for (let i = 1; i < notes.length; i++) {
++    if (tapped[i] || !tapped[i - 1]) continue;
++    let to = i;
++    while (to < notes.length && !notes[to].tap) to += 1;
++    if (to < notes.length && to - i <= 6 && notes.slice(i, to + 1).every((_note, k) => close(i + k))) tapped.fill(true, i, to);
++    i = to;
++  }
++  for (let from = 0; from < notes.length; from++) {
++    if (!tapped[from]) continue;
++    let to = from;
++    while (tapped[to + 1]) to += 1;
++    if (to - from + 1 < 12) tapped.fill(false, from, to + 1);
++    from = to;
++  }
++  if (tapped.filter(Boolean).length > notes.length * 0.5) tapped.fill(false);
++  return notes.map((note, i) => (note.tap === tapped[i] ? note : { ...note, tap: tapped[i], force: false }));
++}
++
++export const tidyNotes = (notes, resolution) => playRuns(settleTaps(tidyTails(notes, resolution), resolution), resolution);
++
++// Seconds between notes in a run: closer than this can't be picked, and one
++// fret can't be strummed over and over this fast either.
++const FASTEST_RUN = 0.072;
++const FASTEST_STRUM = 0.11;
++
++/** Seconds at a tick of a .chart. */
++export function chartClock(text, resolution) {
++  const sync = text.match(/\[SyncTrack\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] || "";
++  const marks = [...sync.matchAll(/^\s*(\d+)\s*=\s*B\s+(\d+)/gm)].map((mark) => ({ tick: Number(mark[1]), beat: 60000 / Number(mark[2]), at: 0 })).filter((mark) => mark.beat > 0 && Number.isFinite(mark.beat)).sort((a, b) => a.tick - b.tick);
++  if (!marks.length || marks[0].tick > 0) marks.unshift({ tick: 0, beat: marks[0]?.beat || 0.5, at: 0 });
++  for (let i = 1; i < marks.length; i++) marks[i].at = marks[i - 1].at + ((marks[i].tick - marks[i - 1].tick) / resolution) * marks[i - 1].beat;
++  return (tick) => {
++    let low = 0;
++    let high = marks.length - 1;
++    while (low < high) {
++      const middle = Math.ceil((low + high) / 2);
++      if (marks[middle].tick <= tick) low = middle;
++      else high = middle - 1;
++    }
++    return marks[low].at + ((tick - marks[low].tick) / resolution) * marks[low].beat;
++  };
++}
++
++/**
++ * The model now and then doubles a part into a machine gun. Six or more notes
++ * faster than anyone plays them are brought back to half as many, keeping the
++ * ones on the stronger beats, until they can be played.
++ */
++export function playableRuns(notes, resolution, secondsAt) {
++  let out = notes;
++  for (let round = 0; round < 3; round++) {
++    const gap = (i) => secondsAt(out[i + 1].tick) - secondsAt(out[i].tick);
++    const next = [];
++    let changed = false;
++    for (let from = 0; from < out.length;) {
++      let to = from;
++      while (to + 1 < out.length && gap(to) < FASTEST_STRUM) to += 1;
++      const run = out.slice(from, to + 1);
++      from = to + 1;
++      const steps = run.length - 1;
++      const same = run.filter((note, i) => i && sameFrets(note, run[i - 1])).length;
++      const each = steps ? (secondsAt(run[steps].tick) - secondsAt(run[0].tick)) / steps : 1;
++      if (steps < 5 || !(each < FASTEST_RUN || same > steps / 2)) {
++        next.push(...run);
++        continue;
++      }
++      changed = true;
++      // Which half falls on the beat.
++      const ticks = (run[steps].tick - run[0].tick) / steps;
++      const onBeat = (note) => { const off = note.tick % (ticks * 2); return Math.min(off, ticks * 2 - off) < ticks / 2; };
++      const kept = run.filter(onBeat);
++      next.push(...(kept.length >= steps / 3 ? kept : run.filter((_note, i) => i % 2 === 0)));
++    }
++    out = next;
++    if (!changed) break;
++  }
++  return out;
++}
 +
 +/** The guitar and bass tracks of a generated .chart, tidied. */
 +export function tidyChart(text) {
 +  const resolution = Number(text.match(/^\s*Resolution\s*=\s*(\d+)/m)?.[1]) || 192;
-+  return text.replace(/(\[(?:Expert|Hard|Medium|Easy)(?:Single|DoubleBass)\]\s*\{\r?\n)([\s\S]*?)(\r?\n\})/g, (_all, head, body, tail) => {
-+    const { notes, others } = readTrack(body.split(/\r?\n/));
-+    return head + writeTrack(tidyNotes(notes, resolution), others).join("\n") + tail;
++  const secondsAt = chartClock(text, resolution);
++  return text.replace(/(\[(Expert|Hard|Medium|Easy)(?:Single|DoubleBass)\]\s*\{\r?\n)([\s\S]*?)(\r?\n\})/g, (_all, head, level, body, tail) => {
++    const { notes: read, others } = readTrack(body.split(/\r?\n/));
++    const notes = level === "Easy" || level === "Medium" ? keepUnder(read, 3) : read;
++    return head + writeTrack(tidyNotes(playableRuns(notes, resolution, secondsAt), resolution), others).join("\n") + tail;
 +  });
 +}
 +
@@ -3526,19 +3673,22 @@ index 0000000..a6d931a
 + * One track body restyled. `starPower(notes)` returns [[tick, length]] for
 + * "auto" (the app passes its own placement rules).
 + */
-+export function styleTrack(body, style = {}, { resolution = 192, starPower = null, tidy = false } = {}) {
++export function styleTrack(body, style = {}, { resolution = 192, starPower = null, tidy = false, difficulty = "" } = {}) {
 +  const options = { ...DEFAULT_STYLE, ...style };
 +  let { notes, others } = readTrack(body);
++  // Easy and Medium stay on the frets they were charted on, never orange.
++  const learning = difficulty === "easy" || difficulty === "medium";
++  const highest = learning ? Math.min(3, Math.max(2, ...notes.flatMap((note) => [...note.frets.keys()].filter((fret) => fret !== OPEN)))) : 4;
 +  if (tidy) notes = tidyNotes(notes, resolution);
 +  // How the chart plays now, to hold "keep" notes to it after others move.
 +  const before = techniques(notes, resolution);
 +  const played = new Map(notes.map((note, i) => [note.tick, before[i]]));
 +
-+  if (options.grid !== "keep") notes = snapToGrid(notes, ticksFor(options.grid, resolution));
++  if (options.grid !== "keep") notes = snapToGrid(notes, ticksFor(options.grid, resolution), options.grid === "32");
 +  if (options.speed !== "keep") notes = thinSpeed(notes, ticksFor(options.speed, resolution), resolution);
 +  if (options.opens === "mix") {
 +    const opens = notes;
-+    notes = mixOpens(notes, resolution);
++    notes = mixOpens(notes, resolution, highest);
 +    notes.forEach((note, i) => { if (note !== opens[i]) played.delete(note.tick); });
 +  }
 +  if (options.opens === "green") {
@@ -3551,8 +3701,9 @@ index 0000000..a6d931a
 +    notes.forEach((note, i) => { if (note !== walls[i]) played.delete(note.tick); });
 +  } else if (options.chords !== "keep") notes = styleChords(notes, options.chords, resolution);
 +  if (Number(options.lanes) < 5) notes = limitLanes(notes, Number(options.lanes));
-+  if (options.variety !== "keep") notes = varyPatterns(notes, options.variety, resolution, Number(options.lanes));
++  if (options.variety !== "keep") notes = varyPatterns(notes, options.variety, resolution, Math.min(Number(options.lanes), highest + 1));
 +  if (options.jumps !== "keep") notes = calmJumps(notes, options.jumps, resolution);
++  notes = keepUnder(notes, highest);
 +
 +  const movedFrets = options.variety !== "keep" || options.jumps !== "keep";
 +  const changedShape = movedFrets || ["grid", "speed", "opens", "chords"].some((key) => options[key] !== "keep") || Number(options.lanes) < 5;
@@ -3572,7 +3723,8 @@ index 0000000..a6d931a
 +    });
 +  }
 +  if (tidy && options.hopo !== "strum") notes = playRuns(notes, resolution);
-+  if (options.taps !== "keep") notes = setTaps(notes, options.taps, resolution, others);
++  if (options.taps === "none" || options.taps === "solos") notes = setTaps(notes, options.taps, others);
++  else if (tidy) notes = settleTaps(notes, resolution);
 +  if (options.minSustain !== "keep" || options.gap !== "keep") notes = styleSustains(notes, options, resolution);
 +  // The style may have moved the end the others share.
 +  if (tidy && options.minSustain !== "none") notes = tidyTails(notes, resolution);
@@ -3605,12 +3757,12 @@ index 0000000..a6d931a
 +  const kind = (KINDS.find(([, words]) => words.test(genre)) || [])[0] || "";
 +  const base = { ...DEFAULT_STYLE, gap: "16", minSustain: "8", jumps: "swap", variety: "some" };
 +  if (kind === "heavy" || (stats.peak >= 12 && stats.chords < stats.notes * 0.4)) {
-+    return { name: "Fast and heavy", style: { ...base, hopo: "12", taps: "runs", gap: "16" } };
++    return { name: "Fast and heavy", style: { ...base, hopo: "12", gap: "16" } };
 +  }
-+  if (kind === "soft" || stats.average < 2) return { name: "Smooth", style: { ...base, hopo: "8", chords: "two", taps: "none", minSustain: "keep", jumps: "small" } };
-+  if (kind === "punk" || stats.chords >= stats.notes * 0.6) return { name: "Strummed", style: { ...base, hopo: "natural", taps: "none", chords: "keep" } };
-+  if (kind === "classic") return { name: "Classic console", style: { ...base, hopo: "natural", taps: "none", opens: "mix" } };
-+  if (kind === "electronic") return { name: "Tight and bouncy", style: { ...base, hopo: "16", chords: "two", taps: "none", grid: "32", variety: "lots" } };
++  if (kind === "soft" || stats.average < 2) return { name: "Smooth", style: { ...base, hopo: "8", chords: "two", minSustain: "keep", jumps: "small" } };
++  if (kind === "punk" || stats.chords >= stats.notes * 0.6) return { name: "Strummed", style: { ...base, hopo: "natural", chords: "keep" } };
++  if (kind === "classic") return { name: "Classic console", style: { ...base, hopo: "natural", opens: "mix" } };
++  if (kind === "electronic") return { name: "Tight and bouncy", style: { ...base, hopo: "16", chords: "two", variety: "lots" } };
 +  return { name: "Flowing", style: { ...base, hopo: "12", chords: "two", taps: "none" } };
 +}
 +
@@ -5034,10 +5186,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..fc6d11d
+index 0000000..bc6c852
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,2167 @@
+@@ -0,0 +1,2235 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import { Tabs } from "./studio/Glyphs.jsx";
@@ -5058,6 +5210,8 @@ index 0000000..fc6d11d
 +import SongCover from "../components/SongCover.jsx";
 +import { getListening, stopListening, subscribeListening, toggleListening } from "../services/listen.js";
 +import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
++import { keepProject, keepRead, lastRows, projectBefore, readBefore, saveCache } from "../services/songCache.js";
++import { calmDown, isCrowded } from "../services/calmCharts.js";
 +import { completeDetails, importMp3 } from "../services/mp3Import.js";
 +import { covers, findCharted, indexCharted, readFinished, songName } from "../services/batchExported.js";
 +import { getSongStages, setStageCounts, showStage, subscribeSongStages } from "../services/songStages.js";
@@ -5219,13 +5373,15 @@ index 0000000..fc6d11d
 +  // Songs still being copied into the folder: key -> how they looked last time.
 +  const arriving = useRef(new Map());
 +  const queue = useSyncExternalStore(subscribeQueue, getQueue);
-+  const [rows, setRows] = useState([]);
++  // As it last stood, until the folders have been looked through.
++  const [rows, setRows] = useState(lastRows);
 +  // Each page keeps its own line: what started on one isn't shown on the other.
 +  const [statuses, setStatuses] = useState({});
 +  const status = statuses[view] || "";
 +  const say = (text) => setStatuses((all) => ({ ...all, [view]: typeof text === "function" ? text(all[view] || "") : text }));
 +  const setStatus = say;
-+  const [busy, setBusy] = useState(false);
++  const [working, setBusy] = useState(false);
++  const busy = working || rows.some((row) => row.remembered);
 +  // Songs whose lyrics weren't certain, and which one is open for checking.
 +  const [review, setReview] = useState(() => loadSaved().review);
 +  const [checking, setChecking] = useState(false);
@@ -5458,6 +5614,13 @@ index 0000000..fc6d11d
 +
 +  // A song's dots as its project now stands.
 +  const refresh = async (key, songId) => {
++    const now = await showing(rowsRef.current.find((row) => row.key === key) || { key }, songId);
++    if (!now) return;
++    setRows((list) => list.map((row) => (row.key !== key ? row : { ...row, ...now, rating: { ...row.rating, ...now.rating } })));
++    return now.filled;
++  };
++  // What a row shows of its project.
++  const showing = async (row, songId) => {
 +    let record = await getSongRecord(songId);
 +    if (!record) return;
 +    const vocalsPart = repairedVocals(record);
@@ -5469,14 +5632,14 @@ index 0000000..fc6d11d
 +    const filled = Object.fromEntries(QUEUE_PARTS.map((part) => [part, Object.fromEntries(
 +      DIFFICULTIES.map((d) => [d, !missing[part]?.difficulties.includes(d) && !(part === "vocals" && missing.vocals)])
 +    )]));
-+    // A charted MP3 shows the details and cover its project was given.
-+    const card = key.startsWith("mp3:") ? await recordToCard(record) : null;
 +    const expert = (record.versions || []).find((take) => take.id === finalSlotsFromRecord(record, record.versions || []).expert)?.chart?.text;
-+    setRows((list) => list.map((row) => (row.key !== key ? row : {
-+      ...row, filled, ai: aiFromRecord(record, row.fileAi), rating: { ...row.rating, ...(expert ? { guitar: ratePart(expert, "guitar") } : {}) }, ...(card ? { card, title: record.meta?.title || row.title, artist: record.meta?.artist || row.artist } : {}),
-+    })));
-+    return filled;
++    const facts = { filled, ai: aiFromRecord(record, row.fileAi), rating: expert ? { guitar: ratePart(expert, "guitar") } : {}, crowded: isCrowded(record) };
++    keepProject(songId, record.updatedAt, row.fileAi, facts);
++    return { ...facts, ...(await cardFor(row, record)) };
 +  };
++  // A charted MP3 shows the details and cover its project was given.
++  const cardFor = async (row, record) => (row.key.startsWith("mp3:")
++    ? { card: await recordToCard(record), title: record.meta?.title || row.title, artist: record.meta?.artist || row.artist } : {});
 +
 +  // Redraw only the songs the queue has finished more charts for.
 +  const done = queue.items.map((item) => `${item.runs.filter((run) => run.status === "done").length}+${item.reduced || 0}`).join();
@@ -5519,7 +5682,7 @@ index 0000000..fc6d11d
 +      const mp3s = bridge.folder ? await listMp3s(bridge) : null;
 +      if (!songs && !mp3s) return;
 +      const entries = [...(songs || []), ...(mp3s || [])].filter((entry) => !hidden.current.has(entry.key));
-+      const before = new Map(rowsRef.current.map((row) => [row.key, row]));
++      const before = new Map(rowsRef.current.filter((row) => !row.remembered).map((row) => [row.key, row]));
 +      const next = [];
 +      const fresh = [];
 +      for (const [index, entry] of entries.entries()) {
@@ -5537,16 +5700,22 @@ index 0000000..fc6d11d
 +          next.push({ ...old, isNew: false });
 +          continue;
 +        }
-+        setStatus(t("Reading {number} of {total}…", { number: index + 1, total: entries.length }));
-+        const row = { ...(await (entry.mp3 ? readMp3 : readSong)(entry)), isNew: before.size > 0 && !old };
++        const known = readBefore(entry.signature);
++        if (!known) setStatus(t("Reading {number} of {total}…", { number: index + 1, total: entries.length }));
++        const row = { ...(known ? { ...entry, ...known } : await (entry.mp3 ? readMp3 : readSong)(entry)), isNew: before.size > 0 && !old };
++        if (!known) keepRead(entry.signature, row);
 +        // What the file itself has; `filled` later follows the project.
 +        if (!entry.mp3) row.disk = row.filled;
 +        row.fileAi = row.ai;
 +        next.push(row);
 +        fresh.push(row);
 +      }
++      if (fresh.length) {
++        const shown = await reconnect(fresh, setStatus);
++        next.forEach((row, i) => { if (shown.has(row.key)) next[i] = { ...row, ...shown.get(row.key), rating: { ...row.rating, ...shown.get(row.key).rating } }; });
++      }
 +      setRows(next);
-+      if (fresh.length) await reconnect(fresh);
++      if (fresh.length || next.length !== before.size) saveCache(next, new Set(imported.current.values()));
 +      const output = (await bridge.folder?.("finished")) || "";
 +      if (output && output !== ((await bridge.folder?.("songs")) || "")) {
 +        if (fresh.length) setStatus(t("Checking the finished folder…"));
@@ -5563,6 +5732,7 @@ index 0000000..fc6d11d
 +      setStatus(error?.message || String(error));
 +    } finally {
 +      scanning.current = false;
++      setRows((list) => (list.some((row) => row.remembered) ? list.filter((row) => !row.remembered) : list));
 +      setBusy(false);
 +      if (scanAgain.current) {
 +        scanAgain.current = false;
@@ -5572,21 +5742,28 @@ index 0000000..fc6d11d
 +  };
 +
 +  // Songs already in the library show what their projects have by now.
-+  const reconnect = async (found) => {
++  const reconnect = async (found, setStatus) => {
 +    const library = await getAllSongRecords();
-+    const ids = new Set(library.map((record) => record.id));
++    const byId = new Map(library.map((record) => [record.id, record]));
 +    const byName = new Map(library.map((record) => [sameSong(record.meta?.title, record.meta?.artist), record.id]));
-+    for (const row of found) {
++    const shown = new Map();
++    for (const [index, row] of found.entries()) {
 +      const known = imported.current.get(row.key);
-+      const songId = ids.has(known) ? known : row.artist && !row.mp3 ? byName.get(sameSong(row.title, row.artist)) : undefined;
++      const songId = byId.has(known) ? known : row.artist && !row.mp3 ? byName.get(sameSong(row.title, row.artist)) : undefined;
 +      if (!songId) {
 +        imported.current.delete(row.key);
 +        continue;
 +      }
 +      imported.current.set(row.key, songId);
-+      await refresh(row.key, songId);
++      const record = byId.get(songId);
++      const facts = projectBefore(songId, record.updatedAt, row.fileAi);
++      if (!facts) setStatus(`Opening your charts: ${index + 1} of ${found.length}`);
++      const { filled, ai, rating, crowded } = facts || {};
++      const now = facts ? { filled, ai, rating, crowded, ...(await cardFor(row, record)) } : await showing(row, songId);
++      if (now) shown.set(row.key, now);
 +    }
 +    persist();
++    return shown;
 +  };
 +
 +  const closeGoodbye = () => {
@@ -5654,7 +5831,9 @@ index 0000000..fc6d11d
 +    }
 +  };
 +  const openFill = (songs) => setWork({ kind: "fill", songs, by: loadFill() });
-+  const openPass = (songs) => setWork({ kind: "pass", songs, by: EVERYTHING });
++  // A song whose guitar Expert a person made is left out unless it's ticked.
++  const handExpert = (row) => Boolean(row.filled?.guitar?.expert) && !(row.ai?.guitar || []).includes("expert");
++  const openPass = (songs) => setWork({ kind: "pass", songs, by: EVERYTHING, skip: new Set(songs.length > 1 ? songs.filter(handExpert).map((row) => row.key) : []) });
 +  // Only what Autochart made in these songs is charted again.
 +  // Opens a song in the list and brings it into view.
 +  const showRow = (key) => {
@@ -5697,6 +5876,34 @@ index 0000000..fc6d11d
 +      if (queued) void startQueue(songs.map((row) => imported.current.get(row.key)).filter(Boolean));
 +    } catch (error) {
 +      setStatus(error?.message || String(error));
++    } finally {
++      setBusy(false);
++    }
++  };
++  // The calmer charts these songs had go back in place of the overdone ones.
++  const calmSongs = async (songs) => {
++    setBusy(true);
++    let fixed = 0;
++    let problem = "";
++    try {
++      for (const [index, row] of songs.entries()) {
++        setStatus(`Fixing ${index + 1} of ${songs.length}: ${row.title}`);
++        try {
++          const id = imported.current.get(row.key);
++          const record = await getSongRecord(id);
++          const patch = record && calmDown(record);
++          if (!patch) continue;
++          await updateSongRecord(id, patch);
++          sent.current.delete(id);
++          dirty.current.add(id);
++          await refresh(row.key, id);
++          fixed += 1;
++        } catch (error) {
++          problem = `${row.title}: ${error?.message || error}`;
++        }
++      }
++      persist();
++      setStatus(problem || `${fixed} ${fixed === 1 ? "song" : "songs"} fixed. Send ${fixed === 1 ? "it" : "them"} to the game when you're ready.`);
 +    } finally {
 +      setBusy(false);
 +    }
@@ -5753,10 +5960,10 @@ index 0000000..fc6d11d
 +  };
 +
 +  // Looks again on opening the page and on coming back to the app.
-+  rescan.current = busy || queue.running || queue.saving ? () => {} : scan;
++  rescan.current = working || queue.running || queue.saving ? () => {} : scan;
 +  useEffect(() => {
 +    if (!active) return undefined;
-+    const look = () => rescan.current({ quiet: rowsRef.current.length > 0 });
++    const look = () => rescan.current({ quiet: rowsRef.current.some((row) => !row.remembered) });
 +    setStatus((text) => (scanning.current || busy ? text : ""));
 +    look();
 +    window.addEventListener("focus", look);
@@ -6652,6 +6859,7 @@ index 0000000..fc6d11d
 +      return again.length ? ["Send again", () => exportNow(again), busy || sending] : [];
 +    },
 +  };
++  const crowdedNow = shown.filter((row) => row.crowded && !row.error && imported.current.has(row.key) && !inRun(row));
 +  const sorting = [
 +    ...["read", "failed", "problem", "lyrics", "nolyrics", "video"].filter((id) => kinds.has(id)).map((id) => {
 +      const { name, songs } = kinds.get(id);
@@ -6659,6 +6867,7 @@ index 0000000..fc6d11d
 +      return { id: `sort-${id}`, name, songs, why: reasonOf(songs[0]), action, run, off };
 +    }),
 +    badSound.length > 0 && { id: "sound", name: "Low quality sound", songs: badSound, why: "Left out when you press Chart, unless you keep them" },
++    crowdedNow.length > 0 && { id: "crowded", name: "Overdone charts", songs: crowdedNow, why: "Extra notes, taps or oranges", action: crowdedNow.length === 1 ? "Fix it" : "Fix them", run: () => calmSongs(crowdedNow) },
 +    toFix > 0 && { id: "sort-list", name: "Not ready for the game's song list", songs: shown.filter((row) => oldPreviews().includes(row.path)), why: "Long title or no full-band preview", action: "Fix", run: fixPreviews },
 +    extras.length > 0 && { id: "sort-copies", name: "Listed twice", songs: extras, why: "The same song is in your folder more than once", action: "Choose", run: () => setRemoving(new Set(extras.map((row) => row.key))) },
 +  ].filter(Boolean);
@@ -6980,9 +7189,12 @@ index 0000000..fc6d11d
 +      {work && (() => {
 +        const fills = work.kind === "fill";
 +        const spotsOf = fills ? spotsIn : madeIn;
-+        const spots = work.songs.map((row) => new Set(spotsOf(row, EVERYTHING)));
++        const taken = work.songs.filter((row) => !work.skip?.has(row.key));
++        const spots = taken.map((row) => new Set(spotsOf(row, EVERYTHING)));
 +        const countOf = (part, d) => spots.filter((set) => set.has(`${part}|${d}`)).length;
-+        const due = work.songs.filter((row) => spotsOf(row, work.by).length > 0);
++        const due = taken.filter((row) => spotsOf(row, work.by).length > 0);
++        const tick = (row) => { const skip = new Set(work.skip); if (!skip.delete(row.key)) skip.add(row.key); setWork({ ...work, skip }); };
++        const byHandHere = work.songs.filter(handExpert);
 +        const charts = due.reduce((sum, row) => sum + spotsOf(row, work.by).length, 0);
 +        const only = (...list) => Object.fromEntries(Object.entries(EVERYTHING).map(([part, all]) => [part, all.filter((d) => list.includes(d))]));
 +        const same = (by) => JSON.stringify(by) === JSON.stringify(work.by);
@@ -7023,6 +7235,14 @@ index 0000000..fc6d11d
 +                  </div>
 +                ))}
 +              </div>
++              {!fills && work.songs.length > 1 && <>
++                <h3 className="work-title">Songs <small>{taken.length} of {work.songs.length}{byHandHere.length ? ` · ${byHandHere.length} with a hand-made Expert, off unless you tick them` : ""}</small></h3>
++                <ul className="work-songs">
++                  {[...work.songs].sort((a, b) => handExpert(b) - handExpert(a) || a.title.localeCompare(b.title)).map((row) => (
++                    <li key={row.key}><label><input type="checkbox" checked={!work.skip.has(row.key)} onChange={() => tick(row)} /><b>{row.title}</b><span>{row.artist}</span>{handExpert(row) && <em>Hand-made</em>}</label></li>
++                  ))}
++                </ul>
++              </>}
 +              <div className="work-look">
 +                <span><b>{presetOf(houseStyle())?.name || "Your own mix"}</b> · Expert: {levelName(level)}</span>
 +                <button type="button" className="btn-quiet" aria-expanded={Boolean(work.settings)} onClick={() => setWork({ ...work, settings: !work.settings })}>{work.settings ? "Done" : "Change"}</button>
@@ -9333,10 +9553,10 @@ index 0000000..5e3799f
 +}
 diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
 new file mode 100644
-index 0000000..118d397
+index 0000000..7dc8d06
 --- /dev/null
 +++ b/src/pages/studio/apply.js
-@@ -0,0 +1,377 @@
+@@ -0,0 +1,380 @@
 +// Making ALT takes of a song in a style. Pure: the caller saves the patch.
 +import { handEdited, isStyledCopy } from "../../../shared/chartProvenance.js";
 +import { DEFAULT_STYLE, matchStyle, styleTrack, trackStats } from "../../../shared/chartStyle.js";
@@ -9349,6 +9569,9 @@ index 0000000..118d397
 +import { altName, guitarTakes, replaceTrack, sectionBody, takeTrack } from "./chartData.js";
 +
 +export const DIFFICULTIES = ["expert", "hard", "medium", "easy"];
++
++// Takes styled by older rules are styled again when their song is next sent.
++const keyOf = (style) => JSON.stringify({ ...style, rules: 2 });
 +
 +/** What styling needs to know about a take's chart. */
 +export function context(take) {
@@ -9376,7 +9599,7 @@ index 0000000..118d397
 +
 +// A take made here is restyled from the take it came from, so styles don't
 +// stack up on each other.
-+function original(take, all) {
++export function original(take, all) {
 +  let source = take;
 +  const seen = new Set();
 +  while (isStyledCopy(source) && !seen.has(source.id)) {
@@ -9402,7 +9625,7 @@ index 0000000..118d397
 +    ? all.filter((item) => item.id === takeId)
 +    : DIFFICULTIES.map((difficulty) => all.find((item) => item.id === slots[difficulty])
 +      || all.find((item) => (item.settings?.difficulty || "expert") === difficulty)).filter(Boolean);
-+  const styleKey = JSON.stringify(style);
++  const styleKey = keyOf(style);
 +  const taken = new Set((record.versions || []).map((item) => item.name));
 +  const made = [];
 +  for (const slotted of chosen) {
@@ -9448,7 +9671,7 @@ index 0000000..118d397
 +// A take straight from the generator: not from the song's own chart, and not
 +// edited by hand or in Chart Studio.
 +const isPlain = (style) => Object.keys(DEFAULT_STYLE).every((key) => (style[key] ?? DEFAULT_STYLE[key]) === DEFAULT_STYLE[key]);
-+const isFresh = (take) => take.source === "generated" && !take.meta?.edited && !take.importedFrom;
++export const isFresh = (take) => take.source === "generated" && !take.meta?.edited && !take.importedFrom;
 +
 +/**
 + * The chosen style on the difficulties Autochart made, for Batch charting and
@@ -9488,7 +9711,7 @@ index 0000000..118d397
 +      continue;
 +    }
 +    const forThis = styleFor(difficulty, style);
-+    if (slotted.meta?.altStyle === JSON.stringify(forThis)) continue;
++    if (slotted.meta?.altStyle === keyOf(forThis)) continue;
 +    const { patch, made } = applyStyle({ ...record, versions }, forThis, { takeId: source.id, assign: false, now, newId });
 +    versions = patch.versions;
 +    for (const item of made) { next[difficulty] = item.id; changed = true; }
@@ -9559,7 +9782,7 @@ index 0000000..118d397
 +    const style = styleOf(difficulty);
 +    const plain = isPlain(style);
 +    const forThis = styleFor(difficulty, style);
-+    const styleKey = JSON.stringify(forThis);
++    const styleKey = keyOf(forThis);
 +    if (plain) { choose(difficulty, source.id); continue; }
 +    if (slotted.meta?.altStyle === styleKey) continue;
 +    const found = [source.settings?.difficulty, difficulty, ...DIFFICULTIES].filter(Boolean)
@@ -9773,16 +9996,19 @@ index 0000000..7836927
 +export { withImportedGuitarTakes } from "../../../shared/finalSlots.js";
 diff --git a/src/pages/studio/houseStyle.js b/src/pages/studio/houseStyle.js
 new file mode 100644
-index 0000000..b14bc54
+index 0000000..4eda38f
 --- /dev/null
 +++ b/src/pages/studio/houseStyle.js
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,176 @@
 +// The style new difficulties get in Batch charting and Quick chart.
 +import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
 +import { levelRange } from "../../services/expertLevel.js";
 +
 +// What new songs get until another style is picked.
 +export const LIVELY = { ...DEFAULT_STYLE, chords: "mixed", variety: "some", jumps: "swap", opens: "mix" };
++
++// Tapping every fast run is gone: it tapped whole songs.
++const withoutRuns = (style) => (style.taps === "runs" ? { ...style, taps: "keep" } : style);
 +
 +const KEY = "autochart.alt.style";
 +const LOWER_KEY = "autochart.alt.lower";
@@ -9807,13 +10033,14 @@ index 0000000..b14bc54
 +export function houseStyle() {
 +  try {
 +    const saved = JSON.parse(globalThis.localStorage?.getItem(KEY) || "null");
-+    return saved ? { ...DEFAULT_STYLE, ...saved } : { ...LIVELY };
++    return saved ? withoutRuns({ ...DEFAULT_STYLE, ...saved }) : { ...LIVELY };
 +  } catch {
 +    return { ...LIVELY };
 +  }
 +}
 +
-+const LEVEL_KEY = "autochart.alt.level";
++// Levels picked before 0.4.2 pushed the model off the music, so they start again.
++const LEVEL_KEY = "autochart.alt.level.v2";
 +/** The Expert difficulty new songs get: [easiest, hardest], 1 to 5. */
 +export function houseLevel() {
 +  try {
@@ -9887,7 +10114,7 @@ index 0000000..b14bc54
 +export const hasSongStyle = (songId) => Boolean(songStyles().songs[songId]);
 +export function songStyle(songId) {
 +  const all = songStyles();
-+  return { ...DEFAULT_STYLE, ...(all.songs[songId]?.style || all.before) };
++  return withoutRuns({ ...DEFAULT_STYLE, ...(all.songs[songId]?.style || all.before) });
 +}
 +/** The bracket it was charted in; null for a song from before there was one. */
 +export const songLevel = (songId) => {
@@ -9966,10 +10193,10 @@ index 0000000..6b702e0
 +};
 diff --git a/src/pages/studio/presets.js b/src/pages/studio/presets.js
 new file mode 100644
-index 0000000..c9c5e8f
+index 0000000..40046df
 --- /dev/null
 +++ b/src/pages/studio/presets.js
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,100 @@
 +import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
 +
 +export const PRESETS = [
@@ -9978,7 +10205,7 @@ index 0000000..c9c5e8f
 +  { id: "mix", name: "Match the song", picture: ["0o", 2, [1, 2], "3o", "2o", 4], blurb: "A different feel for each song", style: { mix: "yes" } },
 +  { id: "tidy", name: "Tidy up", picture: ["0_", 1, "2_", 3, "1_", 2], blurb: "Cleaner tails and timing", style: { grid: "32", gap: "32", minSustain: "8" } },
 +  { id: "modern", name: "Flowing", picture: [0, "1o", "2o", "1o", "3o", "2o"], blurb: "Smooth hammer-ons", style: { hopo: "12", gap: "16", minSustain: "8", chords: "two" } },
-+  { id: "shred", name: "Shred", picture: ["0t", "1t", "2t", "3t", "4t", "3t", "2t", "1t"], blurb: "Fast runs become taps", style: { hopo: "8", taps: "runs", gap: "16" } },
++  { id: "shred", name: "Shred", picture: [0, "1o", "2o", "3o", "4o", "3o", "2o", "1o"], blurb: "Fast runs become hammer-ons", style: { hopo: "8", gap: "16" } },
 +  { id: "strum", name: "All strums", picture: [[0, 1], [0, 1], [1, 2], [1, 2], [2, 3], [2, 3]], blurb: "Every note strummed", style: { hopo: "strum", taps: "none", gap: "16" } },
 +  { id: "classic", name: "Classic console", picture: [0, "1o", [1, 2], [1, 2], 3, "2o"], blurb: "Like the console games", style: { hopo: "natural", taps: "none", opens: "mix", gap: "16", starPower: "auto" } },
 +  { id: "chill", name: "Relaxed", picture: [0, "1_", 2, [1, 2]], blurb: "Slower, easy chords", style: { speed: "8", chords: "two", lanes: "4", taps: "none", gap: "16" } },
@@ -9996,9 +10223,8 @@ index 0000000..c9c5e8f
 +      ["8", "1/8 and closer", "Most notes that change fret are hammer-ons. Much less strumming."],
 +      ["strum", "None", "Every note is strummed."]] },
 +    { id: "taps", name: "Taps", options: [
-+      ["keep", "Keep", "Leaves tap notes the way they were charted."],
++      ["keep", "Automatic", "Only for passages with a sound of their own, where the AI hears one."],
 +      ["solos", "Tap the solos", "Single notes inside marked solos need no strum."],
-+      ["runs", "Tap long fast runs", "Eight or more fast single notes in a row need no strum."],
 +      ["none", "No taps", "Tap notes become normal notes."]] },
 +  ] },
 +  { group: "Shapes", items: [
@@ -10073,10 +10299,10 @@ index 0000000..c9c5e8f
 +};
 diff --git a/src/pages/studio/studio.css b/src/pages/studio/studio.css
 new file mode 100644
-index 0000000..0852228
+index 0000000..04df0fb
 --- /dev/null
 +++ b/src/pages/studio/studio.css
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,377 @@
 +/* ALT's own pages: one quiet look. Colour only ever means a state or a fret. */
 +.flow, .studio, .sheet { --done: #4fbf7a; --ready: var(--orange); --busy: #5aa9f0; --help: #e9a24b; --todo: var(--text-faint); --line: var(--border-soft); }
 +.flow { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; gap: 18px; padding: 28px 36px 0; box-sizing: border-box; color: var(--text); overflow: hidden; }
@@ -10447,6 +10673,13 @@ index 0000000..0852228
 +.fill-quick { margin-top: 14px; }
 +.work-look + .flow-note, .work-settings + .flow-note { margin-top: 14px; }
 +.sheet-foot { gap: 8px; }
++
++/* Another pass: the songs it will chart again. */
++.work-title { display: flex; align-items: baseline; gap: 8px; margin: 16px 0 8px; font-size: 13px; } .work-title small { color: var(--text-2, inherit); opacity: .7; font-weight: 400; font-size: 12px; }
++.work-songs { list-style: none; margin: 0 0 14px; padding: 4px; max-height: 172px; overflow-y: auto; border-radius: 12px; background: var(--surface-2); }
++.work-songs label { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; cursor: pointer; } .work-songs label:hover { background: rgb(127 127 127 / .12); }
++.work-songs input { margin: 0; accent-color: var(--accent); } .work-songs b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .work-songs span { flex: 1; min-width: 0; opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++.work-songs em { flex: none; font-style: normal; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: rgb(127 127 127 / .2); }
 diff --git a/src/pages/studio/useSoundChecks.js b/src/pages/studio/useSoundChecks.js
 new file mode 100644
 index 0000000..23bcedd
@@ -10531,10 +10764,10 @@ index 0000000..35cb1cb
 +];
 diff --git a/src/services/aiParts.js b/src/services/aiParts.js
 new file mode 100644
-index 0000000..ea259ee
+index 0000000..2a9015e
 --- /dev/null
 +++ b/src/services/aiParts.js
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,62 @@
 +// Which difficulties of a song Autochart made. What a person charted, or
 +// changed by hand, is never listed.
 +import { chartSongMetadata, editedTracks, isStyledCopy, provenanceFromMetadata } from "../../shared/chartProvenance.js";
@@ -10578,6 +10811,10 @@ index 0000000..ea259ee
 +  const wasAi = (part, difficulty) => own[part].includes(difficulty) || file[part].includes(difficulty)
 +    || (part === "guitar" && (record.meta?.chartProvenance?.generatedDifficulties || []).includes(difficulty));
 +  for (const difficulty of DIFFICULTIES) {
++    // The song came with this one made by a person: never charted again, even
++    // where one of Autochart's is in its place for now.
++    if (guitar.some((item) => item.importedFrom && item.settings?.difficulty === difficulty
++      && !own.guitar.includes(difficulty) && item.meta?.chartProvenance && !(item.meta.chartProvenance.generatedDifficulties || []).includes(difficulty))) continue;
 +    const take = guitar.find((item) => item.id === slots[difficulty]);
 +    if (take && (madeHere(take, guitar) || (take.importedFrom && wasAi("guitar", difficulty)))) out.guitar.push(difficulty);
 +  }
@@ -10970,6 +11207,152 @@ index 0000000..f92b07c
 +    return { ...entry, title: entry.name, artist: "", filled: null, error: error?.message || String(error) };
 +  }
 +}
+diff --git a/src/services/calmCharts.js b/src/services/calmCharts.js
+new file mode 100644
+index 0000000..4d0e307
+--- /dev/null
++++ b/src/services/calmCharts.js
+@@ -0,0 +1,140 @@
++// Guitar and bass that came out with far more notes than the part has: made
++// when a harder level still asked the model for more notes a second, or with a
++// run faster than anyone plays. The song's calmer take goes back in its place.
++import { chartClock, keepUnder, playableRuns, readTrack, writeTrack } from "../../shared/chartStyle.js";
++import { partSectionName, partSlotIds } from "../../shared/partTracks.js";
++import { isFresh, original, reduceFromExpert } from "../pages/studio/apply.js";
++import { guitarTakes, replaceTrack, sectionBody } from "../pages/studio/chartData.js";
++import { buildFinalArrangementList, finalSlotsFromRecord } from "./finalChart.js";
++import { newVersionId } from "./songSchema.js";
++
++const controlsOf = (take) => take.settings?.generation?.controls || {};
++// Made with a harder level's controls, which pull the model off the music.
++const pushed = (take) => Number(controlsOf(take).knobs?.hopos) >= 3 && Number(controlsOf(take).knobs?.movement) >= 4;
++const isExpert = (take) => (take.settings?.difficulty || "expert") === "expert";
++
++// The take without its impossible runs, and how much of it that was.
++function calmed(take, part) {
++  const text = take.chart?.text || "";
++  const section = [partSectionName(part, "expert"), "ExpertSingle"].find((name) => sectionBody(text, name)?.some((line) => /=\s*N\s/.test(line)));
++  if (!section) return null;
++  const resolution = Number(text.match(/^\s*Resolution\s*=\s*"?(\d+)/m)?.[1]) || 192;
++  const { notes, others } = readTrack(sectionBody(text, section));
++  const kept = playableRuns(notes, resolution, chartClock(text, resolution));
++  return { all: notes.length, lost: 1 - kept.length / Math.max(1, notes.length), notes: kept.length, text: kept.length === notes.length ? text : replaceTrack(text, section, writeTrack(kept, others)) };
++}
++
++function partOf(record, part) {
++  const takes = part === "guitar" ? guitarTakes(record) : record.parts?.bass?.takes || [];
++  const slots = part === "guitar" ? finalSlotsFromRecord(record, record.versions || []) : partSlotIds(record, "bass") || {};
++  const now = takes.find((take) => take.id === slots.expert);
++  const source = now && original(now, takes);
++  return { takes, slots, source: source && isFresh(source) ? source : null };
++}
++
++// The song's last one made without the push, else the one it came with.
++const calmerTake = (takes, source) => takes.filter((take) => take.id !== source.id && isExpert(take) && !pushed(take) && (isFresh(take) || take.importedFrom))
++  .sort((a, b) => Number(Boolean(a.importedFrom)) - Number(Boolean(b.importedFrom)) || (b.createdAt || 0) - (a.createdAt || 0))[0];
++
++const crowdedPart = (record, part) => {
++  const { takes, source } = partOf(record, part);
++  if (!source) return false;
++  const now = calmed(source, part);
++  if (!now) return false;
++  if (now.lost > 0.05) return true;
++  if (!pushed(source)) return false;
++  const calmer = calmerTake(takes, source);
++  // A push that hardly added anything did no harm.
++  return Boolean(calmer) && now.all > (calmed(calmer, part)?.all || 0) * 1.1;
++};
++
++// Difficulties whose style put orange on Easy or Medium, or taps all over.
++function overstyled(record, part) {
++  const { takes, slots } = partOf(record, part);
++  const count = (take, difficulty) => {
++    const section = [partSectionName(part, difficulty), `${difficulty[0].toUpperCase()}${difficulty.slice(1)}Single`].find((name) => sectionBody(take.chart?.text || "", name));
++    const { notes } = readTrack(section ? sectionBody(take.chart.text, section) : []);
++    return { all: notes.length, taps: notes.filter((note) => note.tap).length, orange: notes.filter((note) => note.frets.has(4)).length };
++  };
++  return ["expert", "hard", "medium", "easy"].flatMap((difficulty) => {
++    const take = takes.find((item) => item.id === slots[difficulty]);
++    const source = take && original(take, takes);
++    // Styled by today's rules already.
++    if (!source || source.id === take.id || !isFresh(source) || /"rules":2/.test(take.meta?.altStyle)) return [];
++    const now = count(take, difficulty);
++    const was = count(source, difficulty);
++    const orange = ["medium", "easy"].includes(difficulty) && now.orange > was.orange;
++    return orange || now.taps - was.taps > now.all * 0.05 ? [[difficulty, source.id]] : [];
++  });
++}
++
++// Easy and Medium that came in as a file but were made here, with orange in
++// them: [difficulty, take, its section, that section without orange].
++function orangeFiles(record) {
++  const { takes, slots } = partOf(record, "guitar");
++  return ["medium", "easy"].flatMap((difficulty) => {
++    const take = takes.find((item) => item.id === slots[difficulty]);
++    if (!take?.importedFrom || !take.meta?.chartProvenance?.generatedDifficulties?.includes(difficulty)) return [];
++    const section = partSectionName("guitar", difficulty);
++    const { notes, others } = readTrack(sectionBody(take.chart?.text || "", section) || []);
++    return notes.some((note) => note.frets.has(4)) ? [[difficulty, take, section, writeTrack(keepUnder(notes, 3), others)]] : [];
++  });
++}
++
++/** Whether a song's guitar or bass has notes, taps or oranges it shouldn't. */
++export const isCrowded = (record) => ["guitar", "bass"].some((part) => crowdedPart(record, part) || overstyled(record, part).length > 0) || orangeFiles(record).length > 0;
++
++/** The song with calmer takes back in place, as a patch; null when it's fine. */
++export function calmDown(record, { now = Date.now(), newId = () => newVersionId("alt") } = {}) {
++  let next = record;
++  const patch = {};
++  for (const part of ["guitar", "bass"]) {
++    // Back to how they were generated; the song's style goes on again, by
++    // today's rules, when it's sent.
++    const again = overstyled(next, part);
++    if (again.length) {
++      const slots = { ...partOf(next, part).slots, ...Object.fromEntries(again) };
++      if (part === "guitar") patch.arrangements = buildFinalArrangementList(next, slots, next.versions || []);
++      else patch.parts = { ...next.parts, bass: { ...next.parts.bass, slots } };
++      next = { ...next, ...patch };
++    }
++    if (!crowdedPart(next, part)) continue;
++    const { takes, slots, source } = partOf(next, part);
++    // Failing an earlier one, this one is thinned.
++    const from = (pushed(source) && calmerTake(takes, source)) || source;
++    const calm = from.importedFrom ? null : calmed(from, part);
++    let id = from.id;
++    let added = null;
++    if (calm?.lost > 0) {
++      id = newId();
++      added = { ...from, id, name: `${from.name} (calmer)`, parentId: from.id, createdAt: now, updatedAt: now, meta: { ...(from.meta || {}), noteCount: calm.notes }, chart: { ...from.chart, text: calm.text } };
++    }
++    if (part === "guitar") {
++      const versions = added ? [...(next.versions || []), added] : next.versions;
++      Object.assign(patch, { versions, arrangements: buildFinalArrangementList(next, { ...slots, expert: id }, versions) });
++    } else {
++      patch.parts = { ...next.parts, bass: { ...next.parts.bass, takes: added ? [...takes, added] : takes, slots: { ...slots, expert: id } } };
++    }
++    next = { ...next, ...patch };
++    // Difficulties that were made from the crowded one follow.
++    const lower = ["hard", "medium", "easy"].filter((difficulty) => {
++      const take = takes.find((item) => item.id === slots[difficulty]);
++      return take && Boolean(original(take, takes).meta?.reducedFrom);
++    });
++    const made = lower.length ? reduceFromExpert(next, { parts: [part], difficulties: lower, force: true, now }) : null;
++    if (made?.patch) {
++      Object.assign(patch, made.patch);
++      next = { ...next, ...made.patch };
++    }
++  }
++  for (const [difficulty, take, section, body] of orangeFiles(next)) {
++    const id = newId();
++    const { importedFrom: _file, ...rest } = take;
++    const added = { ...rest, id, name: `${take.name} (no orange)`, source: "generated", parentId: take.id, createdAt: now, updatedAt: now,
++      meta: { ...take.meta, edited: true, editedFromId: take.id, altStyle: "no-orange" }, chart: { ...take.chart, text: replaceTrack(take.chart.text, section, body) } };
++    const versions = [...(next.versions || []), added];
++    Object.assign(patch, { versions, arrangements: buildFinalArrangementList(next, { ...finalSlotsFromRecord(next, next.versions || []), [difficulty]: id }, versions) });
++    next = { ...next, ...patch };
++  }
++  return Object.keys(patch).length ? patch : null;
++}
 diff --git a/src/services/chartVersions.js b/src/services/chartVersions.js
 index 8c97938..15da748 100644
 --- a/src/services/chartVersions.js
@@ -11020,19 +11403,20 @@ index 8c97938..15da748 100644
      chartText = replaceOrAppendSection(chartText, sectionNameForDifficulty(difficulty), written);
 diff --git a/src/services/expertLevel.js b/src/services/expertLevel.js
 new file mode 100644
-index 0000000..9eb3ae8
+index 0000000..bba11e4
 --- /dev/null
 +++ b/src/services/expertLevel.js
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,66 @@
 +// The Expert difficulty meter: what each step asks of the charting model.
 +export const LEVELS = [
 +  { id: 1, name: "Easygoing", blurb: "Slower, simple shapes" },
-+  { id: 2, name: "Standard", blurb: "What the model picks" },
++  { id: 2, name: "Standard", blurb: "Follows the song" },
 +  { id: 3, name: "Tricky", blurb: "More movement, fewer chord walls" },
-+  { id: 4, name: "Hard", blurb: "Busy, with fast runs" },
-+  { id: 5, name: "Brutal", blurb: "Every note the audio has" },
++  { id: 4, name: "Hard", blurb: "Moves around a lot" },
++  { id: 5, name: "Brutal", blurb: "Big moves and lots of hammer-ons" },
 +];
-+export const DEFAULT_LEVEL = [3, 5];
++// Fretformer's own reading of the song: the closest to what is played.
++export const DEFAULT_LEVEL = [2, 2];
 +
 +/** A saved level as [easiest, hardest]. Before the bracket it was one number. */
 +export function levelRange(value) {
@@ -11061,21 +11445,22 @@ index 0000000..9eb3ae8
 +  2: {},
 +  3: { knobChords: "2", knobMovement: "4", knobHopos: "3" },
 +  4: { knobChords: "2", knobMovement: "5", knobHopos: "4" },
-+  5: { knobChords: "1", knobMovement: "6", knobHopos: "5" },
++  5: { knobChords: "2", knobMovement: "6", knobHopos: "4" },
 +};
 +
 +/**
 + * The model's controls for a step. `heard`: hits a second in the audio (0 when
 + * unknown). Only Expert is changed; the others follow it.
++ *
++ * A harder step changes how the notes are played, never how many there are.
++ * Asked for a number of notes a second, the model splits the guitar's own notes
++ * into sixteenths nobody plays: 862 notes came back as 1,591.
 + */
 +export function levelControls(level, difficulty, heard = 0) {
 +  if (difficulty !== "expert" || !KNOBS[level]) return {};
 +  const out = { ...KNOBS[level] };
-+  const within = (value, least, most) => String(Math.max(least, Math.min(most, Math.round(value * 2) / 2)));
-+  // Most hits in a full mix aren't the guitar's: a part of them at most.
-+  if (level === 1) out.nps = heard ? within(heard * 0.35, 2, 3) : "3";
-+  if (level === 4) out.nps = heard ? within(heard * 0.7, 4.5, 7.5) : "6";
-+  if (level === 5) out.nps = heard ? within(heard * 0.95, 5.5, 11) : "8";
++  // Most hits in a full mix aren't the guitar's.
++  if (level === 1) out.nps = heard ? String(Math.max(2, Math.min(3, Math.round(heard * 0.7) / 2))) : "3";
 +  return out;
 +}
 +
@@ -12089,6 +12474,79 @@ index 0000000..07f00b5
 +    at += part.length;
 +  }
 +  return out;
++}
+diff --git a/src/services/songCache.js b/src/services/songCache.js
+new file mode 100644
+index 0000000..2c29494
+--- /dev/null
++++ b/src/services/songCache.js
+@@ -0,0 +1,67 @@
++// What Batch charting read last time, so opening the app again reads only the
++// songs and projects that changed since. Kept in localStorage.
++const STORE = "autochart.batch.cache.v1";
++
++let kept = null;
++function open() {
++  if (kept) return kept;
++  let saved = {};
++  try {
++    saved = JSON.parse(localStorage.getItem(STORE)) || {};
++  } catch {
++    // Read again.
++  }
++  // files: a file's signature -> what was read of it. projects: a project's id
++  // -> what its row shows. rows: the list as it last stood.
++  kept = { files: new Map(saved.files || []), projects: new Map(saved.projects || []), rows: saved.rows || [] };
++  return kept;
++}
++
++// A signature names every file of a song; two numbers stand for it.
++export function short(text) {
++  let a = 0xdeadbeef;
++  let b = 0x41c6ce57;
++  for (let i = 0; i < text.length; i++) {
++    const code = text.charCodeAt(i);
++    a = Math.imul(a ^ code, 2654435761);
++    b = Math.imul(b ^ code, 1597334677);
++  }
++  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
++}
++
++const READ = ["title", "artist", "filled", "ai", "rating", "previewReady", "numbered", "videoBytes"];
++const pick = (from, keys) => Object.fromEntries(keys.filter((key) => from[key] !== undefined).map((key) => [key, from[key]]));
++
++/** What was read of the file with this signature, or null. */
++export const readBefore = (signature) => open().files.get(short(signature)) || null;
++export function keepRead(signature, row) {
++  if (row.error || !row.filled) return;
++  open().files.set(short(signature), pick(row, READ));
++}
++
++/** What a project showed when it last changed at `at`, for a file marked `fileAi`; or null. */
++export function projectBefore(id, at, fileAi) {
++  const found = open().projects.get(id);
++  return found && at && found.at === at && found.file === JSON.stringify(fileAi || null) ? found : null;
++}
++export function keepProject(id, at, fileAi, facts) {
++  if (id && at) open().projects.set(id, { at, file: JSON.stringify(fileAi || null), ...facts });
++}
++
++const SHOWN = ["key", "name", "path", "mp3", "size", "modified", ...READ, "disk", "fileAi", "crowded"];
++/** The list as it last stood, to show while the folders are looked through. */
++export const lastRows = () => open().rows.map((row) => ({ ...row, remembered: true }));
++
++/** Saves it all; `rows` and `projects` still there, the rest is let go. */
++export function saveCache(rows, projectIds) {
++  const cache = open();
++  const files = new Set(rows.map((row) => short(row.signature || "")));
++  for (const key of cache.files.keys()) if (!files.has(key)) cache.files.delete(key);
++  for (const id of cache.projects.keys()) if (!projectIds.has(id)) cache.projects.delete(id);
++  cache.rows = rows.map((row) => ({ ...pick(row, SHOWN), ...(row.card ? { card: { ...row.card, cover: null } } : {}) }));
++  try {
++    localStorage.setItem(STORE, JSON.stringify({ files: [...cache.files], projects: [...cache.projects], rows: cache.rows }));
++  } catch {
++    // Without room for it, everything is read again next time.
++  }
 +}
 diff --git a/src/services/songChanges.js b/src/services/songChanges.js
 new file mode 100644
