@@ -4,6 +4,7 @@
 - Every time you came back to the window, all the buttons locked while the app looked through your song folder. With the folder on Google Drive that took a long time. It now happens in the background and nothing locks.
 - Starting the app opened most of your songs again every time, because 0.4.2 didn't remember songs that have both an MP3 and a chart. It remembers them now, and starts from the last list it had.
 - Closing the app while it's still reading no longer loses what it had read.
+- New MP3s could leave the window blank the next time the app started.
 
 The first start after this update still looks through everything once.
 

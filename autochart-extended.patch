@@ -10766,7 +10766,7 @@ index 0000000..04df0fb
 +.work-songs em { flex: none; font-style: normal; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: rgb(127 127 127 / .2); }
 diff --git a/src/pages/studio/useSoundChecks.js b/src/pages/studio/useSoundChecks.js
 new file mode 100644
-index 0000000..23bcedd
+index 0000000..7f9df99
 --- /dev/null
 +++ b/src/pages/studio/useSoundChecks.js
 @@ -0,0 +1,51 @@
@@ -10817,7 +10817,7 @@ index 0000000..23bcedd
 +      });
 +  });
 +  return {
-+    soundOf: (row) => (row.mp3 && known[row.key]?.[0] === row.signature ? known[row.key][1] : ""),
++    soundOf: (row) => (row.mp3 && known[row.key] && known[row.key][0] === row.signature ? known[row.key][1] : ""),
 +    soundsFine: (row) => keep(row, ""),
 +  };
 +}
@@ -12561,7 +12561,7 @@ index 0000000..07f00b5
 +}
 diff --git a/src/services/songCache.js b/src/services/songCache.js
 new file mode 100644
-index 0000000..85e5dcf
+index 0000000..1d485ab
 --- /dev/null
 +++ b/src/services/songCache.js
 @@ -0,0 +1,76 @@
@@ -12618,9 +12618,9 @@ index 0000000..85e5dcf
 +  if (id && at) open().projects.set(projectKey(id, fileAi), { at, ...facts });
 +}
 +
-+const SHOWN = ["key", "name", "path", "mp3", "size", "modified", ...READ, "disk", "fileAi", "crowded"];
++const SHOWN = ["key", "signature", "name", "path", "mp3", "size", "modified", ...READ, "disk", "fileAi", "crowded"];
 +/** The list as it last stood, to show while the folders are looked through. */
-+export const lastRows = () => open().rows.map((row) => ({ ...row, remembered: true }));
++export const lastRows = () => open().rows.filter((row) => row?.key && row.title && row.filled).map((row) => ({ signature: "", ...row, remembered: true }));
 +
 +const write = (cache) => {
 +  try {
