@@ -1,3 +1,10 @@
+## 0.4.5
+
+**Fixed: every click and scroll freezing the app**
+- Each time the song list was drawn, the app unpacked the saved styles of all your songs again, hundreds of times over. The more songs you'd charted, the longer it froze. They're kept in memory now, so clicks, scrolling, searching and switching pages respond straight away.
+- Fix them is several times faster, and the app stays usable while it runs.
+- Fix them saves its place after each song, so closing the app partway loses nothing.
+
 ## 0.4.4
 
 **Fixed: reading songs took forever**

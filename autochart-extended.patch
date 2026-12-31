@@ -2241,7 +2241,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..ef8239a 100644
+index d91adb4..567dd97 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2249,7 +2249,7 @@ index d91adb4..ef8239a 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.4.4",
++  "version": "0.4.5",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2257,12 +2257,12 @@ index d91adb4..ef8239a 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.4.4",
++      "version": "0.4.5",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..120a7ca 100644
+index 81301b9..7aa55ae 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2271,7 +2271,7 @@ index 81301b9..120a7ca 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.4.4",
++  "version": "0.4.5",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -5224,10 +5224,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..38b8410
+index 0000000..07172c8
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,2309 @@
+@@ -0,0 +1,2326 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import { Tabs } from "./studio/Glyphs.jsx";
@@ -5997,6 +5997,7 @@ index 0000000..38b8410
 +          await updateSongRecord(id, patch);
 +          sent.current.delete(id);
 +          dirty.current.add(id);
++          persist();
 +          await refresh(row.key, id);
 +          fixed += 1;
 +        } catch (error) {
@@ -6113,7 +6114,12 @@ index 0000000..38b8410
 +      .filter((row) => imported.current.has(row.key) && (settled(row) || (!row.mp3 && !wanted(row)) || done.has(imported.current.get(row.key))))
 +      .filter((row) => video || !row.videoBytes)
 +      .map((row) => [imported.current.get(row.key), sentMark(row)]));
-+    const todo = [...ready.keys()].filter((id) => !alreadyThere(rowsRef.current.find((row) => imported.current.get(row.key) === id)));
++    const rowOf = new Map();
++    for (const row of rowsRef.current) {
++      const id = imported.current.get(row.key);
++      if (id && !rowOf.has(id)) rowOf.set(id, row);
++    }
++    const todo = [...ready.keys()].filter((id) => !alreadyThere(rowOf.get(id)));
 +    return { copies, ready, todo };
 +  };
 +  // Changing the charting style makes a sent song due again.
@@ -6818,9 +6824,20 @@ index 0000000..38b8410
 +    }
 +  };
 +
-+  const library = rows.filter((row) => !hasTwin(row) && inLibrary(row));
-+  const fromFolder = rows.filter((row) => !row.mp3 && !inLibrary(row));
-+  const fromMp3 = rows.filter((row) => row.mp3 && !hasTwin(row) && !inLibrary(row));
++  // Worked out once a song each time the list is drawn.
++  const once = (ask) => {
++    const said = new Map();
++    return (row) => {
++      if (!said.has(row)) said.set(row, ask(row));
++      return said.get(row);
++    };
++  };
++  const isTwin = once(hasTwin);
++  const isInLibrary = once(inLibrary);
++  const isSent = once(isExported);
++  const library = rows.filter((row) => !isTwin(row) && isInLibrary(row));
++  const fromFolder = rows.filter((row) => !row.mp3 && !isInLibrary(row));
++  const fromMp3 = rows.filter((row) => row.mp3 && !isTwin(row) && !isInLibrary(row));
 +  const { soundOf, soundsFine } = useSoundChecks(fromMp3, { paused: busy || queue.running });
 +  const newCountNow = [...fromFolder, ...fromMp3].filter((row) => wanted(row)).length;
 +  useEffect(() => { setNewSongs(newCountNow); }, [newCountNow]);
@@ -6844,7 +6861,7 @@ index 0000000..38b8410
 +
 +  if (!active) return null;
 +
-+  const shown = rows.filter((row) => !hasTwin(row));
++  const shown = rows.filter((row) => !isTwin(row));
 +  const before = new Map(shown.map((row) => [row.key, chartedBefore(row)]).filter(([, song]) => song));
 +  // The project's own, else the one its exported copy has.
 +  const ratingOf = (row) => [row, before.get(row.key), finishedSongs.current.get(songName(row.title, row.artist))].map((song) => song?.rating?.guitar).find(Boolean) || 0;
@@ -6859,7 +6876,7 @@ index 0000000..38b8410
 +    if (failed) return t("Charting failed: {reason}", { reason: `${failed.part} ${failed.difficulty}: ${failed.error}` });
 +    const problem = problems[row.key] || "";
 +    // An export that failed and then worked: older versions left the first message up.
-+    return problem && exportFailures().some((start) => problem.startsWith(start)) && isExported(row) ? "" : problem;
++    return problem && exportFailures().some((start) => problem.startsWith(start)) && isSent(row) ? "" : problem;
 +  };
 +  const lyricsOf = (row) => (!before.has(row.key) && row.filled && !row.filled.vocals.expert && !ignored.has(row.key) && problems[lyricsKey(row.key)]) || "";
 +  const detailsOf = (row) => (!before.has(row.key) && problems[detailsKey(row.key)]) || "";
@@ -6917,12 +6934,12 @@ index 0000000..38b8410
 +    const runs = itemFor(row)?.runs || [];
 +    if (runs.length && inThisRun(itemFor(row), queue)) return "busy";
 +    if (helpFor(row)) return "help";
-+    if (finishedFolder && isExported(row)) return before.has(row.key) || !missesParts(row) ? "done" : "part";
++    if (finishedFolder && isSent(row)) return before.has(row.key) || !missesParts(row) ? "done" : "part";
 +    const [kind] = blockerOf(row);
 +    return kind === "ready" ? "ready" : kind === "copy" || kind === "video" ? "help" : "todo";
 +  };
 +  const groups = new Map(shown.map((row) => [row.key, groupOf(row)]));
-+  const stageOf = (row) => (groups.get(row.key) === "ready" ? "charted" : inLibrary(row) ? "game" : "chart");
++  const stageOf = (row) => (groups.get(row.key) === "ready" ? "charted" : isInLibrary(row) ? "game" : "chart");
 +  const stages = new Map(shown.map((row) => [row.key, stageOf(row)]));
 +  const atStage = (id) => shown.filter((row) => stages.get(row.key) === id);
 +  const inRun = (row) => Boolean(itemFor(row)) && inThisRun(itemFor(row), queue);
@@ -6935,7 +6952,7 @@ index 0000000..38b8410
 +  };
 +  const byHand = library.filter((row) => madeBy(row) === "hand");
 +  const words = query.trim().toLowerCase();
-+  const badSound = shown.filter((row) => soundOf(row) && !inLibrary(row));
++  const badSound = shown.filter((row) => soundOf(row) && !isInLibrary(row));
 +  // Songs that are charted already, with spots left.
 +  const gappy = shown.filter((row) => stages.get(row.key) !== "chart" && !row.error && !inRun(row) && spotsIn(row, EVERYTHING).length > 0);
 +  const reasonOf = (row) => {
@@ -10108,10 +10125,10 @@ index 0000000..7836927
 +export { withImportedGuitarTakes } from "../../../shared/finalSlots.js";
 diff --git a/src/pages/studio/houseStyle.js b/src/pages/studio/houseStyle.js
 new file mode 100644
-index 0000000..4eda38f
+index 0000000..3735d91
 --- /dev/null
 +++ b/src/pages/studio/houseStyle.js
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,190 @@
 +// The style new difficulties get in Batch charting and Quick chart.
 +import { DEFAULT_STYLE } from "../../../shared/chartStyle.js";
 +import { levelRange } from "../../services/expertLevel.js";
@@ -10190,10 +10207,30 @@ index 0000000..4eda38f
 +// one changes no song but those charted after. Songs from before this keep
 +// the style there was then.
 +const SONGS_KEY = "autochart.alt.songStyles";
++// Held in memory: with a few hundred songs it's a quarter of a megabyte, and
++// the song list asks for it several times a song each time it's drawn.
++let held = null;
++const keys = new Map();
++globalThis.addEventListener?.("storage", (event) => {
++  if (!event.key || event.key === SONGS_KEY) { held = null; keys.clear(); }
++});
 +function songStyles() {
++  held ||= readSongStyles();
++  return held;
++}
++function saveSongStyles(all) {
++  held = all;
++  keys.clear();
++  try {
++    globalThis.localStorage?.setItem(SONGS_KEY, JSON.stringify(all));
++  } catch {
++    // Not kept between launches.
++  }
++}
++function readSongStyles() {
 +  try {
 +    const saved = JSON.parse(globalThis.localStorage?.getItem(SONGS_KEY) || "null");
-+    if (saved) return saved;
++    if (saved) return { ...saved, songs: saved.songs || {} };
 +    const first = { before: JSON.parse(globalThis.localStorage?.getItem(KEY) || "{}") || {}, songs: {} };
 +    globalThis.localStorage?.setItem(SONGS_KEY, JSON.stringify(first));
 +    return first;
@@ -10205,11 +10242,7 @@ index 0000000..4eda38f
 +  const all = songStyles();
 +  all.songs[songId] = { style, level };
 +  if (all.slots) delete all.slots[songId];
-+  try {
-+    globalThis.localStorage?.setItem(SONGS_KEY, JSON.stringify(all));
-+  } catch {
-+    // Not kept between launches.
-+  }
++  saveSongStyles(all);
 +}
 +/** Styles of difficulties charted later than the rest of a song: { "guitar|expert": style }. */
 +export const slotStyles = (songId) => songStyles().slots?.[songId] || {};
@@ -10217,11 +10250,7 @@ index 0000000..4eda38f
 +export function setSlotStyles(songId, slots, style) {
 +  const all = songStyles();
 +  all.slots = { ...all.slots, [songId]: { ...all.slots?.[songId], ...Object.fromEntries(slots.map((slot) => [slot, style])) } };
-+  try {
-+    globalThis.localStorage?.setItem(SONGS_KEY, JSON.stringify(all));
-+  } catch {
-+    // Not kept between launches.
-+  }
++  saveSongStyles(all);
 +}
 +export const hasSongStyle = (songId) => Boolean(songStyles().songs[songId]);
 +export function songStyle(songId) {
@@ -10264,9 +10293,11 @@ index 0000000..4eda38f
 +
 +/** A song's style in short: "" while nothing is changed. */
 +export function styleKeyOf(songId) {
-+  const style = songStyle(songId);
-+  const plain = Object.keys(DEFAULT_STYLE).every((key) => style[key] === DEFAULT_STYLE[key]);
-+  const key = plain ? "" : JSON.stringify(style);
++  if (!keys.has(songId)) {
++    const style = songStyle(songId);
++    keys.set(songId, Object.keys(DEFAULT_STYLE).every((key) => style[key] === DEFAULT_STYLE[key]) ? "" : JSON.stringify(style));
++  }
++  const key = keys.get(songId);
 +  return lowerFromExpert() ? key : `${key} audio`;
 +}
 +
@@ -11069,10 +11100,10 @@ index 0000000..1c4f7ee
 +}
 diff --git a/src/services/batchExported.js b/src/services/batchExported.js
 new file mode 100644
-index 0000000..a61a02e
+index 0000000..bd29972
 --- /dev/null
 +++ b/src/services/batchExported.js
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,98 @@
 +// Whether a song is already on disk as it would be exported: in the originals
 +// when they're being replaced, otherwise in the finished folder.
 +import { listSongs, readSong } from "./batchScan.js";
@@ -11081,7 +11112,18 @@ index 0000000..a61a02e
 +const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
 +const CACHE = "autochart.batch.finished.v4";
 +
-+export const songName = (title, artist) => `${title}|${artist}`.toLowerCase().replace(/[^\p{L}\p{N}|]+/gu, "");
++// Kept: the song list compares every song with every other one.
++const names = new Map();
++export const songName = (title, artist) => {
++  const text = `${title}|${artist}`;
++  let name = names.get(text);
++  if (name === undefined) {
++    if (names.size > 20000) names.clear();
++    name = text.toLowerCase().replace(/[^\p{L}\p{N}|]+/gu, "");
++    names.set(text, name);
++  }
++  return name;
++};
 +
 +const letters = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 +// "Song (feat. X) [Official Video]" is still "Song".
