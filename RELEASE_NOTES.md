@@ -1,3 +1,10 @@
+## 0.4.4
+
+**Fixed: reading songs took forever**
+- Google Drive keeps a hidden file in every song folder and changes its date each time Drive starts. The app took that as every song having changed, and read them all again. It ignores that file now.
+- What the app has already read is kept, so this update doesn't read everything again.
+- New and changed songs are read several at a time, in the background, while you use the app.
+
 ## 0.4.3
 
 **Fixed: the app freezing**

@@ -102,10 +102,10 @@ index 9d82732..48297c3 100644
    const keepNames = () => [file()?.name, image()?.name].filter(Boolean);
 diff --git a/electron/batchFolder.cjs b/electron/batchFolder.cjs
 new file mode 100644
-index 0000000..bacc5e3
+index 0000000..2a5a81d
 --- /dev/null
 +++ b/electron/batchFolder.cjs
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,137 @@
 +// Batch charting's folders (songs, MP3s, finished songs): remembered between launches, listed and read
 +// for the renderer. Only files inside the chosen folder can be read.
 +const fs = require("fs/promises");
@@ -113,6 +113,9 @@ index 0000000..bacc5e3
 +const { songOnly } = require("./replaceOriginal.cjs");
 +
 +const SONG_FILE = /\.(sng|chart|mid|midi|ini|ogg|opus|mp3|wav|flac|m4a|aac|png|jpe?g|mp4|webm)$/i;
++// Windows and Google Drive keep one in each folder, with a new date each time
++// Drive starts: counted as a song's file, every song looked changed.
++const NOT_A_SONGS = /^desktop\.ini$/i;
 +const MAX_DEPTH = 8;
 +// A song's background video, by the name the games look for.
 +const VIDEO_FILE = /^video\.(mp4|m4v|mov|webm|ogv|mkv)$/i;
@@ -150,7 +153,7 @@ index 0000000..bacc5e3
 +      const next = relative ? `${relative}/${entry.name}` : entry.name;
 +      if (entry.isDirectory() && depth < MAX_DEPTH) {
 +        await walk(root, next, depth + 1, out).catch(() => {});
-+      } else if (entry.isFile() && SONG_FILE.test(entry.name)) {
++      } else if (entry.isFile() && SONG_FILE.test(entry.name) && !NOT_A_SONGS.test(entry.name)) {
 +        const info = await fs.stat(path.join(root, next)).catch(() => null);
 +        if (info) out.push({ path: next, size: info.size, mtime: Math.round(info.mtimeMs) });
 +      }
@@ -191,7 +194,8 @@ index 0000000..bacc5e3
 +    if (!root) return null;
 +    try {
 +      const saved = JSON.parse(await fs.readFile(listingFile(), "utf8"));
-+      return saved.folder === root && saved.files.length ? { name: path.basename(root), files: saved.files } : null;
++      return saved.folder === root && saved.files.length
++        ? { name: path.basename(root), files: saved.files.filter((file) => !NOT_A_SONGS.test(path.posix.basename(file.path))) } : null;
 +    } catch {
 +      return null;
 +    }
@@ -924,10 +928,16 @@ index fb1c1cf..e31a8d3 100644
  
    return { request };
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..de6a895 100644
+index b628015..da517ae 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
-@@ -14,6 +14,7 @@ const settingsStore = require("./settingsStore.cjs");
+@@ -1,3 +1,5 @@
++// Reading songs from Google Drive is mostly waiting: more of it at once.
++process.env.UV_THREADPOOL_SIZE = process.env.UV_THREADPOOL_SIZE || "12";
+ const { app, BrowserWindow, Menu, ipcMain, dialog, powerSaveBlocker, protocol, screen, shell } = require("electron");
+ const { installWindowFit } = require("./windowFit.cjs");
+ const { holdCloseForSaves, registerCloseGuardIpc } = require("./closeGuard.cjs");
+@@ -14,6 +16,7 @@ const settingsStore = require("./settingsStore.cjs");
  const assetInstaller = require("./assetInstaller.cjs");
  const runtimeSelection = require("./runtimeSelection.cjs");
  const { createHostContext } = require("./hostContext.cjs");
@@ -935,7 +945,7 @@ index b628015..de6a895 100644
  const cacheOwnership = require("./cacheOwnership.cjs");
  const { migrateLegacyCache } = require("./cacheMigration.cjs");
  const { FileCapabilityRegistry } = require("./fileCapabilities.cjs");
-@@ -21,6 +22,7 @@ const { resolveLibrarySavePayload } = require("./libraryPayload.cjs");
+@@ -21,6 +24,7 @@ const { resolveLibrarySavePayload } = require("./libraryPayload.cjs");
  const { mixStemFiles, MAX_MIX_SOURCES } = require("./stemExport.cjs");
  const rbImport = require("./rbImport.cjs");
  const rbExport = require("./rbExport.cjs");
@@ -943,7 +953,7 @@ index b628015..de6a895 100644
  const { prepareVideoPreview, getVideoPreviewSource, cancelPreviewsUnderPath } = require("./videoPreview.cjs");
  const {
    MEDIA_SCHEME,
-@@ -42,6 +44,13 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
+@@ -42,6 +46,13 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
  const appUpdatesModule = require("./appUpdates.cjs");
  const usageCountsModule = require("./usageCounts.cjs");
  const feedbackModule = require("./feedback.cjs");
@@ -957,7 +967,7 @@ index b628015..de6a895 100644
  const { createLyricsLookup } = require("./lyricsLookup.cjs");
  const { registerVideoExportIpc } = require("./videoExport.cjs");
  const fileCapabilities = new FileCapabilityRegistry();
-@@ -90,7 +99,7 @@ function enableNativeWayland() {
+@@ -90,7 +101,7 @@ function enableNativeWayland() {
  
  enableNativeWayland();
  
@@ -966,7 +976,7 @@ index b628015..de6a895 100644
  const userDataOverride = releaseSmokePaths?.userData || process.env.AUTOCHART_USER_DATA;
  if (userDataOverride) {
    const override = path.resolve(userDataOverride);
-@@ -269,6 +278,7 @@ const hostContext = createHostContext({
+@@ -269,6 +280,7 @@ const hostContext = createHostContext({
    localAppDataPath: () => releaseSmokePaths?.localAppData || "",
    xdgCachePath: () => releaseSmokePaths ? path.join(releaseSmokePaths.root, "xdg-cache") : "",
    xdgDataPath: () => releaseSmokePaths ? path.join(releaseSmokePaths.root, "xdg-data") : "",
@@ -974,7 +984,7 @@ index b628015..de6a895 100644
  });
  const userDataPath = hostContext.userDataPath;
  const resolveDefaultSettings = hostContext.resolveDefaultSettings;
-@@ -535,8 +545,10 @@ const updatePreview = !app.isPackaged && process.env.AUTOCHART_UPDATE_PREVIEW ==
+@@ -535,8 +547,10 @@ const updatePreview = !app.isPackaged && process.env.AUTOCHART_UPDATE_PREVIEW ==
      arch: process.arch,
    })
    : null;
@@ -986,7 +996,7 @@ index b628015..de6a895 100644
  
  function sendUpdateState(state) {
    for (const win of BrowserWindow.getAllWindows()) {
-@@ -551,7 +563,12 @@ function startAppUpdates() {
+@@ -551,7 +565,12 @@ function startAppUpdates() {
      target: `${process.platform}-${process.arch}`,
      installMode: appUpdatesModule.detectInstallMode({ packaged: app.isPackaged, platform: process.platform }),
      ...(updateFeedOverride ? { feedUrl: updateFeedOverride } : {}),
@@ -1000,7 +1010,7 @@ index b628015..de6a895 100644
      downloadFile: assetInstaller.downloadFile,
      readSettings: readAppSettings,
      onChange: sendUpdateState,
-@@ -840,6 +857,107 @@ function registerIpcHandlers() {
+@@ -840,6 +859,107 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -1108,7 +1118,7 @@ index b628015..de6a895 100644
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1305,7 +1423,7 @@ function registerIpcHandlers() {
+@@ -1305,7 +1425,7 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(selectedRoot);
@@ -1117,7 +1127,7 @@ index b628015..de6a895 100644
      } catch (err) {
        throw await annotateWriteFailure(err, dest);
      }
-@@ -1333,6 +1451,50 @@ function registerIpcHandlers() {
+@@ -1333,6 +1453,50 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
@@ -1168,7 +1178,7 @@ index b628015..de6a895 100644
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1375,10 +1537,12 @@ function registerIpcHandlers() {
+@@ -1375,10 +1539,12 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(exportGrant.folder);
@@ -1182,7 +1192,7 @@ index b628015..de6a895 100644
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1426,12 +1590,28 @@ function registerIpcHandlers() {
+@@ -1426,12 +1592,28 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(settings.cloneHeroLibraryFolder);
@@ -1213,7 +1223,7 @@ index b628015..de6a895 100644
      } catch (err) {
        throw await annotateWriteFailure(err, settings.cloneHeroLibraryFolder);
      }
-@@ -1549,7 +1729,13 @@ function registerIpcHandlers() {
+@@ -1549,7 +1731,13 @@ function registerIpcHandlers() {
        async ({ enginePayload, settings }) => {
          const result = await engineManager.generateChart(userDataPath(), event.sender, enginePayload, { settings });
          if (result.status !== "completed") return { jobId: result.jobId, status: result.status };
@@ -1228,7 +1238,7 @@ index b628015..de6a895 100644
        }
      )
    );
-@@ -1703,7 +1889,7 @@ function createWindow() {
+@@ -1703,7 +1891,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -1237,7 +1247,7 @@ index b628015..de6a895 100644
      ...(iconPath ? { icon: iconPath } : {}),
      // Match the app's dark window plane so there's no white flash before the
      // renderer paints; reveal the window only once it has content.
-@@ -1770,6 +1956,7 @@ function registerMediaProtocol() {
+@@ -1770,6 +1958,7 @@ function registerMediaProtocol() {
      MEDIA_SCHEME,
      createMediaProtocolHandler({
        getPreviewSource: getVideoPreviewSource,
@@ -2231,7 +2241,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..bfb02d4 100644
+index d91adb4..ef8239a 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2239,7 +2249,7 @@ index d91adb4..bfb02d4 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.4.3",
++  "version": "0.4.4",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2247,12 +2257,12 @@ index d91adb4..bfb02d4 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.4.3",
++      "version": "0.4.4",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..5b277c5 100644
+index 81301b9..120a7ca 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2261,7 +2271,7 @@ index 81301b9..5b277c5 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.4.3",
++  "version": "0.4.4",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -5214,10 +5224,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..e852039
+index 0000000..38b8410
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,2291 @@
+@@ -0,0 +1,2309 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import { Tabs } from "./studio/Glyphs.jsx";
@@ -5238,7 +5248,7 @@ index 0000000..e852039
 +import SongCover from "../components/SongCover.jsx";
 +import { getListening, stopListening, subscribeListening, toggleListening } from "../services/listen.js";
 +import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
-+import { keepProject, keepRead, lastRows, projectBefore, readBefore, saveCache, saveProgress } from "../services/songCache.js";
++import { withoutDesktopIni, keepProject, keepRead, lastRows, projectBefore, readBefore, saveCache, saveProgress } from "../services/songCache.js";
 +import { calmDown, isCrowded } from "../services/calmCharts.js";
 +import { completeDetails, importMp3 } from "../services/mp3Import.js";
 +import { covers, findCharted, indexCharted, readFinished, songName } from "../services/batchExported.js";
@@ -5540,7 +5550,7 @@ index 0000000..e852039
 +  const imported = useRef(new Map(saved.imported));
 +  const doneCounts = useRef(new Map());
 +  // What has gone to the finished folder: song id or source key -> what it held.
-+  const sent = useRef(new Map(saved.sent));
++  const sent = useRef(new Map(saved.sent.map(([key, value]) => [key, typeof value === "string" ? withoutDesktopIni(value) : value])));
 +  // Projects edited since they were exported.
 +  const dirty = useRef(new Set(saved.dirty));
 +  // What each exported project held, to notice changes: id -> { mark, at }.
@@ -5746,7 +5756,25 @@ index 0000000..e852039
 +        if (now - told > 400) { told = now; setStatus(text); }
 +        if (now - savedAt > 8000) { savedAt = now; saveProgress(); }
 +      };
-+      for (const [index, entry] of entries.entries()) {
++      // The ones to read, a few at a time: from Google Drive each can take seconds.
++      const unread = entries.filter((entry) => before.get(entry.key)?.signature !== entry.signature && !readBefore(entry)
++        && !(quiet && !entry.mp3 && arriving.current.get(entry.key) !== entry.signature));
++      const reading = new Map();
++      if (bridge === real || unread.length > entries.length / 2) {
++        let read = 0;
++        const waiting = [...unread];
++        const work = async () => {
++          for (let entry = waiting.shift(); entry; entry = waiting.shift()) {
++            const row = await (entry.mp3 ? readMp3 : readSong)(entry);
++            keepRead(entry.signature, row);
++            reading.set(entry.key, row);
++            read += 1;
++            report(t("Reading {number} of {total}…", { number: read, total: unread.length }));
++          }
++        };
++        await Promise.all(Array.from({ length: 6 }, work));
++      }
++      for (const entry of entries) {
 +        const old = before.get(entry.key);
 +        // One that just turned up may still be syncing: it waits until two
 +        // looks in a row find it the same.
@@ -5761,10 +5789,10 @@ index 0000000..e852039
 +          next.push({ ...old, isNew: false });
 +          continue;
 +        }
-+        const known = readBefore(entry.signature);
-+        if (!known) report(t("Reading {number} of {total}…", { number: index + 1, total: entries.length }));
-+        const row = { ...(known ? { ...entry, ...known } : await (entry.mp3 ? readMp3 : readSong)(entry)), isNew: before.size > 0 && !old };
-+        if (!known) keepRead(entry.signature, row);
++        const known = readBefore(entry);
++        // To start with, the songs it knows are enough; the rest are read after.
++        if (!known && !reading.has(entry.key)) continue;
++        const row = { ...(known ? { ...entry, ...known } : reading.get(entry.key)), isNew: before.size > 0 && !old };
 +        // What the file itself has; `filled` later follows the project.
 +        if (!entry.mp3) row.disk = row.filled;
 +        row.fileAi = row.ai;
@@ -12561,10 +12589,10 @@ index 0000000..07f00b5
 +}
 diff --git a/src/services/songCache.js b/src/services/songCache.js
 new file mode 100644
-index 0000000..1d485ab
+index 0000000..343bdb6
 --- /dev/null
 +++ b/src/services/songCache.js
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,94 @@
 +// What Batch charting read last time, so opening the app again reads only the
 +// songs and projects that changed since. Kept in localStorage.
 +const STORE = "autochart.batch.cache.v1";
@@ -12600,8 +12628,26 @@ index 0000000..1d485ab
 +const READ = ["title", "artist", "filled", "ai", "rating", "previewReady", "numbered", "videoBytes"];
 +const pick = (from, keys) => Object.fromEntries(keys.filter((key) => from[key] !== undefined).map((key) => [key, from[key]]));
 +
-+/** What was read of the file with this signature, or null. */
-+export const readBefore = (signature) => open().files.get(short(signature)) || null;
++/** A signature from before 0.4.4, without Google Drive's own file in the folder. */
++export const withoutDesktopIni = (signature) => String(signature || "").split("|").filter((file) => !/(^|\/)desktop\.ini:\d+:\d+$/i.test(file)).join("|");
++
++/** What was read of this song or MP3 while its files were as they are now, or null. */
++export function readBefore(entry) {
++  const cache = open();
++  const found = cache.files.get(short(entry.signature));
++  if (found) return found;
++  // Kept by an older version: under a signature with that file in it, or (0.4.2)
++  // with only the size of the folder, that file's few hundred bytes included.
++  const row = cache.rows.find((item) => item.key === entry.key);
++  if (!row?.filled) return null;
++  const same = row.signature
++    ? withoutDesktopIni(row.signature) === entry.signature
++    : row.size - entry.size >= 0 && row.size - entry.size < 1024 && entry.modified <= row.modified;
++  if (!same) return null;
++  const read = { ...pick(row, READ), filled: row.disk || row.filled, ai: row.fileAi };
++  cache.files.set(short(entry.signature), read);
++  return read;
++}
 +export function keepRead(signature, row) {
 +  if (row.error || !row.filled) return;
 +  open().files.set(short(signature), pick(row, READ));
