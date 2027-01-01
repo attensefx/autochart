@@ -153,10 +153,10 @@ index 35119ba..4ae5f98 100644
    fs::remove(folder / L"charts", ec);  // only when empty
 diff --git a/modules/guitar_hero/game_extras.h b/modules/guitar_hero/game_extras.h
 new file mode 100644
-index 0000000..7984521
+index 0000000..f2e077c
 --- /dev/null
 +++ b/modules/guitar_hero/game_extras.h
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,504 @@
 +// What this edited launcher changes in the game's scripts (not part of the official one), in one pack of the Mods folder
 +// made from the player's own qb.pab and qs.pak; the game's files are not touched. On and off in Mods > Packs.
 +//
@@ -210,16 +210,18 @@ index 0000000..7984521
 +namespace fs = std::filesystem;
 +constexpr const char* kPack = "fast-song-list";  // the pack's first name: whoever switched it off keeps it off
 +constexpr const char* kOldPack = "song-list-skip-ten";
-+constexpr const char* kVersion = "2";
++constexpr const char* kVersion = "3";
 +
 +// The packed bytes as the game's scripts are stored (Okumura's LZSS: 12 bits back from a window that starts at 0xFEE,
-+// 3 to 18 long, a flag bit 1 for a byte as it is), the fewest there can be.
-+inline Bytes Pack(std::span<const uint8_t> in) {
++// 3 to 18 long, a flag bit 1 for a byte as it is), the fewest there can be; the first `loose` bytes as they are, for a
++// script that must come out longer.
++inline Bytes Pack(std::span<const uint8_t> in, size_t loose = 0) {
 +  const size_t n = in.size();
 +  std::vector<uint32_t> cost(n + 1, 0);
 +  std::vector<uint16_t> length(n, 1), back(n, 0);
 +  for (size_t i = n; i-- > 0;) {
 +    cost[i] = cost[i + 1] + 9;
++    if (i < loose) continue;
 +    size_t best = 0, from = 0;
 +    for (size_t d = 1; d <= std::min<size_t>(i, 4095 - 18); ++d) {
 +      size_t l = 0;
@@ -263,7 +265,7 @@ index 0000000..7984521
 +      std::vector<size_t> places;
 +      const auto items = ghqb::QbItems(std::span<const uint8_t>(pab_).subspan(from, size), gh::BE32(index, at + 16));
 +      for (size_t i = 0; i < items.size(); ++i) {
-+        items_.push_back({items[i].key, items[i].type, items[i].word, from, items[i].at, i + 1 < items.size() ? items[i + 1].at : size});
++        items_.push_back({items[i].key, items[i].type, items[i].word, from, items[i].at, i + 1 < items.size() ? items[i + 1].at : std::min<size_t>(size, gh::BE32(pab_, from + 4))});
 +      }
 +    }
 +  }
@@ -286,16 +288,25 @@ index 0000000..7984521
 +    Bytes body;
 +    std::string error;
 +    if (!qb::Compile(text, body, &error)) throw std::runtime_error(Hex(key) + ": " + error);
++    if (body.empty() || body.back() != 0x24) throw std::runtime_error(Hex(key) + ": no end");  // the game runs past it
 +    const size_t at = it.file + it.word;
 +    const size_t room = it.file + it.next - (at + 12);
 +    Bytes packed = Pack(body);
 +    if (packed.size() >= body.size()) packed = body;
 +    else if (qb::Lzss(packed, body.size()) != body) throw std::runtime_error(Hex(key) + ": packed wrong");
++    // A gap of 4 to 16 bytes cannot be told to the game (Close): the script is packed a little worse.
++    for (size_t loose = 1; loose < body.size() && packed.size() < room; ++loose) {
++      const size_t gap = room - Round(packed.size());
++      if (gap == 0 || gap >= 0x14) break;
++      const Bytes other = Pack(body, loose);
++      if (other.size() < body.size() && other.size() <= room) packed = other;
++    }
 +    if (packed.size() > room) throw std::runtime_error(Hex(key) + ": no room, " + std::to_string(packed.size()) + " of " + std::to_string(room));
 +    gh::PutBE32(pab_, at + 4, uint32_t(body.size()));
 +    gh::PutBE32(pab_, at + 8, uint32_t(packed.size()));
 +    std::fill_n(pab_.begin() + ptrdiff_t(at + 12), room, uint8_t(0));
 +    std::copy(packed.begin(), packed.end(), pab_.begin() + ptrdiff_t(at + 12));
++    Close(it, at + 12 + Round(packed.size()));
 +  }
 +  // An array of structs made an array of names, in the room it had: as many as fit, which is given back.
 +  size_t Names(uint32_t key, const std::vector<uint32_t>& names) {
@@ -308,10 +319,31 @@ index 0000000..7984521
 +    gh::PutBE32(pab_, at + 4, uint32_t(count));
 +    gh::PutBE32(pab_, at + 8, uint32_t(it.word + 12));
 +    for (size_t i = 0; i < count; ++i) gh::PutBE32(pab_, at + 12 + i * 4, names[i]);
++    Close(it, at + 12 + count * 4);
 +    return count;
 +  }
 +
++  // The game reads a file's items one after another, the next one where the last one's data ends; it looks for none.
++  void Check() const {
++    for (const Item& it : items_) {
++      const size_t at = it.file + it.word;
++      size_t end = 0;
++      if (it.type == 2) end = it.file + it.at + 0x14;
++      else if (it.type == 7) end = at + 12 + Round(gh::BE32(pab_, at + 8));
++      else if (it.type == 0x0C && gh::BE32(pab_, at) == 0x00010D00) end = at + (gh::BE32(pab_, at + 4) > 1 ? 12 : 8) + size_t(gh::BE32(pab_, at + 4)) * 4;
++      else continue;
++      for (const Gap& gap : gaps_) {
++        if (gap.from == end) end = gap.to;
++      }
++      if (end != it.file + it.next) throw std::runtime_error(Hex(it.key) + " does not end where the next one starts");
++    }
++  }
++
 + private:
++  struct Gap {
++    size_t from, to;
++  };
++  static size_t Round(size_t n) { return (n + 3) & ~size_t(3); }
 +  struct Item {
 +    uint32_t key;
 +    uint8_t type;
@@ -324,6 +356,24 @@ index 0000000..7984521
 +    return text;
 +  }
 +  std::span<const uint8_t> File(const Item& it) const { return std::span<const uint8_t>(pab_).subspan(it.file); }
++  // What is left between an item's data and the next item made an item of its own, a text nobody reads.
++  void Close(const Item& it, size_t from) {
++    const size_t to = it.file + it.next;
++    if (from == to) return;
++    if (from > to || to - from < 0x14 || (to - from) % 4) throw std::runtime_error(Hex(it.key) + ": a gap of " + std::to_string(int64_t(to) - int64_t(from)));
++    const std::string name = "launcher_gap_" + Hex(it.key);
++    const bool text = to - from > 0x14;
++    gh::PutBE32(pab_, from, text ? 0x00200300 : 0x00200100);
++    gh::PutBE32(pab_, from + 4, gh::Key(name));
++    gh::PutBE32(pab_, from + 8, gh::BE32(pab_, it.file + it.at + 8));
++    gh::PutBE32(pab_, from + 12, text ? uint32_t(from + 0x14 - it.file) : 0);
++    gh::PutBE32(pab_, from + 16, 0);
++    if (text) {
++      std::fill(pab_.begin() + ptrdiff_t(from + 0x14), pab_.begin() + ptrdiff_t(to - 1), uint8_t(' '));
++      pab_[to - 1] = 0;
++    }
++    gaps_.push_back({from, to});
++  }
 +  const Item& Find(uint32_t key, uint8_t type) const {
 +    const Item* found = nullptr;
 +    for (const Item& it : items_) {
@@ -336,6 +386,7 @@ index 0000000..7984521
 +  }
 +  Bytes pab_;
 +  std::vector<Item> items_;
++  std::vector<Gap> gaps_;
 +};
 +
 +struct NoRoom : std::runtime_error {
@@ -392,7 +443,7 @@ index 0000000..7984521
 +#B0A221FB #D301FFDD = #A4B8D2EF #7CF0A08A = 5 immediate = <immediate>
 +#D2BE82F7 { #4A0087AE = { vol = ( $#097DD9D9 . #4A0087AE . vol ) } time = 1 }
 +#401B4BC3
-+)qb";
++endscript)qb";
 +
 +// What was the script of one stream: the songs, one after another. Called, not spawned: what ends the loop ends it.
 +constexpr std::string_view kMenuSongs = R"qb(
@@ -415,7 +466,7 @@ index 0000000..7984521
 +endif
 +Wait struct{1,second}
 +repeat
-+)qb";
++endscript)qb";
 +
 +// What was the script of the menu's streams: the guest's own save gets the progress.
 +constexpr std::string_view kGuestProgress = R"qb(
@@ -453,7 +504,7 @@ index 0000000..7984521
 +repeat <array_size>
 +<i> = ( <i> + 1 )
 +repeat <n>
-+)qb";
++endscript)qb";
 +
 +inline Bytes ChangeScripts(const Bytes& packed_index, const Bytes& packed_pab, const std::vector<uint32_t>& songs) {
 +  Scripts s(packed_index, packed_pab);
@@ -514,6 +565,7 @@ index 0000000..7984521
 +  item.insert(at + choose.size() - 6, mark);
 +  s.Write(0x9032847B, item);
 +
++  s.Check();
 +  return Repack(packed_pab, s.pab());
 +}
 +
@@ -572,7 +624,7 @@ index 0000000..7984521
 +  for (const auto& [name, data] : texts) goals::Save(to / name, data.data(), data.size());
 +  const bool first = !fs::exists(pack / "mod.toml");
 +  const std::string about =
-+      "format = 1\nid = \"fast-song-list\"\nname = \"Launcher extras\"\nversion = \"2\"\nauthor = \"Made by this launcher\"\n"
++      "format = 1\nid = \"fast-song-list\"\nname = \"Launcher extras\"\nversion = \"3\"\nauthor = \"Made by this launcher\"\n"
 +      "description = \"Your songs as menu music, NEW! on new songs, Quest progress for guests, and a faster song list.\"\n"
 +      "title_id = \"41560883\"\n";
 +  goals::Save(pack / "mod.toml", about.data(), about.size());
@@ -1784,3 +1836,273 @@ index 0000000..b18f0a6
 +}
 +
 +}  // namespace launcher::rating
+diff --git a/src/core/main.cpp b/src/core/main.cpp
+index 0521321..1e9046b 100644
+--- a/src/core/main.cpp
++++ b/src/core/main.cpp
+@@ -53,6 +53,7 @@
+ #include "launcher_log.h"
+ #include "launcher_version.h"
+ #include "prepare.h"
++#include "stutter_log.h"
+ #include "ui/backdrop.h"
+ #include "ui/gfx.h"
+ #include "ui/keyboard.h"
+@@ -520,6 +521,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+   launcher::OpenControllers();
+   LogGamepads("at the start");
+   GameProcess game;
++  launcher::stutters::Watch stutters;  // stops before `game` closes
+   uint64_t game_started_at = 0;  // SDL_GetTicks()
+   uint64_t returned_at = 0;      // SDL_GetTicks() when the launcher came back from the game
+   bool log_first_input = false;  // the first input after the game, and whether the window had the focus
+@@ -578,6 +580,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+       launcher::Log("Play: starting %s%s", launcher::LogText(exe.wstring()).c_str(),
+                     launcher::LogText(game_arguments).c_str());
+       if (found && game.Start(exe, launcher::GameCommandLine(exe) + game_arguments)) {
++        stutters.Start(game.handle(), game.id(), exe.parent_path() / L"logs" / L"stutters.txt");
+         launcher::Log("the game runs (process %u)", game.id());
+         game_started_at = SDL_GetTicks();
+         app.GameStarted();
+@@ -611,6 +614,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+         start_cancelled = false;
+         launcher::Log("the game exited (code 0x%08X) after %.1f s", exit_code,
+                       double(SDL_GetTicks() - game_started_at) / 1000.0);
++        stutters.Stop();
+         game.Close();
+         launcher::ChooseGameInputReports();
+         SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+diff --git a/src/core/stutter_log.h b/src/core/stutter_log.h
+new file mode 100644
+index 0000000..fc54e64
+--- /dev/null
++++ b/src/core/stutter_log.h
+@@ -0,0 +1,228 @@
++// Where the game stands still when a song hitches (not part of the official launcher): logs\stutters.txt.
++//
++// While the game runs, the song's clock in its memory (a double at 0x82993A58 of the guest, one step a frame of the main
++// thread) is read every 2 ms. When it ran for a second and then stands for 28 ms, the game's threads are looked at: the
++// place each one is at and the calls below it, by module and offset. What goes on again within half a second is written
++// down; a pause or a song's end is not. The game is only read, and a thread stopped for the microseconds that takes.
++#pragma once
++
++#include <windows.h>
++#include <psapi.h>
++#include <tlhelp32.h>
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <filesystem>
++#include <string>
++#include <thread>
++#include <utility>
++#include <vector>
++
++namespace launcher::stutters {
++
++class Watch {
++ public:
++  ~Watch() { Stop(); }
++  void Start(HANDLE process, DWORD id, const std::filesystem::path& file) {
++    Stop();
++    HANDLE own = nullptr;
++    if (!DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &own, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
++    stop_ = false;
++    thread_ = std::thread([this, own, id, file] {
++      Run(own, id, file);
++      CloseHandle(own);
++    });
++  }
++  void Stop() {
++    stop_ = true;
++    if (thread_.joinable()) thread_.join();
++  }
++
++ private:
++  using Clock = std::chrono::steady_clock;
++  static constexpr uint64_t kGuest = 0x100000000ull, kSongClock = 0x82993A58, kBlanks = 0x8298C1E0;
++  struct Module {
++    uint64_t from, to;
++    std::string name;
++  };
++
++  static uint64_t Word(HANDLE process, uint64_t guest) {
++    uint64_t value = 0;
++    SIZE_T got = 0;
++    if (!ReadProcessMemory(process, reinterpret_cast<const void*>(kGuest + guest), &value, 8, &got) || got != 8) return 0;
++    return _byteswap_uint64(value);
++  }
++  static double Milliseconds(Clock::time_point from, Clock::time_point to) { return std::chrono::duration<double, std::milli>(to - from).count(); }
++
++  static std::vector<Module> Modules(HANDLE process) {
++    std::vector<Module> out;
++    HMODULE list[512];
++    DWORD bytes = 0;
++    if (!EnumProcessModulesEx(process, list, sizeof list, &bytes, LIST_MODULES_64BIT)) return out;
++    for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 512; ++i) {
++      MODULEINFO info;
++      char name[MAX_PATH] = {};
++      if (!GetModuleInformation(process, list[i], &info, sizeof info)) continue;
++      GetModuleBaseNameA(process, list[i], name, MAX_PATH);
++      const uint64_t from = uint64_t(info.lpBaseOfDll);
++      out.push_back({from, from + info.SizeOfImage, name});
++    }
++    return out;
++  }
++  static std::string Place(const std::vector<Module>& modules, uint64_t at) {
++    for (const Module& m : modules) {
++      if (at < m.from || at >= m.to) continue;
++      char text[160];
++      std::snprintf(text, sizeof text, "%s+%llx", m.name.c_str(), static_cast<unsigned long long>(at - m.from));
++      return text;
++    }
++    return {};
++  }
++  static std::vector<DWORD> Threads(DWORD id) {
++    std::vector<DWORD> out;
++    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
++    if (all == INVALID_HANDLE_VALUE) return out;
++    THREADENTRY32 entry = {sizeof entry};
++    for (BOOL more = Thread32First(all, &entry); more; more = Thread32Next(all, &entry)) {
++      if (entry.th32OwnerProcessID == id) out.push_back(entry.th32ThreadID);
++    }
++    CloseHandle(all);
++    return out;
++  }
++  static std::string Name(HANDLE thread) {
++    PWSTR wide = nullptr;
++    if (FAILED(GetThreadDescription(thread, &wide)) || !wide) return {};
++    std::string text;
++    for (PWSTR c = wide; *c; ++c) text += *c < 128 ? char(*c) : '?';
++    LocalFree(wide);
++    return text;
++  }
++
++  struct Seen {
++    double after;
++    uint64_t ip = 0;
++    std::vector<uint64_t> stack;
++    CONTEXT registers = {};
++  };
++  // A thread's place and the top of its stack.
++  static bool Look(HANDLE process, HANDLE thread, size_t words, Seen& seen) {
++    if (SuspendThread(thread) == DWORD(-1)) return false;
++    seen.registers.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
++    const bool ok = GetThreadContext(thread, &seen.registers) != 0;
++    if (ok) {
++      seen.ip = seen.registers.Rip;
++      seen.stack.resize(words);
++      SIZE_T got = 0;
++      if (!ReadProcessMemory(process, reinterpret_cast<const void*>(seen.registers.Rsp), seen.stack.data(), words * 8, &got)) got = 0;
++      seen.stack.resize(got / 8);
++    }
++    ResumeThread(thread);
++    return ok;
++  }
++  static std::string Told(const std::vector<Module>& modules, const Seen& seen, size_t most) {
++    std::string text = Place(modules, seen.ip);
++    size_t count = 0;
++    for (const uint64_t word : seen.stack) {
++      const std::string place = Place(modules, word);
++      if (place.empty()) continue;
++      text += " < " + place;
++      if (++count == most) break;
++    }
++    return text;
++  }
++
++  void Run(HANDLE process, DWORD id, const std::filesystem::path& file) {
++    struct Open {
++      HANDLE handle;
++      DWORD id;
++      std::string name;
++      Seen seen;
++      bool looked;
++    };
++    std::vector<Module> modules;
++    std::vector<Open> threads;
++    uint64_t last = 0;
++    Clock::time_point changed = Clock::now(), since = changed;
++    int steps = 0, written = 0;
++    bool first = true;
++    std::error_code none;
++    while (!stop_ && WaitForSingleObject(process, 2) == WAIT_TIMEOUT) {
++      const uint64_t now_bits = Word(process, kSongClock);
++      const Clock::time_point now = Clock::now();
++      if (now_bits != last) {
++        last = now_bits;
++        if (Milliseconds(changed, now) > 28) since = now, steps = 0;
++        changed = now;
++        ++steps;
++        continue;
++      }
++      if (now_bits == 0 || steps < 50 || Milliseconds(since, changed) < 1000 || Milliseconds(changed, now) < 28 || written >= 60) continue;
++      // Standing. The threads are opened once more each time: songs start and end some.
++      modules = Modules(process);
++      for (const DWORD one : Threads(id)) {
++        HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, one);
++        if (!thread) continue;
++        threads.push_back({thread, one, Name(thread), {}, false});
++      }
++      size_t main = threads.size();
++      for (size_t i = 0; i < threads.size(); ++i) {
++        if (main == threads.size() && threads[i].name.find("Main XThread") != std::string::npos) main = i;
++      }
++      const uint64_t blanks = Word(process, kBlanks);
++      std::vector<Seen> looks;
++      bool again = false;
++      while (!stop_ && Milliseconds(changed, Clock::now()) < 500) {
++        if (Word(process, kSongClock) != last) {
++          again = true;
++          break;
++        }
++        if (main < threads.size() && looks.size() < 24) {
++          Seen seen;
++          seen.after = Milliseconds(changed, Clock::now());
++          if (Look(process, threads[main].handle, 1024, seen)) looks.push_back(std::move(seen));
++        }
++        if (looks.size() == 2) {
++          for (size_t i = 0; i < threads.size(); ++i) {
++            if (i != main) threads[i].looked = Look(process, threads[i].handle, 512, threads[i].seen);
++          }
++        }
++        Sleep(6);
++      }
++      const double stood = Milliseconds(changed, Clock::now());
++      if (again) {
++        if (FILE* out = _wfopen(file.c_str(), first && std::filesystem::file_size(file, none) > 2000000 ? L"w" : L"a")) {
++          first = false;
++          ++written;
++          double song = 0;
++          std::memcpy(&song, &last, 8);
++          SYSTEMTIME t;
++          GetLocalTime(&t);
++          std::fprintf(out, "%02d:%02d:%02d.%03d the song's clock stood %.0f ms at %.3f s; %llu blanks went by\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, stood, song,
++                       static_cast<unsigned long long>(Word(process, kBlanks) - blanks));
++          for (const Seen& s : looks) {
++            std::fprintf(out, "  main +%.0f ms rcx %llx rdx %llx r8 %llx: %s\n", s.after, static_cast<unsigned long long>(s.registers.Rcx), static_cast<unsigned long long>(s.registers.Rdx),
++                         static_cast<unsigned long long>(s.registers.R8), Told(modules, s, 60).c_str());
++          }
++          for (const Open& t2 : threads) {
++            if (t2.looked) std::fprintf(out, "  t%05lu \"%s\": %s\n", t2.id, t2.name.c_str(), Told(modules, t2.seen, 24).c_str());
++          }
++          std::fclose(out);
++        }
++      } else {  // a pause, or the song's end: the next look waits until the clock has run again
++        steps = 0;
++      }
++      for (const Open& t : threads) CloseHandle(t.handle);
++      threads.clear();
++      since = Clock::now();
++      if (!again) changed = since;
++    }
++  }
++
++  std::atomic<bool> stop_{false};
++  std::thread thread_;
++};
++
++}  // namespace launcher::stutters
