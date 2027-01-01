@@ -1,3 +1,5 @@
+**Test version, to find what causes the stutter. Wait for the next one unless you're helping to test.**
+
 An edited launcher file (gxnova.dll) for GHWoR: Ultimate Edition **v2.5.0**. It isn't an official release.
 
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
@@ -6,7 +8,7 @@ An edited launcher file (gxnova.dll) for GHWoR: Ultimate Edition **v2.5.0**. It 
 - **The crash at the start.** Two mistakes in the game scripts that version 20 makes: a gap the game couldn't read past, and a missing end. The launcher now checks the scripts the same way the game reads them before it uses them.
 
 **New**
-- **Stutter record.** If the game stands still for a moment in the middle of a song, the launcher writes down where it was stuck, in logs\\stutters.txt. It only reads the game. This is to find the cause; it doesn't fix the stutter yet.
+- **Stutter record.** If the game stands still for a moment in the middle of a song, the launcher writes down where it was stuck, in logs\stutters.txt. It only reads the game. This is to find the cause; it doesn't fix the stutter yet.
 
 **From version 20, now played in the real game**
 - **Your songs as menu music.** The main menu plays 30-second clips of your own songs at random. 120 songs are in the mix at a time, and a different 120 are picked each day.

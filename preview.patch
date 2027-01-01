@@ -1874,10 +1874,10 @@ index 0521321..1e9046b 100644
          SDL_InitSubSystem(SDL_INIT_GAMEPAD);
 diff --git a/src/core/stutter_log.h b/src/core/stutter_log.h
 new file mode 100644
-index 0000000..fc54e64
+index 0000000..66c3539
 --- /dev/null
 +++ b/src/core/stutter_log.h
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,280 @@
 +// Where the game stands still when a song hitches (not part of the official launcher): logs\stutters.txt.
 +//
 +// While the game runs, the song's clock in its memory (a double at 0x82993A58 of the guest, one step a frame of the main
@@ -1890,6 +1890,7 @@ index 0000000..fc54e64
 +#include <psapi.h>
 +#include <tlhelp32.h>
 +
++#include <algorithm>
 +#include <atomic>
 +#include <chrono>
 +#include <cstdint>
@@ -1995,9 +1996,16 @@ index 0000000..fc54e64
 +    if (ok) {
 +      seen.ip = seen.registers.Rip;
 +      seen.stack.resize(words);
-+      SIZE_T got = 0;
-+      if (!ReadProcessMemory(process, reinterpret_cast<const void*>(seen.registers.Rsp), seen.stack.data(), words * 8, &got)) got = 0;
-+      seen.stack.resize(got / 8);
++      // By pieces of a page: a whole read fails when the stack ends before it does.
++      size_t have = 0;
++      while (have < words) {
++        const uint64_t at = seen.registers.Rsp + have * 8;
++        const size_t piece = std::min<size_t>(words - have, size_t(0x1000 - (at & 0xFFF)) / 8);
++        SIZE_T got = 0;
++        if (!ReadProcessMemory(process, reinterpret_cast<const void*>(at), seen.stack.data() + have, piece * 8, &got) || got != piece * 8) break;
++        have += piece;
++      }
++      seen.stack.resize(have);
 +    }
 +    ResumeThread(thread);
 +    return ok;
@@ -2014,43 +2022,104 @@ index 0000000..fc54e64
 +    return text;
 +  }
 +
-+  void Run(HANDLE process, DWORD id, const std::filesystem::path& file) {
-+    struct Open {
-+      HANDLE handle;
-+      DWORD id;
-+      std::string name;
-+      Seen seen;
-+      bool looked;
-+    };
++  struct Open {
++    HANDLE handle;
++    DWORD id;
++    std::string name;
++    Seen seen;
++    bool looked;
++  };
++  // The game's threads opened ahead, which takes tens of milliseconds: looking at them at a stutter must not.
++  struct Opened {
 +    std::vector<Module> modules;
 +    std::vector<Open> threads;
-+    uint64_t last = 0;
-+    Clock::time_point changed = Clock::now(), since = changed;
-+    int steps = 0, written = 0;
-+    bool first = true;
++    size_t main = 0;
++    bool HasMain() const { return main < threads.size(); }
++    void Close() {
++      for (const Open& t : threads) CloseHandle(t.handle);
++      threads.clear();
++      main = 0;
++    }
++    void Find(HANDLE process, DWORD id) {
++      Close();
++      modules = Modules(process);
++      for (const DWORD one : Threads(id)) {
++        HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, one);
++        if (thread) threads.push_back({thread, one, Name(thread), {}, false});
++      }
++      main = threads.size();
++      for (size_t i = 0; i < threads.size() && main == threads.size(); ++i) {
++        if (threads[i].name.find("Main XThread") != std::string::npos) main = i;
++      }
++    }
++    void LookAtOthers(HANDLE process) {
++      for (size_t i = 0; i < threads.size(); ++i) {
++        if (i != main) threads[i].looked = Look(process, threads[i].handle, 512, threads[i].seen);
++      }
++    }
++  };
++
++  static void Write(const std::filesystem::path& file, const char* headline, const std::vector<Seen>& looks, Opened& open) {
 +    std::error_code none;
++    FILE* out = _wfopen(file.c_str(), std::filesystem::file_size(file, none) > 2000000 ? L"w" : L"a");
++    if (!out) return;
++    SYSTEMTIME t;
++    GetLocalTime(&t);
++    std::fprintf(out, "%02d:%02d:%02d.%03d %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, headline);
++    for (const Seen& s : looks) std::fprintf(out, "  main +%.0f ms: %s\n", s.after, Told(open.modules, s, 60).c_str());
++    for (Open& one : open.threads) {
++      if (one.looked) std::fprintf(out, "  t%05lu \"%s\": %s\n", one.id, one.name.c_str(), Told(open.modules, one.seen, 24).c_str());
++      one.looked = false;
++    }
++    std::fclose(out);
++  }
++
++  void Run(HANDLE process, DWORD id, const std::filesystem::path& file) {
++    Opened open;
++    uint64_t last = 0, cycles = 0;
++    Clock::time_point changed = Clock::now(), since = changed, moved = changed, asked = changed;
++    int steps = 0, written = 0;
++    bool told_hung = false;
 +    while (!stop_ && WaitForSingleObject(process, 2) == WAIT_TIMEOUT) {
 +      const uint64_t now_bits = Word(process, kSongClock);
 +      const Clock::time_point now = Clock::now();
++      // The main thread used no processor time for 8 s: the game hangs. Told once.
++      if (Milliseconds(asked, now) > 1000) {
++        asked = now;
++        // A file "look now.txt" beside the record asks for one look at every thread.
++        std::error_code none;
++        if (std::filesystem::remove(file.parent_path() / L"look now.txt", none)) {
++          open.Find(process, id);
++          std::vector<Seen> asked_for;
++          for (int i = 0; i < 5 && open.HasMain(); ++i, Sleep(20)) {
++            Seen seen;
++            seen.after = i * 20;
++            if (Look(process, open.threads[open.main].handle, 2048, seen)) asked_for.push_back(std::move(seen));
++          }
++          open.LookAtOthers(process);
++          Write(file, "a look asked for", asked_for, open);
++        }
++        if (!open.HasMain()) open.Find(process, id);
++        ULONG64 used = 0;
++        if (open.HasMain() && QueryThreadCycleTime(open.threads[open.main].handle, &used) && used - cycles > 2000000) cycles = used, moved = now, told_hung = false;
++        if (open.HasMain() && !told_hung && Milliseconds(moved, now) > 8000) {
++          told_hung = true;
++          open.Find(process, id);
++          std::vector<Seen> looks(1);
++          looks[0].after = Milliseconds(moved, now);
++          if (!open.HasMain() || !Look(process, open.threads[open.main].handle, 2048, looks[0])) looks.clear();
++          open.LookAtOthers(process);
++          Write(file, "the game's main thread has not moved for 8 s", looks, open);
++        }
++      }
 +      if (now_bits != last) {
 +        last = now_bits;
 +        if (Milliseconds(changed, now) > 28) since = now, steps = 0;
 +        changed = now;
-+        ++steps;
++        if (++steps == 50) open.Find(process, id);  // a song has begun
 +        continue;
 +      }
 +      if (now_bits == 0 || steps < 50 || Milliseconds(since, changed) < 1000 || Milliseconds(changed, now) < 28 || written >= 60) continue;
-+      // Standing. The threads are opened once more each time: songs start and end some.
-+      modules = Modules(process);
-+      for (const DWORD one : Threads(id)) {
-+        HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, one);
-+        if (!thread) continue;
-+        threads.push_back({thread, one, Name(thread), {}, false});
-+      }
-+      size_t main = threads.size();
-+      for (size_t i = 0; i < threads.size(); ++i) {
-+        if (main == threads.size() && threads[i].name.find("Main XThread") != std::string::npos) main = i;
-+      }
 +      const uint64_t blanks = Word(process, kBlanks);
 +      std::vector<Seen> looks;
 +      bool again = false;
@@ -2059,46 +2128,29 @@ index 0000000..fc54e64
 +          again = true;
 +          break;
 +        }
-+        if (main < threads.size() && looks.size() < 24) {
++        if (open.HasMain() && looks.size() < 24) {
 +          Seen seen;
 +          seen.after = Milliseconds(changed, Clock::now());
-+          if (Look(process, threads[main].handle, 1024, seen)) looks.push_back(std::move(seen));
++          if (Look(process, open.threads[open.main].handle, 2048, seen)) looks.push_back(std::move(seen));
 +        }
-+        if (looks.size() == 2) {
-+          for (size_t i = 0; i < threads.size(); ++i) {
-+            if (i != main) threads[i].looked = Look(process, threads[i].handle, 512, threads[i].seen);
-+          }
-+        }
++        if (looks.size() == 2) open.LookAtOthers(process);
 +        Sleep(6);
 +      }
-+      const double stood = Milliseconds(changed, Clock::now());
 +      if (again) {
-+        if (FILE* out = _wfopen(file.c_str(), first && std::filesystem::file_size(file, none) > 2000000 ? L"w" : L"a")) {
-+          first = false;
-+          ++written;
-+          double song = 0;
-+          std::memcpy(&song, &last, 8);
-+          SYSTEMTIME t;
-+          GetLocalTime(&t);
-+          std::fprintf(out, "%02d:%02d:%02d.%03d the song's clock stood %.0f ms at %.3f s; %llu blanks went by\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, stood, song,
-+                       static_cast<unsigned long long>(Word(process, kBlanks) - blanks));
-+          for (const Seen& s : looks) {
-+            std::fprintf(out, "  main +%.0f ms rcx %llx rdx %llx r8 %llx: %s\n", s.after, static_cast<unsigned long long>(s.registers.Rcx), static_cast<unsigned long long>(s.registers.Rdx),
-+                         static_cast<unsigned long long>(s.registers.R8), Told(modules, s, 60).c_str());
-+          }
-+          for (const Open& t2 : threads) {
-+            if (t2.looked) std::fprintf(out, "  t%05lu \"%s\": %s\n", t2.id, t2.name.c_str(), Told(modules, t2.seen, 24).c_str());
-+          }
-+          std::fclose(out);
-+        }
++        ++written;
++        double song = 0;
++        std::memcpy(&song, &last, 8);
++        char headline[200];
++        std::snprintf(headline, sizeof headline, "the song's clock stood %.0f ms at %.3f s; %llu blanks went by", Milliseconds(changed, Clock::now()), song,
++                      static_cast<unsigned long long>(Word(process, kBlanks) - blanks));
++        Write(file, headline, looks, open);
 +      } else {  // a pause, or the song's end: the next look waits until the clock has run again
 +        steps = 0;
 +      }
-+      for (const Open& t : threads) CloseHandle(t.handle);
-+      threads.clear();
 +      since = Clock::now();
 +      if (!again) changed = since;
 +    }
++    open.Close();
 +  }
 +
 +  std::atomic<bool> stop_{false};
