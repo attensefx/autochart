@@ -2241,7 +2241,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..567dd97 100644
+index d91adb4..e255dbd 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2249,7 +2249,7 @@ index d91adb4..567dd97 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.4.5",
++  "version": "0.4.6",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2257,12 +2257,12 @@ index d91adb4..567dd97 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.4.5",
++      "version": "0.4.6",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..7aa55ae 100644
+index 81301b9..090edae 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2271,7 +2271,7 @@ index 81301b9..7aa55ae 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.4.5",
++  "version": "0.4.6",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -2492,12 +2492,12 @@ index 0000000..6461e17
 +console.log("chart studio: passed");
 diff --git a/scripts/test-chart-style.mjs b/scripts/test-chart-style.mjs
 new file mode 100644
-index 0000000..26c2711
+index 0000000..f51a4d6
 --- /dev/null
 +++ b/scripts/test-chart-style.mjs
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,65 @@
 +import assert from "node:assert/strict";
-+import { styleTrack, readTrack, techniques, trackStats, checkTrack, fixAll } from "../shared/chartStyle.js";
++import { handShapes, awkwardNotes, styleTrack, readTrack, techniques, trackStats, checkTrack, fixAll } from "../shared/chartStyle.js";
 +const res=192;
 +const tr=(arr)=>arr.map(([t,f,l=0])=>`  ${t} = N ${f} ${l}`);
 +const how=(b)=>{const n=readTrack(b).notes; return techniques(n,res);};
@@ -2531,6 +2531,15 @@ index 0000000..26c2711
 +// Easy and Medium never reach orange, or a fret they didn't use.
 +{ const same=[];for(let b=0;b<12;b++)for(const [o,f] of [[0,1],[192,3],[384,2],[576,7]])same.push([b*768+o,f]);
 +  for(const d of ["easy","medium"]){ const k=readTrack(styleTrack(tr(same),{variety:"lots",opens:"mix",jumps:"swap",chords:"mixed"},{resolution:res,tidy:true,difficulty:d})).notes; assert.ok(k.every(x=>!x.frets.has(4))); } }
++// Hand shapes: a single between chords is their lowest note, green and orange
++// together is rare, and doing it again changes nothing.
++{ const C=(...list)=>list.flatMap((frets,i)=>frets.map(f=>[i*96,f])); const S=(rows)=>handShapes(readTrack(tr(rows)).notes,res); const F=(k)=>k.map(x=>[...x.frets.keys()].join(""));
++  assert.deepEqual(F(S(C([1,2,3],[3],[1,2,3],[1],[1,2,3],[4],[1,2,3]))),["123","1","123","1","123","1","123"]);
++  assert.deepEqual(F(S(C([0,2],[3],[1,3]))),["02","3","13"],"a real change stays");
++  assert.deepEqual(F(S(C([1,3],[3],[2],[1],[0],[1,3]))),["13","3","2","1","0","13"],"a run stays");
++  assert.deepEqual(F(S(C([0,4],[0,4],[0,4]))),["02","02","02"]); assert.deepEqual(F(S(C([1,3],[0,4],[1,3]))),["13","04","13"],"a lone one stays");
++  assert.deepEqual(F(S(C([0],[4],[0],[4],[0]))),["0","2","0","2","0"]);
++  const wall=C(...Array.from({length:40},(_,i)=>i%16<8?[0,4]:[1,2,3])); for(const style of [{},{chords:"mixed"},{chords:"mixed",variety:"some"}]){ const k=readTrack(styleTrack(tr(wall),style,{resolution:res,tidy:true,secondsAt:t=>t/res*0.3})).notes; assert.equal(awkwardNotes(k,res),0,JSON.stringify(style)); assert.ok(k.every(x=>!(x.frets.has(0)&&x.frets.has(4)))); } }
 +const solo=['  0 = E solo',...run,'  200 = E soloend','  0 = S 2 96'];
 +let out=styleTrack(solo,{taps:"solos",starPower:"none"},{resolution:res});
 +assert.equal(how(out).filter(k=>k==="tap").length,5); assert.ok(!out.some(l=>/S 2/.test(l))); assert.ok(out.some(l=>/E solo$/.test(l)));
@@ -3156,10 +3165,10 @@ index 0000000..0531fe1
 +export const tierOf = (rating) => [0, 0, 0, 1, 2, 2, 3, 4, 5, 5, 6][rating] ?? 0;
 diff --git a/shared/chartStyle.js b/shared/chartStyle.js
 new file mode 100644
-index 0000000..da8ddf2
+index 0000000..bae5596
 --- /dev/null
 +++ b/shared/chartStyle.js
-@@ -0,0 +1,724 @@
+@@ -0,0 +1,788 @@
 +// Chart Studio: rewrites a five-fret track in a chosen charting style. Pure and
 +// deterministic: the same chart and choices always give the same result, and a
 +// choice left at "keep" leaves that side of the chart alone.
@@ -3338,8 +3347,11 @@ index 0000000..da8ddf2
 +
 +// A long stretch of chords strummed at one speed is opened up: the chord stays
 +// where the harmony changes and on every beat, and the strums between
-+// become its own notes, walking up and down.
-+function mixChords(notes, resolution) {
++// become its lowest note: any higher one could be hit without letting go of
++// the chord, which only looks hard.
++function mixChords(notes, resolution, secondsAt) {
++  // In a fast song the hand gets two beats between chords.
++  const every = (tick) => (secondsAt && secondsAt(tick + resolution) - secondsAt(tick) < 0.4 ? resolution * 2 : resolution);
 +  const out = [...notes];
 +  const chord = (note) => note.frets.size > 1;
 +  const keyOf = (note) => [...note.frets.keys()].sort((a, b) => a - b);
@@ -3347,23 +3359,11 @@ index 0000000..da8ddf2
 +    let to = from;
 +    while (to + 1 < notes.length && chord(notes[to]) && chord(notes[to + 1]) && notes[to + 1].tick - notes[to].tick <= resolution / 2 + 1) to += 1;
 +    if (to - from + 1 >= 6) {
-+      let step = 0;
-+      let last = -1;
 +      for (let i = from; i <= to; i++) {
 +        const frets = keyOf(notes[i]);
 +        const changed = i === from || frets.join() !== keyOf(notes[i - 1]).join();
-+        if (changed || i === to || notes[i].tick % resolution === 0) {
-+          last = -1;
-+          continue;
-+        }
-+        const top = frets[frets.length - 1];
-+        const low = frets[0];
-+        const walk = [low, top, top < 4 ? top + 1 : low > 0 ? low - 1 : top, top];
-+        let fret = walk[step % 4];
-+        if (fret === last) fret = fret === top ? low : top;
-+        last = fret;
-+        step += 1;
-+        out[i] = { ...notes[i], tap: false, force: false, frets: new Map([[fret, Math.min(...notes[i].frets.values())]]) };
++        if (changed || i === to || notes[i].tick % every(notes[i].tick) === 0) continue;
++        out[i] = { ...notes[i], tap: false, force: false, frets: new Map([[frets[0], Math.min(...notes[i].frets.values())]]) };
 +      }
 +    }
 +    from = to + 1;
@@ -3427,6 +3427,77 @@ index 0000000..da8ddf2
 +    if (Math.abs(step) > 2) out[i] = moveTo(out[i], last + 2 * Math.sign(step));
 +  }
 +  return out;
++}
++
++const wide = (note) => note.frets.has(0) && note.frets.has(4);
++const lowest = (note) => Math.min(...note.frets.keys());
++
++/**
++ * Shapes a hand can play. Green and orange together is the widest stretch there
++ * is, so only a lone one stays; orange between greens comes in too. And a single
++ * note between two chords is their lowest: a higher one is hit with the whole
++ * chord still held, so it looks like a change that isn't there.
++ */
++export function handShapes(notes, resolution) {
++  let out = [...notes];
++  const rare = resolution * 16;
++  const close = (a, b) => out[b].tick - out[a].tick <= resolution + 1;
++  const wides = notes.filter(wide).map((note) => note.tick);
++  for (let from = 0; from < out.length; from++) {
++    if (!wide(out[from])) continue;
++    let to = from;
++    while (to + 1 < out.length && sameFrets(out[to + 1], out[from])) to += 1;
++    const at = out[from].tick;
++    if (from === to && !wides.some((tick) => tick !== at && Math.abs(tick - at) < rare)) continue;
++    const inner = [...out[from].frets.keys()].filter((fret) => fret > 0 && fret < 4);
++    // Another chord than the ones beside it, so a change is still a change.
++    const beside = [out[from - 1], out[to + 1]].filter((note) => note?.frets.size > 1);
++    const shapes = (inner.length ? [[0, ...inner, 3], [0, ...inner, 2], [0, 1, 2]] : [[0, 2], [0, 1], [0, 3]])
++      .map((shape) => [...new Set(shape)]).filter((shape) => shape.length >= Math.min(3, inner.length + 2));
++    const chosen = shapes.find((shape) => !beside.some((note) => note.frets.size === shape.length && shape.every((fret) => note.frets.has(fret)))) || shapes[0];
++    for (let i = from; i <= to; i++) {
++      const length = Math.max(...out[i].frets.values());
++      out[i] = { ...out[i], frets: new Map(chosen.map((fret) => [fret, length])) };
++    }
++    from = to;
++  }
++  out = calmJumps(out, "swap", resolution);
++  for (let from = 1; from < out.length - 1; from++) {
++    if (!single(out[from])) continue;
++    let to = from;
++    while (to + 1 < out.length && single(out[to + 1]) && close(to, to + 1)) to += 1;
++    const before = out[from - 1];
++    const after = out[to + 1];
++    const run = out.slice(from, to + 1);
++    const bounded = after && close(from - 1, from) && close(to, to + 1) && !run.some((note) => note.tap);
++    const same = run.every((note) => fretOf(note) === fretOf(run[0]));
++    if (bounded && before.frets.size > 1 && after.frets.size > 1 && run.length <= 4) {
++      const low = lowest(before);
++      const held = run.every((note) => before.frets.has(fretOf(note)));
++      const around = sameFrets(before, after);
++      if (same ? fretOf(run[0]) > low && (held || around) : held && around && run.length <= 3) {
++        for (let i = from; i <= to; i++) if (fretOf(out[i]) !== low) out[i] = moveTo(out[i], low);
++      }
++    } else if (bounded && same && run.length <= 2 && fretOf(run[0]) === 4 && before.frets.has(0) && after.frets.has(0)) {
++      for (let i = from; i <= to; i++) out[i] = moveTo(out[i], 2);
++    }
++    from = to;
++  }
++  if (out.every((note, i) => note === notes[i])) return notes;
++  // Each note is still played the way it was; a moved one the way the game reads it.
++  const how = techniques(notes, resolution);
++  return out.map((note, i) => {
++    if (note.tap) return note;
++    const natural = naturalHopo(note, out[i - 1], resolution);
++    const repeated = i > 0 && sameFrets(note, out[i - 1]);
++    const want = note !== notes[i] && note.frets.size === 1 ? natural : how[i] === "hopo" && !repeated;
++    return want !== natural === note.force ? note : { ...note, force: want !== natural };
++  });
++}
++
++/** How many notes of a track `handShapes` would move. */
++export function awkwardNotes(notes, resolution) {
++  return handShapes(notes, resolution).filter((note, i) => !sameFrets(note, notes[i])).length;
 +}
 +
 +// Bars that play the same frets over and over get another shape: the same
@@ -3629,7 +3700,7 @@ index 0000000..da8ddf2
 +  return notes.map((note, i) => (note.tap === tapped[i] ? note : { ...note, tap: tapped[i], force: false }));
 +}
 +
-+export const tidyNotes = (notes, resolution) => playRuns(settleTaps(tidyTails(notes, resolution), resolution), resolution);
++export const tidyNotes = (notes, resolution) => playRuns(handShapes(settleTaps(tidyTails(notes, resolution), resolution), resolution), resolution);
 +
 +// Seconds between notes in a run: closer than this can't be picked, and one
 +// fret can't be strummed over and over this fast either.
@@ -3711,7 +3782,7 @@ index 0000000..da8ddf2
 + * One track body restyled. `starPower(notes)` returns [[tick, length]] for
 + * "auto" (the app passes its own placement rules).
 + */
-+export function styleTrack(body, style = {}, { resolution = 192, starPower = null, tidy = false, difficulty = "" } = {}) {
++export function styleTrack(body, style = {}, { resolution = 192, starPower = null, tidy = false, difficulty = "", secondsAt = null } = {}) {
 +  const options = { ...DEFAULT_STYLE, ...style };
 +  let { notes, others } = readTrack(body);
 +  // Easy and Medium stay on the frets they were charted on, never orange.
@@ -3734,7 +3805,7 @@ index 0000000..da8ddf2
 +  }
 +  if (options.chords === "mixed") {
 +    const walls = notes;
-+    notes = mixChords(notes, resolution);
++    notes = mixChords(notes, resolution, secondsAt);
 +    // The new single notes are played as the game reads them, not as strums.
 +    notes.forEach((note, i) => { if (note !== walls[i]) played.delete(note.tick); });
 +  } else if (options.chords !== "keep") notes = styleChords(notes, options.chords, resolution);
@@ -3760,6 +3831,8 @@ index 0000000..da8ddf2
 +      return { ...note, force: want !== natural };
 +    });
 +  }
++  // Whatever the style moved is still played by a hand.
++  if (tidy) notes = handShapes(notes, resolution);
 +  if (tidy && options.hopo !== "strum") notes = playRuns(notes, resolution);
 +  if (options.taps === "none" || options.taps === "solos") notes = setTaps(notes, options.taps, others);
 +  else if (tidy) notes = settleTaps(notes, resolution);
@@ -4110,14 +4183,14 @@ index 4c77627..f5db820 100644
      ...(realStems.length ? { realStems: [...new Set(realStems)] } : {}),
 diff --git a/shared/reduce.js b/shared/reduce.js
 new file mode 100644
-index 0000000..03b1af7
+index 0000000..fbd732e
 --- /dev/null
 +++ b/shared/reduce.js
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,236 @@
 +// Makes Hard, Medium and Easy from a five-fret Expert track, the way a charter
 +// reduces a chart: the same rhythm with the weaker notes taken out, fewer
 +// frets, smaller chords. Pure and deterministic.
-+import { naturalHopo, readTrack, writeTrack } from "./chartStyle.js";
++import { handShapes, naturalHopo, readTrack, writeTrack } from "./chartStyle.js";
 +
 +const OPEN = 7;
 +
@@ -4233,7 +4306,8 @@ index 0000000..03b1af7
 +    if (name === "hard") spaced = trim(spaced, Math.ceil(read.notes.length * amount.keep), resolution);
 +    if (name === difficulty) break;
 +  }
-+  let notes = refret(spaced, level);
++  // Notes left out can leave a shape that only made sense with them.
++  let notes = handShapes(refret(spaced, level), resolution).map((note) => ({ ...note, force: false }));
 +  // Hard keeps the game's own HOPOs; Medium and Easy are all strummed.
 +  if (difficulty !== "hard") {
 +    notes = notes.map((note, i) => ({ ...note, force: naturalHopo(note, notes[i - 1], resolution) }));
@@ -5224,7 +5298,7 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..07172c8
+index 0000000..9f096af
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
 @@ -0,0 +1,2326 @@
@@ -6996,7 +7070,7 @@ index 0000000..07172c8
 +      return { id: `sort-${id}`, name, songs, why: reasonOf(songs[0]), action, run, off };
 +    }),
 +    badSound.length > 0 && { id: "sound", name: "Low quality sound", songs: badSound, why: "Left out when you press Chart, unless you keep them" },
-+    crowdedNow.length > 0 && { id: "crowded", name: "Overdone charts", songs: crowdedNow, why: "Extra notes, taps or oranges", action: crowdedNow.length === 1 ? "Fix it" : "Fix them", run: () => calmSongs(crowdedNow) },
++    crowdedNow.length > 0 && { id: "crowded", name: "Overdone charts", songs: crowdedNow, why: "Extra notes, or shapes that are hard to play", action: crowdedNow.length === 1 ? "Fix it" : "Fix them", run: () => calmSongs(crowdedNow) },
 +    toFix > 0 && { id: "sort-list", name: "Not ready for the game's song list", songs: shown.filter((row) => oldPreviews().includes(row.path)), why: "Long title or no full-band preview", action: "Fix", run: fixPreviews },
 +    extras.length > 0 && { id: "sort-copies", name: "Listed twice", songs: extras, why: "The same song is in your folder more than once", action: "Choose", run: () => setRemoving(new Set(extras.map((row) => row.key))) },
 +  ].filter(Boolean);
@@ -9682,10 +9756,10 @@ index 0000000..5e3799f
 +}
 diff --git a/src/pages/studio/apply.js b/src/pages/studio/apply.js
 new file mode 100644
-index 0000000..7dc8d06
+index 0000000..a2ed1e4
 --- /dev/null
 +++ b/src/pages/studio/apply.js
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,383 @@
 +// Making ALT takes of a song in a style. Pure: the caller saves the patch.
 +import { handEdited, isStyledCopy } from "../../../shared/chartProvenance.js";
 +import { DEFAULT_STYLE, matchStyle, styleTrack, trackStats } from "../../../shared/chartStyle.js";
@@ -9700,7 +9774,10 @@ index 0000000..7dc8d06
 +export const DIFFICULTIES = ["expert", "hard", "medium", "easy"];
 +
 +// Takes styled by older rules are styled again when their song is next sent.
-+const keyOf = (style) => JSON.stringify({ ...style, rules: 2 });
++export const RULES = 3;
++// The mark of a take whose only change is easier shapes (calmCharts.js).
++export const SHAPES = "shapes";
++const keyOf = (style) => JSON.stringify({ ...style, rules: RULES });
 +
 +/** What styling needs to know about a take's chart. */
 +export function context(take) {
@@ -9836,7 +9913,7 @@ index 0000000..7dc8d06
 +    const style = styleOf("guitar", difficulty);
 +    if (isPlain(style)) {
 +      // Back to how it was generated.
-+      if (slotted.id !== source.id) { next[difficulty] = source.id; changed = true; }
++      if (slotted.id !== source.id && slotted.meta?.altStyle !== SHAPES) { next[difficulty] = source.id; changed = true; }
 +      continue;
 +    }
 +    const forThis = styleFor(difficulty, style);
@@ -9912,7 +9989,7 @@ index 0000000..7dc8d06
 +    const plain = isPlain(style);
 +    const forThis = styleFor(difficulty, style);
 +    const styleKey = keyOf(forThis);
-+    if (plain) { choose(difficulty, source.id); continue; }
++    if (plain) { if (slotted.meta?.altStyle !== SHAPES) choose(difficulty, source.id); continue; }
 +    if (slotted.meta?.altStyle === styleKey) continue;
 +    const found = [source.settings?.difficulty, difficulty, ...DIFFICULTIES].filter(Boolean)
 +      .map((name) => ({ section: partSectionName("bass", name), body: sectionBody(source.chart?.text, partSectionName("bass", name)) }))
@@ -11363,16 +11440,17 @@ index 0000000..f92b07c
 +}
 diff --git a/src/services/calmCharts.js b/src/services/calmCharts.js
 new file mode 100644
-index 0000000..4d0e307
+index 0000000..93718dd
 --- /dev/null
 +++ b/src/services/calmCharts.js
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,162 @@
 +// Guitar and bass that came out with far more notes than the part has: made
 +// when a harder level still asked the model for more notes a second, or with a
 +// run faster than anyone plays. The song's calmer take goes back in its place.
-+import { chartClock, keepUnder, playableRuns, readTrack, writeTrack } from "../../shared/chartStyle.js";
++import { awkwardNotes, chartClock, handShapes, keepUnder, playableRuns, readTrack, writeTrack } from "../../shared/chartStyle.js";
 +import { partSectionName, partSlotIds } from "../../shared/partTracks.js";
-+import { isFresh, original, reduceFromExpert } from "../pages/studio/apply.js";
++import { handEdited } from "../../shared/chartProvenance.js";
++import { isFresh, original, reduceFromExpert, SHAPES } from "../pages/studio/apply.js";
 +import { guitarTakes, replaceTrack, sectionBody } from "../pages/studio/chartData.js";
 +import { buildFinalArrangementList, finalSlotsFromRecord } from "./finalChart.js";
 +import { newVersionId } from "./songSchema.js";
@@ -11429,7 +11507,7 @@ index 0000000..4d0e307
 +    const take = takes.find((item) => item.id === slots[difficulty]);
 +    const source = take && original(take, takes);
 +    // Styled by today's rules already.
-+    if (!source || source.id === take.id || !isFresh(source) || /"rules":2/.test(take.meta?.altStyle)) return [];
++    if (!source || source.id === take.id || !isFresh(source) || /"rules":[23]/.test(take.meta?.altStyle)) return [];
 +    const now = count(take, difficulty);
 +    const was = count(source, difficulty);
 +    const orange = ["medium", "easy"].includes(difficulty) && now.orange > was.orange;
@@ -11437,21 +11515,34 @@ index 0000000..4d0e307
 +  });
 +}
 +
-+// Easy and Medium that came in as a file but were made here, with orange in
-+// them: [difficulty, take, its section, that section without orange].
-+function orangeFiles(record) {
-+  const { takes, slots } = partOf(record, "guitar");
-+  return ["medium", "easy"].flatMap((difficulty) => {
++const LEVELS = ["expert", "hard", "medium", "easy"];
++// A couple of these in a song is how it's meant to be.
++const FEW = 4;
++
++// Difficulties with stretches and shapes nobody would chart, made here and not
++// changed by hand: [difficulty, take, its section, that section put right].
++function awkward(record, part) {
++  const { takes, slots } = partOf(record, part);
++  return LEVELS.flatMap((difficulty) => {
 +    const take = takes.find((item) => item.id === slots[difficulty]);
-+    if (!take?.importedFrom || !take.meta?.chartProvenance?.generatedDifficulties?.includes(difficulty)) return [];
-+    const section = partSectionName("guitar", difficulty);
-+    const { notes, others } = readTrack(sectionBody(take.chart?.text || "", section) || []);
-+    return notes.some((note) => note.frets.has(4)) ? [[difficulty, take, section, writeTrack(keepUnder(notes, 3), others)]] : [];
++    if (!take || handEdited(take, takes, `${part}:${difficulty}`)) return [];
++    // Came in as a file, but was made here.
++    const file = part === "guitar" && take.importedFrom && take.meta?.chartProvenance?.generatedDifficulties?.includes(difficulty);
++    if (!file && !isFresh(original(take, takes))) return [];
++    const text = take.chart?.text || "";
++    const section = [partSectionName(part, difficulty), `${difficulty[0].toUpperCase()}${difficulty.slice(1)}Single`].find((name) => sectionBody(text, name)?.some((line) => /=\s*N\s/.test(line)));
++    if (!section) return [];
++    const resolution = Number(text.match(/^\s*Resolution\s*=\s*"?(\d+)/m)?.[1]) || 192;
++    const { notes, others } = readTrack(sectionBody(text, section));
++    const learning = difficulty === "medium" || difficulty === "easy";
++    const orange = file && learning && notes.some((note) => note.frets.has(4));
++    if (!orange && awkwardNotes(notes, resolution) < FEW) return [];
++    return [[difficulty, take, section, writeTrack(handShapes(orange ? keepUnder(notes, 3) : notes, resolution), others)]];
 +  });
 +}
 +
 +/** Whether a song's guitar or bass has notes, taps or oranges it shouldn't. */
-+export const isCrowded = (record) => ["guitar", "bass"].some((part) => crowdedPart(record, part) || overstyled(record, part).length > 0) || orangeFiles(record).length > 0;
++export const isCrowded = (record) => ["guitar", "bass"].some((part) => crowdedPart(record, part) || overstyled(record, part).length > 0 || awkward(record, part).length > 0);
 +
 +/** The song with calmer takes back in place, as a patch; null when it's fine. */
 +export function calmDown(record, { now = Date.now(), newId = () => newVersionId("alt") } = {}) {
@@ -11496,14 +11587,22 @@ index 0000000..4d0e307
 +      next = { ...next, ...made.patch };
 +    }
 +  }
-+  for (const [difficulty, take, section, body] of orangeFiles(next)) {
-+    const id = newId();
-+    const { importedFrom: _file, ...rest } = take;
-+    const added = { ...rest, id, name: `${take.name} (no orange)`, source: "generated", parentId: take.id, createdAt: now, updatedAt: now,
-+      meta: { ...take.meta, edited: true, editedFromId: take.id, altStyle: "no-orange" }, chart: { ...take.chart, text: replaceTrack(take.chart.text, section, body) } };
-+    const versions = [...(next.versions || []), added];
-+    Object.assign(patch, { versions, arrangements: buildFinalArrangementList(next, { ...finalSlotsFromRecord(next, next.versions || []), [difficulty]: id }, versions) });
-+    next = { ...next, ...patch };
++  for (const part of ["guitar", "bass"]) {
++    for (const [difficulty, take, section, body] of awkward(next, part)) {
++      const { takes, slots } = partOf(next, part);
++      const id = newId();
++      const { importedFrom: _file, ...rest } = take;
++      // A styled one is styled again, by today's rules, when it's sent.
++      const added = { ...rest, id, name: `${take.name} (easier shapes)`, source: "generated", parentId: take.id, createdAt: now, updatedAt: now,
++        meta: { ...take.meta, edited: true, editedFromId: take.id, altStyle: SHAPES }, chart: { ...take.chart, text: replaceTrack(take.chart.text, section, body) } };
++      if (part === "guitar") {
++        const versions = [...(next.versions || []), added];
++        Object.assign(patch, { versions, arrangements: buildFinalArrangementList(next, { ...slots, [difficulty]: id }, versions) });
++      } else {
++        patch.parts = { ...next.parts, bass: { ...next.parts.bass, takes: [...takes, added], slots: { ...slots, [difficulty]: id } } };
++      }
++      next = { ...next, ...patch };
++    }
 +  }
 +  return Object.keys(patch).length ? patch : null;
 +}
@@ -12631,10 +12730,10 @@ index 0000000..07f00b5
 +}
 diff --git a/src/services/songCache.js b/src/services/songCache.js
 new file mode 100644
-index 0000000..343bdb6
+index 0000000..a78d032
 --- /dev/null
 +++ b/src/services/songCache.js
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,96 @@
 +// What Batch charting read last time, so opening the app again reads only the
 +// songs and projects that changed since. Kept in localStorage.
 +const STORE = "autochart.batch.cache.v1";
@@ -12695,15 +12794,17 @@ index 0000000..343bdb6
 +  open().files.set(short(signature), pick(row, READ));
 +}
 +
++// Goes up when what makes a chart overdone does, so each is looked at once more.
++const LOOKED = 3;
 +const projectKey = (id, fileAi) => `${id}|${JSON.stringify(fileAi || null)}`;
 +
 +/** What a project showed when it last changed at `at`, for a file marked `fileAi`; or null. */
 +export function projectBefore(id, at, fileAi) {
 +  const found = open().projects.get(projectKey(id, fileAi));
-+  return found && at && found.at === at ? found : null;
++  return found && at && found.at === at && found.looked === LOOKED ? found : null;
 +}
 +export function keepProject(id, at, fileAi, facts) {
-+  if (id && at) open().projects.set(projectKey(id, fileAi), { at, ...facts });
++  if (id && at) open().projects.set(projectKey(id, fileAi), { at, looked: LOOKED, ...facts });
 +}
 +
 +const SHOWN = ["key", "signature", "name", "path", "mp3", "size", "modified", ...READ, "disk", "fileAi", "crowded"];

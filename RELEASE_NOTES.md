@@ -1,3 +1,14 @@
+## 0.4.6
+
+**Easier shapes on guitar and bass**
+
+- **No more walls of green and orange.** Green and orange together is now rare: a lone one can stay, but repeated ones become chords your hand can hold.
+- **No more "Z" shapes.** A single note between two chords is now the chord's lowest note. Higher ones could be hit without letting go of the chord, so they only looked hard.
+- **Fast strumming is less tiring.** Where a song breaks up long walls of chords, very fast parts now give you longer between chords.
+- **Hard, Medium and Easy** follow the same rules, including when they're made from Expert.
+
+**Songs you've already charted:** the app checks your library once after updating. Press **Fix them** on "Overdone charts", then send the songs to the game. Nothing is charted again, and charts you made or edited by hand are left alone.
+
 ## 0.4.5
 
 **Fixed: every click and scroll freezing the app**
