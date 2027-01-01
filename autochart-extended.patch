@@ -2534,7 +2534,7 @@ index d91adb4..0cf78c7 100644
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..5d8e078 100644
+index 81301b9..943a6ad 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2585,8 +2585,17 @@ index 81301b9..5d8e078 100644
        "shared/chartMidi.js",
        "shared/vocalsExport.js",
        "shared/stemSplit.js",
+@@ -172,6 +178,8 @@
+       "shared/usageFields.js",
+       "shared/feedbackAsk.js",
+       "shared/starPowerRules.js",
++      "shared/starPhrases.js",
++      "shared/soundMatch.js",
+       "shared/rbStfs.js",
+       "shared/rbRba.js",
+       "shared/rbDta.js",
 diff --git a/scripts/assert-package-contents.cjs b/scripts/assert-package-contents.cjs
-index affc85f..53f97b3 100644
+index affc85f..7568775 100644
 --- a/scripts/assert-package-contents.cjs
 +++ b/scripts/assert-package-contents.cjs
 @@ -179,6 +179,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
@@ -2609,6 +2618,15 @@ index affc85f..53f97b3 100644
      "shared/chartMidi.js",
      "shared/vocalsExport.js",
      "shared/stemSplit.js",
+@@ -200,6 +206,8 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
+     "shared/usageFields.js",
+     "shared/feedbackAsk.js",
+     "shared/starPowerRules.js",
++    "shared/starPhrases.js",
++    "shared/soundMatch.js",
+     "shared/rbStfs.js",
+     "shared/rbRba.js",
+     "shared/rbDta.js",
 diff --git a/scripts/test-chart-metadata.cjs b/scripts/test-chart-metadata.cjs
 index ecbece0..dbf89af 100644
 --- a/scripts/test-chart-metadata.cjs
