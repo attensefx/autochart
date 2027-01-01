@@ -47,7 +47,7 @@ jobs:
         run: |
           cp src/recomp_launcher/src/services/calibration.h src/recomp_launcher/src/services/calibration.cpp test/stub/
           sed -i 's#"services/calibration.cpp"#"calibration.cpp"#' test/calibration_test.cpp
-          clang++ -std=c++20 -O1 -Itest/stub test/calibration_test.cpp -o calibration_test.exe -lole32 -loleaut32 -luuid
+          clang++ -std=c++20 -O1 -DNOMINMAX -D_CRT_SECURE_NO_WARNINGS -Itest/stub test/calibration_test.cpp -o calibration_test.exe -lole32 -loleaut32 -luuid
           ./calibration_test.exe
       - name: Scan songs with it
         shell: bash
@@ -93,6 +93,7 @@ jobs:
           }
           Get-ChildItem real -Recurse -Filter *.log | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Tail 15 }
       - name: A picture of the Calibration page
+        continue-on-error: true
         if: github.ref == 'refs/heads/launcher-test'
         shell: pwsh
         run: |
