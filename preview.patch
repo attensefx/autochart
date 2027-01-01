@@ -1874,10 +1874,10 @@ index 0521321..1e9046b 100644
          SDL_InitSubSystem(SDL_INIT_GAMEPAD);
 diff --git a/src/core/stutter_log.h b/src/core/stutter_log.h
 new file mode 100644
-index 0000000..66c3539
+index 0000000..02bce50
 --- /dev/null
 +++ b/src/core/stutter_log.h
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,283 @@
 +// Where the game stands still when a song hitches (not part of the official launcher): logs\stutters.txt.
 +//
 +// While the game runs, the song's clock in its memory (a double at 0x82993A58 of the guest, one step a frame of the main
@@ -2116,7 +2116,10 @@ index 0000000..66c3539
 +        last = now_bits;
 +        if (Milliseconds(changed, now) > 28) since = now, steps = 0;
 +        changed = now;
-+        if (++steps == 50) open.Find(process, id);  // a song has begun
++        if (++steps == 50) {  // a song has begun
++          open.Find(process, id);
++          changed = Clock::now();  // that took a while: no stutter of the game's
++        }
 +        continue;
 +      }
 +      if (now_bits == 0 || steps < 50 || Milliseconds(since, changed) < 1000 || Milliseconds(changed, now) < 28 || written >= 60) continue;

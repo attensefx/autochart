@@ -326,3 +326,148 @@ index a7ed293..59f2aca 100644
  
      pCurList = SYS_Joystick;
      SYS_Joystick = NULL;
+diff --git a/src/joystick/windows/SDL_xinputjoystick.c b/src/joystick/windows/SDL_xinputjoystick.c
+index d7a132e..96a4abf 100644
+--- a/src/joystick/windows/SDL_xinputjoystick.c
++++ b/src/joystick/windows/SDL_xinputjoystick.c
+@@ -39,6 +39,93 @@ extern "C" {
+  */
+ static bool s_bXInputEnabled = false;
+ 
++/*
++ * CHANGED FROM THE ORIGINAL SDL (github.com/attensefx/autochart, branch launcher): Windows now and then holds an XInput
++ * call for 100 ms and more. Made in SDL_XINPUT_JoystickUpdate, with SDL's joysticks locked, it stopped everybody who
++ * reads a controller. Each open controller is now read by a thread of its own, a thousand times a second, and the
++ * update takes the newest state it has. The battery, an ioctl of its own in every update before, is asked once a minute.
++ */
++typedef struct XInputReader
++{
++    SDL_Thread *thread;
++    SDL_AtomicInt quit;
++    SDL_SpinLock lock;
++    Uint8 userid;
++    bool connected;
++    XINPUT_STATE state;
++    XINPUT_BATTERY_INFORMATION_EX battery;
++} XInputReader;
++
++static XInputReader s_XInputReaders[XUSER_MAX_COUNT];
++
++static int SDLCALL XInputReaderThread(void *data)
++{
++    XInputReader *reader = (XInputReader *)data;
++    Uint64 battery_at = 0;
++
++    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
++    while (!SDL_GetAtomicInt(&reader->quit)) {
++        const Uint64 start = SDL_GetTicksNS();
++        XINPUT_STATE state;
++        DWORD result;
++
++        SDL_zero(state);
++        result = XINPUTGETSTATE(reader->userid, &state);
++        SDL_LockSpinlock(&reader->lock);
++        reader->connected = (result == ERROR_SUCCESS);
++        if (reader->connected) {
++            reader->state = state;
++        }
++        SDL_UnlockSpinlock(&reader->lock);
++
++        if (result != ERROR_SUCCESS) {
++            SDL_Delay(50); // gone: SDL closes it, or it comes back
++            continue;
++        }
++        if (XINPUTGETBATTERYINFORMATION && start >= battery_at) {
++            XINPUT_BATTERY_INFORMATION_EX battery;
++            SDL_zero(battery);
++            if (XINPUTGETBATTERYINFORMATION(reader->userid, BATTERY_DEVTYPE_GAMEPAD, &battery) == ERROR_SUCCESS) {
++                SDL_LockSpinlock(&reader->lock);
++                reader->battery = battery;
++                SDL_UnlockSpinlock(&reader->lock);
++            }
++            battery_at = start + (Uint64)SDL_NS_PER_SECOND * 60;
++        }
++        {
++            const Uint64 took = SDL_GetTicksNS() - start;
++            if (took < SDL_NS_PER_MS) {
++                SDL_DelayNS(SDL_NS_PER_MS - took);
++            }
++        }
++    }
++    return 0;
++}
++
++static void StartXInputReader(Uint8 userid)
++{
++    XInputReader *reader = &s_XInputReaders[userid];
++    if (!reader->thread && XINPUTGETSTATE) {
++        char name[16];
++        SDL_zerop(reader);
++        reader->userid = userid;
++        // The first state now: an update before the thread's first read finds the controller there.
++        reader->connected = (XINPUTGETSTATE(userid, &reader->state) == ERROR_SUCCESS);
++        (void)SDL_snprintf(name, sizeof(name), "XInputReader%d", (int)userid);
++        reader->thread = SDL_CreateThread(XInputReaderThread, name, reader);
++    }
++}
++
++static void StopXInputReader(Uint8 userid)
++{
++    XInputReader *reader = &s_XInputReaders[userid];
++    if (reader->thread) {
++        SDL_SetAtomicInt(&reader->quit, 1);
++        SDL_WaitThread(reader->thread, NULL);
++        reader->thread = NULL;
++    }
++}
++
+ bool SDL_XINPUT_Enabled(void)
+ {
+     return s_bXInputEnabled;
+@@ -273,6 +360,7 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
+     SDL_zero(state);
+     joystick->hwdata->bXInputHaptic = (XINPUTSETSTATE(userId, &state) == ERROR_SUCCESS);
+     joystick->hwdata->userid = userId;
++    StartXInputReader(userId);
+ 
+     // The XInput API has a hard coded button/axis mapping, so we just match it
+     joystick->naxes = 6;
+@@ -390,17 +478,23 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+         return;
+     }
+ 
+-    result = XINPUTGETSTATE(joystick->hwdata->userid, &XInputState);
++    SDL_zero(XBatteryInformation);
++    {
++        XInputReader *reader = &s_XInputReaders[joystick->hwdata->userid];
++        if (reader->thread) {
++            SDL_LockSpinlock(&reader->lock);
++            result = reader->connected ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
++            XInputState = reader->state;
++            XBatteryInformation = reader->battery;
++            SDL_UnlockSpinlock(&reader->lock);
++        } else {
++            result = XINPUTGETSTATE(joystick->hwdata->userid, &XInputState);
++        }
++    }
+     if (result == ERROR_DEVICE_NOT_CONNECTED) {
+         return;
+     }
+ 
+-    // FIXME: This does end up making a device ioctl() to query data, we shouldn't do this every update.
+-    SDL_zero(XBatteryInformation);
+-    if (XINPUTGETBATTERYINFORMATION) {
+-        result = XINPUTGETBATTERYINFORMATION(joystick->hwdata->userid, BATTERY_DEVTYPE_GAMEPAD, &XBatteryInformation);
+-    }
+-
+ #if defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES)
+     // XInputOnGameInput doesn't ever change dwPacketNumber, so have to just update every frame
+     UpdateXInputJoystickState(joystick, &XInputState, &XBatteryInformation);
+@@ -415,6 +509,7 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+ 
+ void SDL_XINPUT_JoystickClose(SDL_Joystick *joystick)
+ {
++    StopXInputReader(joystick->hwdata->userid);
+ }
+ 
+ void SDL_XINPUT_JoystickQuit(void)
