@@ -1,9 +1,10 @@
-**Test version: the stutter fix hasn't been confirmed on a real PC yet.**
-
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **New**
-- **A fix for the short freezes in songs** (a second file in the zip, SDL3.dll). The logs showed two causes, both while a guitar is connected:
+- **Calibration for each sound output.** Settings > Calibration keeps an audio and video lag for your speakers, headphones and TV. Switch output while you play, and the next song (or a restart) uses the right one. Set the calibration inside the game to 0 and 0 first, as the two add up. The launcher tells you if you forget. **This hasn't been tried in the real game with this launcher yet.**
+
+**From version 26**
+- **A fix for the short freezes in songs** (a second file in the zip, SDL3.dll). On the PC it was tested on, with two guitars, the random freezes stopped. A short one can still happen when a guitar switches off. The two causes:
   - Windows sometimes takes 0.1 seconds to answer about a guitar or its battery, and the whole game waited. Each guitar is now read on the side.
   - Whenever a USB or wireless device came or went, the game searched for controllers up to three times, 0.1 seconds each. That now happens on the side too, and the game only waits when a real controller came or went.
 - **Stutter record.** If the game still stands still for a moment in a song, the launcher writes down where it was stuck, in logs\stutters.txt.
