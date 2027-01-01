@@ -10,12 +10,12 @@ Install
 
 Undo
 Delete gxnova.dll and rename gxnova.dll.original back to gxnova.dll. To remove the goals too, switch off
-"Custom song goals" and "Fast song list" in Mods > Packs.
+"Custom song goals" and "Launcher extras" in Mods > Packs.
 
-An official update replaces this file, and it only fits v2.5.0 of the game. Everyone who wants these features
-needs it; everyone else can still play the same songs.
+An official update replaces this file, and it only fits v2.5.0 of the game. To play your own songs online, everyone
+in the session needs this same file and the same songs folder. For a guest to keep Quest progress, the guest needs it.
 
 Includes code from GHWoR: Ultimate Edition, Copyright (c) 2026 Gustavo Garcia and the GHWoR: Ultimate Edition
 contributors (see AUTHORS.md): https://github.com/ElGuslml/GHWoR-Ultimate-Edition
-Changed by attensefx on 2026-12-29: see preview.patch. Licence: GPL-3.0-only with additional terms (LICENSE,
+Changed by attensefx on 2027-01-01: see preview.patch. Licence: GPL-3.0-only with additional terms (LICENSE,
 ADDITIONAL-TERMS.md). Source: https://github.com/attensefx/autochart/tree/launcher
