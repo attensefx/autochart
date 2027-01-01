@@ -1,3 +1,15 @@
+diff --git a/RecompLauncher.cmake b/RecompLauncher.cmake
+index 70af48e..275810f 100644
+--- a/RecompLauncher.cmake
++++ b/RecompLauncher.cmake
+@@ -178,6 +178,7 @@ function(recomp_launcher_add target)
+       "${dir}/src/services/install.cpp"
+       "${dir}/src/services/achievements.cpp"
+       "${dir}/src/services/net.cpp"
++      "${dir}/src/services/calibration.cpp"
+       "${dir}/src/services/updater.cpp"
+       "${dir}/src/services/zip.cpp"
+       "${dir}/src/services/profile_store.cpp"
 diff --git a/modules/guitar_hero/clonehero_import.cpp b/modules/guitar_hero/clonehero_import.cpp
 index 35119ba..4ae5f98 100644
 --- a/modules/guitar_hero/clonehero_import.cpp
@@ -1836,11 +1848,55 @@ index 0000000..b18f0a6
 +}
 +
 +}  // namespace launcher::rating
+diff --git a/src/core/app.cpp b/src/core/app.cpp
+index 621d5a1..2c77543 100644
+--- a/src/core/app.cpp
++++ b/src/core/app.cpp
+@@ -537,7 +537,7 @@ const char* PageName(Page page) {
+       "Custom: Characters", "Custom: Songs",
+       "Controls",
+       "Settings: Display",
+-      "Settings: Graphics", "Settings: Effects", "Settings: Audio", "Settings: Game", "Settings: Online",
++      "Settings: Graphics", "Settings: Effects", "Settings: Audio", "Settings: Calibration", "Settings: Game", "Settings: Online",
+       "Settings: Updates", "Settings: Saves",
+       "Profiles",       "Profile",       "Profile: a game",   "Profile: edit",
+       "DLC: Import",    "DLC: a game",   "DLC: Custom",   "DLC: Custom characters", "DLC: Custom songs",
+@@ -847,6 +847,7 @@ void App::FrameContents(ImVec2 size) {
+     case Page::kGraphics:
+     case Page::kEffects:
+     case Page::kAudio:
++    case Page::kCalibration:
+     case Page::kGame:
+     case Page::kOnline:
+     case Page::kUpdates:
+diff --git a/src/core/app.h b/src/core/app.h
+index 85ba673..98f7476 100644
+--- a/src/core/app.h
++++ b/src/core/app.h
+@@ -123,6 +123,12 @@ class App {
+   // The Controls page's MIDI input closed, for the game to open it.
+   void CloseMidi();
+   bool GameRunning() const { return game_running_; }
++  // A song started with a calibration of the game's own on top of the output's (Settings > Calibration).
++  void AskZeroCalibration() {
++    OpenInfo("Calibration", "Set the game's own calibration to 0",
++             "The launcher's calibration was used, but the one inside the game isn't 0, so the two added up.",
++             {"In the game, open Options, then the calibration screen.", "Set Audio lag and Video lag to 0. You only do this once."});
++  }
+   // The game exited (the launcher shows again): back on the Play page with PLAY focused, the achievements read
+   // again, and a notice when the exit code is not 0.
+   void GameExited(uint32_t exit_code);
 diff --git a/src/core/main.cpp b/src/core/main.cpp
-index 0521321..1e9046b 100644
+index 0521321..9cde288 100644
 --- a/src/core/main.cpp
 +++ b/src/core/main.cpp
-@@ -53,6 +53,7 @@
+@@ -48,11 +48,13 @@
+ #include "app.h"
+ #include "game.h"
+ #include "game_process.h"
++#include "services/calibration.h"
+ #include "gxnova.h"
+ #include "controllers.h"
  #include "launcher_log.h"
  #include "launcher_version.h"
  #include "prepare.h"
@@ -1848,7 +1904,7 @@ index 0521321..1e9046b 100644
  #include "ui/backdrop.h"
  #include "ui/gfx.h"
  #include "ui/keyboard.h"
-@@ -520,6 +521,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+@@ -520,6 +522,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
    launcher::OpenControllers();
    LogGamepads("at the start");
    GameProcess game;
@@ -1856,22 +1912,116 @@ index 0521321..1e9046b 100644
    uint64_t game_started_at = 0;  // SDL_GetTicks()
    uint64_t returned_at = 0;      // SDL_GetTicks() when the launcher came back from the game
    bool log_first_input = false;  // the first input after the game, and whether the window had the focus
-@@ -578,6 +580,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+@@ -578,8 +581,10 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
        launcher::Log("Play: starting %s%s", launcher::LogText(exe.wstring()).c_str(),
                      launcher::LogText(game_arguments).c_str());
        if (found && game.Start(exe, launcher::GameCommandLine(exe) + game_arguments)) {
 +        stutters.Start(game.handle(), game.id(), exe.parent_path() / L"logs" / L"stutters.txt");
          launcher::Log("the game runs (process %u)", game.id());
          game_started_at = SDL_GetTicks();
++        launcher::calibration::Start(game.handle(), app.settings().o.calibration, app.settings().o.audio_device);
          app.GameStarted();
-@@ -611,6 +614,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+       } else {
+         launcher::Log(found ? "the game did not start" : "the game's program is missing");
+@@ -611,6 +616,8 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
          start_cancelled = false;
          launcher::Log("the game exited (code 0x%08X) after %.1f s", exit_code,
                        double(SDL_GetTicks() - game_started_at) / 1000.0);
 +        stutters.Stop();
++        const bool own_calibration = launcher::calibration::Stop();
          game.Close();
          launcher::ChooseGameInputReports();
          SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+@@ -620,6 +627,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+         io.ClearInputKeys();
+         io.ClearInputMouse();
+         app.GameExited(exit_code);
++        if (own_calibration) app.AskZeroCalibration();
+         if (hidden) {
+           // Shown without activating it: activated while another window still had the foreground, SDL would not
+           // see the activation as its focus (its keyboard events then name no window, and ImGui drops them).
+@@ -838,6 +846,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+     }
+   }
+ 
++  launcher::calibration::Stop();
+   launcher::Log(app.result() == App::Result::kRestart ? "closing to start again" : "closing");
+   watchdog.Closing();
+   launcher::Log(save() ? "options saved" : "the options could not be saved");
+diff --git a/src/core/module.h b/src/core/module.h
+index 83dfed7..c8be567 100644
+--- a/src/core/module.h
++++ b/src/core/module.h
+@@ -37,7 +37,7 @@ namespace launcher {
+ enum class Page : int {
+   kPlay, kDlc, kAchievements, kModsImport, kModsHighway, kModsGameplay, kModsTiming, kModsStage, kModsSound, kModsTools, kModsPacks,
+   kModsCharacters, kModsInstruments, kCustomCharacters, kCustomSongs, kControls,
+-  kDisplay, kGraphics, kEffects, kAudio, kGame, kOnline, kUpdates,
++  kDisplay, kGraphics, kEffects, kAudio, kCalibration, kGame, kOnline, kUpdates,
+   // GHWoRRecomp 2026-12-17: Settings > Saves, the saves' backups (save_backups.h); drawn before Updates.
+   kSaves,
+   kProfiles, kProfile, kProfileGame, kProfileEdit,
+diff --git a/src/core/settings.cpp b/src/core/settings.cpp
+index ade8d8c..eaa3d22 100644
+--- a/src/core/settings.cpp
++++ b/src/core/settings.cpp
+@@ -684,6 +684,7 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
+   // Off where the game has no such row (game::kHasLowLatencyAudio), whatever an older launcher left in the file.
+   o.audio_exclusive = game::kHasLowLatencyAudio && GetBool(c, "audio_wasapi_exclusive", false);
+   o.debug_hotkeys = GetBool(c, "debug_hotkeys", false);
++  o.calibration = calibration::FromText(GetEscapedString(c, "launcher_calibration"));
+   o.audio_device = GetEscapedString(c, "audio_output_device");
+   if (o.audio_device == "default") o.audio_device.clear();
+   {
+@@ -1365,6 +1366,7 @@ bool SaveOptions(const Settings& s) {
+   // stereo, mono), the volume (0-100) and the silence while the window is in the background.
+   static const char* const kChannelNames[] = {"auto", "stereo", "mono", "surround"};
+   f << "audio_output_device = \"" << Escaped(o.audio_device) << "\"\n";
++  f << "launcher_calibration = \"" << Escaped(calibration::ToText(o.calibration)) << "\"\n";
+   f << "audio_channels = \"" << kChannelNames[std::clamp(o.audio_channels, 0, int(kAudioChannelsCount) - 1)]
+     << "\"\n";
+   f << "audio_volume = " << std::clamp(o.audio_volume, 0, 200) << "\n";
+diff --git a/src/core/settings.h b/src/core/settings.h
+index 0be28e3..87cf70c 100644
+--- a/src/core/settings.h
++++ b/src/core/settings.h
+@@ -15,6 +15,7 @@
+ #include <vector>
+ 
+ #include "game.h"
++#include "services/calibration.h"
+ 
+ namespace launcher {
+ 
+@@ -202,6 +203,8 @@ struct Options {
+   // channels (audio_channels: kAudioAuto, kAudioStereo, kAudioMono), the volume (audio_volume, 0-200; the SDK's 117,
+   // 0-100 before it) and the silence while the window is in the background (audio_mute_unfocused).
+   std::string audio_device;
++  // Settings > Calibration: each sound output's audio and screen lag, followed while the game runs (calibration.h).
++  std::vector<calibration::Preset> calibration;
+   int audio_channels = 0;
+   int audio_volume = 100;
+   bool audio_mute_unfocused = false;
+diff --git a/src/core/shell.cpp b/src/core/shell.cpp
+index cfbdfca..9f21e29 100644
+--- a/src/core/shell.cpp
++++ b/src/core/shell.cpp
+@@ -54,6 +54,7 @@ Page App::TabOf(Page page) {
+     case Page::kGraphics:
+     case Page::kEffects:
+     case Page::kAudio:
++    case Page::kCalibration:
+     case Page::kGame:
+     case Page::kOnline:
+     case Page::kUpdates:
+@@ -576,6 +577,7 @@ std::vector<App::Hint> App::PageHints() const {
+     case Page::kGraphics:
+     case Page::kEffects:
+     case Page::kAudio:
++    case Page::kCalibration:
+     case Page::kGame:
+     case Page::kOnline:
+       // GXNova's Settings: up and down, left and right change, X resets the row, B back to Home.
 diff --git a/src/core/stutter_log.h b/src/core/stutter_log.h
 new file mode 100644
 index 0000000..02bce50
@@ -2161,3 +2311,531 @@ index 0000000..02bce50
 +};
 +
 +}  // namespace launcher::stutters
+diff --git a/src/pages/page_settings.cpp b/src/pages/page_settings.cpp
+index 0e8fb8c..2124796 100644
+--- a/src/pages/page_settings.cpp
++++ b/src/pages/page_settings.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <algorithm>
+ #include <cstdio>
++#include <cstdlib>
+ #include <filesystem>
+ #include <functional>
+ #include <mutex>
+@@ -75,7 +76,7 @@ constexpr Type kNoticeText{Font::kRegular, 15};
+ enum Category {
+   kCategoryImport, kCategoryHighway, kCategoryGameplay, kCategoryTiming, kCategoryStage, kCategorySound, kCategoryTools, kCategoryPacks,
+   kCategoryCharacters, kCategoryInstruments, kCategoryCustomCharacters, kCategoryCustomSongs, kCategoryDisplay,
+-  kCategoryGraphics, kCategoryEffects, kCategoryAudio, kCategoryGame, kCategoryOnline, kCategoryUpdates, kCategoryCount
++  kCategoryGraphics, kCategoryEffects, kCategoryAudio, kCategoryCalibration, kCategoryGame, kCategoryOnline, kCategoryUpdates, kCategoryCount
+ };
+ static_assert(int(Page::kModsInstruments) - int(Page::kModsImport) == kCategoryInstruments - kCategoryImport);
+ static_assert(int(Page::kCustomSongs) - int(Page::kCustomCharacters) == kCategoryCustomSongs - kCategoryCustomCharacters);
+@@ -1255,6 +1256,91 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+       push(std::move(row));
+     }
+ #endif
++  } else if (category == kCategoryCalibration) {
++    // Every connected output, and those with a preset that are not connected now: a switch, then its two lags.
++    std::vector<std::string> outputs = AudioOutputs();
++    for (const calibration::Preset& p : o.calibration) {
++      if (std::find(outputs.begin(), outputs.end(), p.output) == outputs.end()) outputs.push_back(p.output);
++    }
++    static std::string in_use;
++    static uint64_t asked = 0;
++    if (const uint64_t now = SDL_GetTicks(); !asked || now - asked > 1000) {
++      asked = now;
++      in_use = calibration::CurrentOutput(o.audio_device);
++    }
++    // The one in use first, under a title of its own; then those with a preset, by name.
++    auto rank = [&](const std::string& output) {
++      if (output == in_use) return 0;
++      for (const calibration::Preset& p : o.calibration) {
++        if (p.output == output && p.on) return 1;
++      }
++      return 2;
++    };
++    std::sort(outputs.begin(), outputs.end(), [&](const std::string& a, const std::string& b) {
++      return std::pair(rank(a), a) < std::pair(rank(b), b);
++    });
++    bool others = false;
++    for (const std::string& output : outputs) {
++      if (output == in_use) {
++        group("Playing here now");
++      } else if (!others) {
++        others = true;
++        group("Other outputs");
++      }
++      const auto it = std::find_if(o.calibration.begin(), o.calibration.end(),
++                                   [&](const calibration::Preset& p) { return p.output == output; });
++      const bool on = it != o.calibration.end() && it->on;
++      {
++        OptionRow row;
++        row.id = "calibration:" + output;
++        row.title = output;
++        row.sub = output == in_use ? "Playing here now" : on ? "Has its own calibration" : "Uses the game's own calibration";
++        row.help = "On: the game uses this calibration whenever its sound comes out here. Set the calibration inside the game "
++                   "to 0 and 0 once: it would add to this one.";
++        row.values = {t_.on, t_.off};
++        row.is_switch = true;
++        row.index = on ? 0 : 1;
++        row.default_index = 1;
++        row.apply = [&o, output](int index) {
++          for (calibration::Preset& p : o.calibration) {
++            if (p.output == output) {
++              p.on = index == 0;
++              return;
++            }
++          }
++          if (index == 0) o.calibration.push_back({output, 0, 0, true});
++        };
++        push(std::move(row));
++      }
++      if (!on) continue;
++      for (const bool audio : {true, false}) {
++        OptionRow row;
++        row.id = std::string(audio ? "calibration_audio:" : "calibration_video:") + output;
++        row.child = true;
++        row.title = audio ? "Audio lag" : "Video lag";
++        row.help = audio ? "The same number as Audio lag on the game's calibration screen. Higher when the sound comes late."
++                         : "The same number as Video lag on the game's calibration screen. Higher when the picture comes late.";
++        row.icon = Icon::kPencil;
++        const int value = audio ? it->audio : it->video;
++        row.values = {std::to_string(value) + " ms"};
++        row.activate = [this, output, audio, value] {
++          char range[64];
++          std::snprintf(range, sizeof(range), "A whole number from %d to %d.", calibration::kMin, calibration::kMax);
++          OpenTextSheet("Calibration", audio ? "Audio lag" : "Video lag", output + ", in milliseconds.", std::to_string(value),
++                        range, 4, [this, output, audio, error = std::string(range)](const std::string& text) -> std::string {
++                          char* end = nullptr;
++                          const long typed = std::strtol(text.c_str(), &end, 10);
++                          if (end == text.c_str() || *end || typed < calibration::kMin || typed > calibration::kMax) return error;
++                          for (calibration::Preset& p : settings_.o.calibration) {
++                            if (p.output == output) (audio ? p.audio : p.video) = int(typed);
++                          }
++                          Changed();
++                          return {};
++                        });
++        };
++        push(std::move(row));
++      }
++    }
+   } else if (category == kCategoryGame) {
+     group(t_.group_language);
+     // The launcher's language: automatic (the Windows display language's, named) or one of its own.
+@@ -1642,14 +1728,14 @@ void App::SettingsPage(const ImRect& rect) {
+                                          t_.group_sound,   t_.group_tools,   t_.group_packs,      t_.group_characters,
+                                          t_.group_instruments, t_.group_custom_characters, t_.group_custom_songs,
+                                          t_.nav_display,   t_.nav_graphics,
+-                                         t_.nav_effects,   t_.nav_audio,      t_.nav_game,     t_.nav_online,
++                                         t_.nav_effects,   t_.nav_audio,      "Calibration",  t_.nav_game,     t_.nav_online,
+                                          t_.nav_updates};
+   const char* const intros[] = {t_.mods_intro_import,      t_.mods_intro_highway,     t_.mods_intro_gameplay,    t_.gx_intro_timing,
+                                 t_.mods_intro_stage,       t_.mods_intro_sound,       t_.mods_intro_tools,
+                                 t_.mods_intro_packs,       t_.mods_intro_characters,  t_.mods_intro_instruments,
+                                 t_.custom_intro_characters, t_.custom_intro_songs,
+                                 t_.settings_intro_display, t_.settings_intro_graphics, t_.settings_intro_effects,
+-                                t_.settings_intro_audio,   t_.settings_intro_game,    online_intro,
++                                t_.settings_intro_audio,   "",  t_.settings_intro_game,    online_intro,
+                                 t_.settings_intro_updates};
+   static_assert(std::size(category_labels) == kCategoryCount && std::size(intros) == kCategoryCount);
+   const char* category_label = category_labels[category];
+@@ -2167,6 +2253,8 @@ void App::SettingsPage(const ImRect& rect) {
+         case kCategoryAudio:
+           ResetAudio(o);
+           break;
++        case kCategoryCalibration:
++          break;
+         case kCategoryGame:
+           ResetGame(o);
+           break;
+diff --git a/src/pages/page_settings_board.cpp b/src/pages/page_settings_board.cpp
+index c8bd210..47c5ad2 100644
+--- a/src/pages/page_settings_board.cpp
++++ b/src/pages/page_settings_board.cpp
+@@ -36,6 +36,9 @@ constexpr float kPanelWidth = 550.0f;
+ constexpr float kMargin = 72.0f;
+ constexpr float kPanelGap = 40.0f;
+ 
++constexpr const char* kCalibrationIntro =
++    "Each sound output keeps its own lag. Switch outputs while you play, and the next song, or a restart, uses the right one.";
++
+ constexpr ImU32 kChipYellow = Hex(0xF5CF5B);
+ constexpr ImU32 kOnYellow = Hex(0x1A1206);
+ constexpr ImU32 kPanelText = Hex(0xD8CEC8);
+@@ -96,6 +99,7 @@ std::vector<App::SettingsSection> App::SettingsSections() const {
+                                            {Page::kGraphics, t_.nav_graphics, Icon::kImage}};
+   if (has_effects) sections.push_back({Page::kEffects, t_.nav_effects, Icon::kSparkles});
+   sections.push_back({Page::kAudio, t_.nav_audio, Icon::kSpeaker});
++  sections.push_back({Page::kCalibration, "Calibration", Icon::kTimer});
+   sections.push_back({Page::kSaves, t_.nav_saves, Icon::kDrive});
+   sections.push_back({Page::kUpdates, t_.nav_updates, Icon::kDownload});
+   return sections;
+@@ -207,6 +211,7 @@ void App::SettingsBoard(const ImRect& window) {
+                       : page_ == Page::kGraphics ? t_.nav_graphics
+                       : page_ == Page::kEffects  ? t_.nav_effects
+                       : page_ == Page::kAudio    ? t_.nav_audio
++                      : page_ == Page::kCalibration ? "Calibration"
+                       : page_ == Page::kSaves    ? t_.nav_saves
+                                                  : t_.nav_updates;
+   const char* intro = page_ == Page::kModsHighway ? t_.gx_intro_highway
+@@ -218,6 +223,7 @@ void App::SettingsBoard(const ImRect& window) {
+                       : page_ == Page::kGraphics ? t_.settings_intro_graphics
+                       : page_ == Page::kEffects  ? t_.board_intro_effects
+                       : page_ == Page::kAudio    ? t_.board_intro_audio
++                      : page_ == Page::kCalibration ? kCalibrationIntro
+                       : page_ == Page::kSaves    ? (saves_off ? t_.gx_saves_by_recomplauncher : t_.board_intro_saves)
+                                                  : (updates_off ? t_.gx_updates_by_recomplauncher
+                                                                 : t_.board_intro_updates);
+diff --git a/src/services/calibration.cpp b/src/services/calibration.cpp
+new file mode 100644
+index 0000000..810a3f1
+--- /dev/null
++++ b/src/services/calibration.cpp
+@@ -0,0 +1,298 @@
++#include "calibration.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <thread>
++
++#include <windows.h>
++
++#include <initguid.h>
++#include <mmdeviceapi.h>
++#include <propsys.h>
++
++#include "launcher_log.h"
++
++namespace launcher::calibration {
++
++namespace {
++
++// --- The game's memory ---
++
++// The console's memory in the game's process, and the scripts' table of globals (script_globals.cpp has the layout).
++constexpr uint64_t kGuestBase = 0x100000000ull;
++constexpr uint32_t kGlobalTable = 0x82986970;
++// $default_lag_settings.xenon as the game has it: with the recompilation's timing and with the disc's.
++constexpr int kStock[][3] = {{-75, -91, 23}, {-45, -61, 53}};  // gem_lag_ms, input_lag_ms, drum_midi_lag_ms
++
++uint32_t Key(const char* text) {
++  uint32_t crc = 0xFFFFFFFFu;
++  for (; *text; ++text) {
++    crc ^= uint8_t(*text);
++    for (int i = 0; i < 8; ++i) crc = crc & 1 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
++  }
++  return crc;
++}
++
++class Memory {
++ public:
++  explicit Memory(HANDLE process) : process_(process) {}
++  uint32_t Load(uint32_t address) const {
++    uint8_t b[4];
++    SIZE_T got = 0;
++    if (address < 0x10000 ||
++        !ReadProcessMemory(process_, reinterpret_cast<const void*>(kGuestBase + address), b, 4, &got) || got != 4) {
++      return 0;
++    }
++    return uint32_t(b[0]) << 24 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 8 | b[3];
++  }
++  bool Store(uint32_t address, int value) const {
++    const uint32_t v = uint32_t(value);
++    const uint8_t b[4] = {uint8_t(v >> 24), uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)};
++    SIZE_T put = 0;
++    return WriteProcessMemory(process_, reinterpret_cast<void*>(kGuestBase + address), b, 4, &put) && put == 4;
++  }
++  int Type(uint32_t node) const { return int(Load(node) >> 8 & 0xFF); }  // 1 an integer, 2 a float, 10 a structure
++  uint32_t Global(const char* name) const {
++    const uint32_t key = Key(name), table = Load(kGlobalTable);
++    uint32_t node = table ? Load(table + (key & 0x7FFF) * 4) : 0;
++    for (int i = 0; node && i < 5000; ++i, node = Load(node + 16)) {
++      if (Load(node + 4) == key) return node;
++    }
++    return 0;
++  }
++  uint32_t Component(uint32_t structure, const char* name) const {
++    const uint32_t key = Key(name);
++    uint32_t c = structure ? Load(structure + 4) : 0;
++    for (int i = 0; c && i < 100; ++i, c = Load(c + 12)) {
++      if (Load(c + 4) == key) return c;
++    }
++    return 0;
++  }
++  // A global number; false when it is not there or not a number.
++  bool Number(const char* name, double& value) const {
++    const uint32_t node = Global(name);
++    if (!node) return false;
++    const uint32_t raw = Load(node + 12);
++    if (Type(node) == 1) {
++      value = int32_t(raw);
++      return true;
++    }
++    if (Type(node) != 2) return false;
++    float f;
++    std::memcpy(&f, &raw, 4);
++    value = f;
++    return std::isfinite(value);
++  }
++
++ private:
++  HANDLE process_;
++};
++
++enum class Applied { kYes, kNotYet, kUnknown, kRefused };
++
++// The three numbers moved by a preset, from whichever stock they came (they always move together, so a preset of ours
++// already in place is recognised). `speed`: the song's, as the game multiplies its own audio lag.
++Applied Apply(const Memory& m, int audio, int video) {
++  const uint32_t global = m.Global("default_lag_settings");
++  const uint32_t console = global && m.Type(global) == 10 ? m.Component(m.Load(global + 12), "xenon") : 0;
++  if (!console || m.Type(console) != 10) return Applied::kNotYet;
++  const uint32_t values = m.Load(console + 8);
++  const uint32_t at[3] = {m.Component(values, "gem_lag_ms"), m.Component(values, "input_lag_ms"),
++                          m.Component(values, "drum_midi_lag_ms")};
++  int now[3];
++  for (int i = 0; i < 3; ++i) {
++    if (!at[i] || m.Type(at[i]) != 1) return Applied::kNotYet;
++    now[i] = int32_t(m.Load(at[i] + 8));
++  }
++  const int* stock = nullptr;
++  for (const auto& s : kStock) {
++    if (now[0] - s[0] == s[2] - now[2] && std::abs(now[0] - s[0]) <= 4000 && std::abs(now[1] - s[1]) <= 4000) stock = s;
++  }
++  if (!stock) return Applied::kUnknown;
++  double speed = 1.0;
++  if (!m.Number("current_speedfactor", speed) || speed < 0.2 || speed > 5.0) speed = 1.0;
++  const int a = int(std::lround(audio * speed));
++  const int want[3] = {stock[0] - a + video, stock[1] - a, stock[2] + a - video};
++  for (int i = 0; i < 3; ++i) {
++    if (now[i] != want[i] && !m.Store(at[i] + 8, want[i])) return Applied::kRefused;
++  }
++  return Applied::kYes;
++}
++
++// --- The sound outputs ---
++
++template <typename T>
++struct Com {
++  T* p = nullptr;
++  ~Com() {
++    if (p) p->Release();
++  }
++};
++
++// PKEY_Device_FriendlyName, the name SDL gives too.
++constexpr PROPERTYKEY kFriendlyName = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
++
++std::string NameOf(IMMDevice* device) {
++  Com<IPropertyStore> store;
++  if (!device || FAILED(device->OpenPropertyStore(STGM_READ, &store.p))) return {};
++  PROPVARIANT v;
++  PropVariantInit(&v);
++  std::string name;
++  if (SUCCEEDED(store.p->GetValue(kFriendlyName, &v)) && v.vt == VT_LPWSTR && v.pwszVal) {
++    const int n = WideCharToMultiByte(CP_UTF8, 0, v.pwszVal, -1, nullptr, 0, nullptr, nullptr);
++    if (n > 1) {
++      name.resize(size_t(n));
++      WideCharToMultiByte(CP_UTF8, 0, v.pwszVal, -1, name.data(), n, nullptr, nullptr);
++      name.resize(size_t(n) - 1);
++    }
++  }
++  PropVariantClear(&v);
++  return name;
++}
++
++std::thread g_thread;
++HANDLE g_stop = nullptr;
++std::atomic<bool> g_own_seen{false};
++
++void Follow(HANDLE process, HANDLE stop, std::vector<Preset> presets, std::string chosen) {
++  const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
++  const Memory memory(process);
++  std::string output;
++  const Preset* preset = nullptr;
++  Applied last = Applied::kNotYet;
++  bool logged = false;
++  int beats = 0;
++  double own_base = 0, own_with_lag = 0;
++  const HANDLE wait[] = {stop, process};
++  while (WaitForMultipleObjects(2, wait, FALSE, 250) == WAIT_TIMEOUT) {
++    // The output twice a second; while none is there (a headset switching off) the last one stays.
++    if (beats++ % 2 == 0) {
++      if (std::string now = CurrentOutput(chosen); !now.empty() && now != output) {
++        output = std::move(now);
++        const auto it = std::find_if(presets.begin(), presets.end(), [&](const Preset& p) { return p.on && p.output == output; });
++        preset = it == presets.end() ? nullptr : &*it;
++        logged = false;
++      }
++    }
++    if (output.empty()) continue;
++    const Applied result = Apply(memory, preset ? preset->audio : 0, preset ? preset->video : 0);
++    if (result == Applied::kYes && !logged) {
++      logged = true;
++      if (preset) {
++        Log("calibration: %s, audio %d ms, screen %d ms (from the next song)", output.c_str(), preset->audio, preset->video);
++      } else {
++        Log("calibration: %s has no preset, the game's own", output.c_str());
++      }
++    }
++    if (result != last) {
++      last = result;
++      if (result == Applied::kUnknown) Log("calibration: the game's timing is not one this launcher knows; left alone");
++      if (result == Applied::kRefused) Log("calibration: Windows refused the change (error %lu)", GetLastError());
++    }
++    // The game's own calibration, when a song has started with a preset: what the save added to the notes' offset.
++    // Twice the same: a look between the scripts' two changes would see one of them only.
++    double base = 0, with_lag = 0, calibrating = 0;
++    memory.Number("calibrate_lag_enabled", calibrating);
++    if (preset && calibrating == 0 && !g_own_seen && memory.Number("time_gem_offset", base) &&
++        memory.Number("time_gem_offset_with_lag", with_lag) && base != 0 && with_lag != 0 && std::abs(with_lag - base) >= 1) {
++      const bool again = own_base == base && own_with_lag == with_lag;
++      own_base = base;
++      own_with_lag = with_lag;
++      if (!again) continue;
++      g_own_seen = true;
++      Log("calibration: the game's own calibration is not 0 (audio less screen %.0f ms): it adds to the preset", base - with_lag);
++    }
++  }
++  if (SUCCEEDED(com)) CoUninitialize();
++  CloseHandle(process);
++}
++
++}  // namespace
++
++std::string ToText(const std::vector<Preset>& presets) {
++  std::string text;
++  for (const Preset& p : presets) {
++    if (!text.empty()) text += '|';
++    for (char c : p.output) {
++      if (c == '%' || c == '|' || c == '=') {
++        text += c == '%' ? "%25" : c == '|' ? "%7C" : "%3D";
++      } else {
++        text += c;
++      }
++    }
++    text += "=" + std::to_string(p.audio) + "," + std::to_string(p.video) + (p.on ? ",1" : ",0");
++  }
++  return text;
++}
++
++std::vector<Preset> FromText(const std::string& text) {
++  std::vector<Preset> presets;
++  for (size_t at = 0; at < text.size();) {
++    const size_t end = std::min(text.find('|', at), text.size());
++    const std::string item = text.substr(at, end - at);
++    at = end + 1;
++    const size_t equals = item.find('=');
++    if (equals == std::string::npos || equals == 0) continue;
++    Preset p;
++    for (size_t i = 0; i < equals; ++i) {
++      if (item[i] == '%' && i + 2 < equals) {
++        p.output += char(std::strtol(item.substr(i + 1, 2).c_str(), nullptr, 16));
++        i += 2;
++      } else {
++        p.output += item[i];
++      }
++    }
++    char* rest = nullptr;
++    p.audio = std::clamp(int(std::strtol(item.c_str() + equals + 1, &rest, 10)), kMin, kMax);
++    if (rest && *rest == ',') p.video = std::clamp(int(std::strtol(rest + 1, &rest, 10)), kMin, kMax);
++    p.on = !(rest && rest[0] == ',' && rest[1] == '0');
++    presets.push_back(std::move(p));
++  }
++  return presets;
++}
++
++std::string CurrentOutput(const std::string& chosen) {
++  Com<IMMDeviceEnumerator> devices;
++  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
++                              reinterpret_cast<void**>(&devices.p)))) {
++    return {};
++  }
++  if (!chosen.empty()) {
++    Com<IMMDeviceCollection> all;
++    UINT count = 0;
++    if (SUCCEEDED(devices.p->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all.p))) all.p->GetCount(&count);
++    for (UINT i = 0; i < count; ++i) {
++      Com<IMMDevice> device;
++      if (SUCCEEDED(all.p->Item(i, &device.p)) && NameOf(device.p) == chosen) return chosen;
++    }
++  }
++  Com<IMMDevice> device;
++  if (FAILED(devices.p->GetDefaultAudioEndpoint(eRender, eConsole, &device.p))) return {};
++  return NameOf(device.p);
++}
++
++void Start(void* game, std::vector<Preset> presets, std::string chosen_output) {
++  Stop();
++  g_own_seen = false;
++  if (std::none_of(presets.begin(), presets.end(), [](const Preset& p) { return p.on; })) return;
++  HANDLE process = nullptr;
++  if (!DuplicateHandle(GetCurrentProcess(), game, GetCurrentProcess(), &process, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
++  g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
++  g_thread = std::thread(Follow, process, g_stop, std::move(presets), std::move(chosen_output));
++}
++
++bool Stop() {
++  if (g_thread.joinable()) {
++    SetEvent(g_stop);
++    g_thread.join();
++    CloseHandle(g_stop);
++    g_stop = nullptr;
++  }
++  return g_own_seen;
++}
++
++}  // namespace launcher::calibration
+diff --git a/src/services/calibration.h b/src/services/calibration.h
+new file mode 100644
+index 0000000..758ecc9
+--- /dev/null
++++ b/src/services/calibration.h
+@@ -0,0 +1,41 @@
++// Settings > Calibration: the audio and screen lag of each sound output, and the running game kept on the one in use.
++//
++// The game adds its calibration at every song's start: setlagoffsets puts $default_lag_settings.xenon (notes, strum, MIDI
++// drums) in place, then the save's calibration comes on top. While the game runs, a thread here follows the sound output
++// (the one chosen in Settings > Audio, or Windows' default) and moves those three numbers by the output's preset: the next
++// song, or the song started again, plays with it. In memory only: no file of the game and no save is touched, and with no
++// preset for an output the game's own numbers are put back.
++//
++// The presets are the whole calibration, so the game's own has to be 0 and 0. It cannot be read apart (the scripts keep
++// only the two together, time_gem_offset_with_lag), so a song that starts with another one is noted (GameOwnSeen).
++
++#pragma once
++
++#include <string>
++#include <vector>
++
++namespace launcher::calibration {
++
++inline constexpr int kMin = -200;
++inline constexpr int kMax = 600;
++
++struct Preset {
++  std::string output;  // the name Windows shows, as audio_output_device has it
++  int audio = 0;       // ms, as the game's calibration screen shows them
++  int video = 0;
++  bool on = true;      // off: the numbers are kept, the game's own calibration is used
++};
++
++// The options file's text: "name=audio,video,on" between '|', % | = escaped.
++std::string ToText(const std::vector<Preset>& presets);
++std::vector<Preset> FromText(const std::string& text);
++
++// The output the game plays on: `chosen` (audio_output_device) when it is connected, else Windows' default. COM needed.
++std::string CurrentOutput(const std::string& chosen);
++
++// Follows the game's process (its HANDLE, duplicated) until Stop.
++void Start(void* game, std::vector<Preset> presets, std::string chosen_output);
++// Whether a song of this run started with a calibration of the game's own besides the preset.
++bool Stop();
++
++}  // namespace launcher::calibration
