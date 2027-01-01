@@ -35,6 +35,13 @@ jobs:
           cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           cmake --build out --target ghwor_launcher_dll scan_test
           ls -la out/*.dll out/*.exe out/sdl3/*.dll
+      - name: Build the game's SDL3.dll, whose controllers never hold the game
+        shell: bash
+        run: |
+          git -C src/thirdparty/rexglue-sdk/thirdparty/sdl3 apply --verbose ../../../../../sdl-xinput.patch
+          cmake -S sdl -B sdlout -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build sdlout --target SDL3-shared
+          mkdir -p ours && cp "$(find sdlout -name SDL3.dll | head -1)" ours/SDL3.dll && ls -la ours
       - name: Scan songs with it
         shell: bash
         run: |
@@ -54,9 +61,17 @@ jobs:
             dumpbin /nologo /exports $file | Select-String "^\s+\d+\s+[0-9A-F]+\s" | ForEach-Object { $_.Line.Trim() -replace "\s+", " " -replace "^(\d+) \S+ \S+ (\S+).*", '$2' } | Sort-Object | Join-String -Separator "," -OutputPrefix "exports: "
             dumpbin /nologo /dependents $file | Select-String "\.dll" | ForEach-Object { $_.Line.Trim() } | Sort-Object | Join-String -Separator "," -OutputPrefix "needs: "
           }
+          $names = foreach ($file in @("$folder\SDL3.dll", "ours\SDL3.dll")) {
+            , @(dumpbin /nologo /exports $file | Select-String "^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)" | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object)
+            "$file $((Get-Item $file).Length) bytes, $((Get-Item $file).VersionInfo.FileVersion)" | Write-Host
+            dumpbin /nologo /dependents $file | Select-String "\.dll" | ForEach-Object { $_.Line.Trim() } | Sort-Object | Join-String -Separator "," -OutputPrefix "needs: " | Write-Host
+          }
+          $missing = Compare-Object $names[0] $names[1] | ForEach-Object { "$($_.InputObject) $($_.SideIndicator)" }
+          "SDL3 exports: $($names[0].Count) and $($names[1].Count); different: $($missing -join ', ')"
+          if ($names[0].Count -lt 100 -or ($missing -like "*<=")) { throw "the game's SDL3.dll has functions ours has not" }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           foreach ($which in "released", "ours") {
-            if ($which -eq "ours") { Copy-Item out\gxnova.dll $old.FullName -Force }
+            if ($which -eq "ours") { Copy-Item out\gxnova.dll $old.FullName -Force; Copy-Item ours\SDL3.dll "$folder\SDL3.dll" -Force }
             $app = Start-Process "$folder\GHWoRRecomp.exe" -WorkingDirectory $folder -PassThru
             Start-Sleep 25
             $app.Refresh()
@@ -76,6 +91,7 @@ jobs:
           name: gxnova-preview
           path: |
             out/gxnova.dll
+            ours/SDL3.dll
             *.png
       - name: Publish
         if: github.ref == 'refs/heads/launcher'
@@ -83,7 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir pack && cp out/gxnova.dll LICENSE ADDITIONAL-TERMS.md preview.patch pack/ && cp HOW-TO.txt "pack/READ ME FIRST.txt"
+          mkdir pack && cp out/gxnova.dll ours/SDL3.dll LICENSE ADDITIONAL-TERMS.md preview.patch sdl-xinput.patch pack/ && cp src/thirdparty/rexglue-sdk/thirdparty/sdl3/LICENSE.txt pack/SDL3-LICENSE.txt && cp HOW-TO.txt "pack/READ ME FIRST.txt"
           7z a -tzip "GH-launcher-edit-${{ github.run_number }}.zip" ./pack/* >/dev/null
           gh release create "gh-launcher-${{ github.run_number }}" "GH-launcher-edit-${{ github.run_number }}.zip" --target "$GITHUB_SHA" --latest=false \
             --title "Guitar Hero launcher edit ${{ github.run_number }} (for GHWoR v2.5.0)" --notes-file RELEASE_NOTES.md

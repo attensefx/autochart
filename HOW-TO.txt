@@ -3,19 +3,20 @@ Edited launcher for GHWoR: Ultimate Edition v2.5.0. It is not an official releas
 Install
 0. Update the game to v2.5.0 first.
 1. Close the game and its launcher.
-2. In your game folder (the one with GHWoRRecomp.exe), rename gxnova.dll to gxnova.dll.original
-   (there is one from an older version already? Delete that one first)
-3. Copy the gxnova.dll from this zip into that folder.
+2. In your game folder (the one with GHWoRRecomp.exe), rename gxnova.dll to gxnova.dll.original and SDL3.dll to
+   SDL3.dll.original (there is one from an older version already? Keep that one and delete the newer file instead)
+3. Copy gxnova.dll and SDL3.dll from this zip into that folder.
 4. Open the launcher. It updates your songs by itself before you play.
 
 Undo
-Delete gxnova.dll and rename gxnova.dll.original back to gxnova.dll. To remove the goals too, switch off
+Delete gxnova.dll and SDL3.dll, and take ".original" off the two old ones. To remove the goals too, switch off
 "Custom song goals" and "Launcher extras" in Mods > Packs.
 
-An official update replaces this file, and it only fits v2.5.0 of the game. To play your own songs online, everyone
-in the session needs this same file and the same songs folder. For a guest to keep Quest progress, the guest needs it.
+An official update replaces these files, and it only fits v2.5.0 of the game. To play your own songs online, everyone
+in the session needs this same gxnova.dll and the same songs folder. For a guest to keep Quest progress, the guest needs it.
 
 Includes code from GHWoR: Ultimate Edition, Copyright (c) 2026 Gustavo Garcia and the GHWoR: Ultimate Edition
 contributors (see AUTHORS.md): https://github.com/ElGuslml/GHWoR-Ultimate-Edition
-Changed by attensefx on 2027-01-01: see preview.patch. Licence: GPL-3.0-only with additional terms (LICENSE,
+Changed by attensefx on 2027-01-01: see preview.patch.
+Includes an altered SDL 3.4.14 (sdl-xinput.patch; zlib licence, SDL3-LICENSE.txt), https://github.com/libsdl-org/SDL. Licence: GPL-3.0-only with additional terms (LICENSE,
 ADDITIONAL-TERMS.md). Source: https://github.com/attensefx/autochart/tree/launcher

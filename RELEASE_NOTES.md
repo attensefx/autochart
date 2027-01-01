@@ -1,14 +1,13 @@
-**Test version, to find what causes the stutter. Wait for the next one unless you're helping to test.**
-
-An edited launcher file (gxnova.dll) for GHWoR: Ultimate Edition **v2.5.0**. It isn't an official release.
+**Test version: the stutter fix hasn't been confirmed on a real PC yet.**
 
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
-**Fixed**
-- **The crash at the start.** Two mistakes in the game scripts that version 20 makes: a gap the game couldn't read past, and a missing end. The launcher now checks the scripts the same way the game reads them before it uses them.
-
 **New**
-- **Stutter record.** If the game stands still for a moment in the middle of a song, the launcher writes down where it was stuck, in logs\stutters.txt. It only reads the game. This is to find the cause; it doesn't fix the stutter yet.
+- **A fix for the short freezes in songs.** The logs showed them coming every 15 minutes while a guitar was connected. The game asks Windows for the guitar's state and battery a thousand times a second, and everything waited when Windows took 0.1 seconds to answer. Each guitar is now read on the side, so the song and the picture carry on. This is the second file in the zip, SDL3.dll.
+- **Stutter record.** If the game still stands still for a moment in a song, the launcher writes down where it was stuck, in logs\stutters.txt.
+
+**Fixed**
+- **The crash at the start in version 20.** The launcher now checks the game scripts it makes the same way the game reads them.
 
 **From version 20, now played in the real game**
 - **Your songs as menu music.** The main menu plays 30-second clips of your own songs at random. 120 songs are in the mix at a time, and a different 120 are picked each day.
@@ -32,8 +31,8 @@ These are in one pack, "Launcher extras", in Mods > Packs.
 
 **Tested:** the game starts, the menu music changes every 30 seconds, NEW! shows, song previews work, and songs play through to the results.
 
-**To install:** update the game to 2.5.0. Close the game and its launcher, rename gxnova.dll in the game folder to gxnova.dll.original (delete one left from an older version first), copy this one in, then open the launcher. It updates your songs by itself. To undo it, delete the new file and rename the old one back.
+**To install:** update the game to 2.5.0. Close the game and its launcher, rename gxnova.dll and SDL3.dll in the game folder to gxnova.dll.original and SDL3.dll.original, copy the two new ones in, then open the launcher. It updates your songs by itself. To undo it, delete the new files and rename the old ones back.
 
-An official update replaces this file.
+An official update replaces these files.
 
 Includes code from [GHWoR: Ultimate Edition](https://github.com/ElGuslml/GHWoR-Ultimate-Edition), Copyright (c) 2026 Gustavo Garcia and the GHWoR: Ultimate Edition contributors. GPL-3.0-only with additional terms; the source is the `launcher` branch.
