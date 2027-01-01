@@ -1,4 +1,4 @@
-# The game's SDL3.dll with sdl-xinput.patch: the same version and the same choices as rexglue-sdk's thirdparty/CMakeLists.txt.
+# The game's SDL3.dll with sdl-devices.patch: the same version and the same choices as rexglue-sdk's thirdparty/CMakeLists.txt.
 cmake_minimum_required(VERSION 3.24)
 project(game_sdl LANGUAGES C CXX RC)
 set(SDK "${CMAKE_CURRENT_SOURCE_DIR}/../src/thirdparty/rexglue-sdk/thirdparty")

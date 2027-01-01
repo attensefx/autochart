@@ -18,5 +18,5 @@ in the session needs this same gxnova.dll and the same songs folder. For a guest
 Includes code from GHWoR: Ultimate Edition, Copyright (c) 2026 Gustavo Garcia and the GHWoR: Ultimate Edition
 contributors (see AUTHORS.md): https://github.com/ElGuslml/GHWoR-Ultimate-Edition
 Changed by attensefx on 2027-01-01: see preview.patch.
-Includes an altered SDL 3.4.14 (sdl-xinput.patch; zlib licence, SDL3-LICENSE.txt), https://github.com/libsdl-org/SDL. Licence: GPL-3.0-only with additional terms (LICENSE,
+Includes an altered SDL 3.4.14 (sdl-devices.patch; zlib licence, SDL3-LICENSE.txt), https://github.com/libsdl-org/SDL. Licence: GPL-3.0-only with additional terms (LICENSE,
 ADDITIONAL-TERMS.md). Source: https://github.com/attensefx/autochart/tree/launcher

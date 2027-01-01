@@ -1,0 +1,328 @@
+diff --git a/src/hidapi/windows/hid.c b/src/hidapi/windows/hid.c
+index 7e02c63..618200d 100644
+--- a/src/hidapi/windows/hid.c
++++ b/src/hidapi/windows/hid.c
+@@ -378,7 +378,12 @@ static void register_string_error(hid_device *dev, const WCHAR *string_error)
+ 	register_string_error_to_buffer(&dev->last_error_str, string_error);
+ }
+ 
+-static wchar_t *last_global_error_str = NULL;
++/* CHANGED: one a thread, as SDL's HIDAPI driver now enumerates on a thread of its own. */
++#ifdef _MSC_VER
++static __declspec(thread) wchar_t *last_global_error_str = NULL;
++#else
++static __thread wchar_t *last_global_error_str = NULL;
++#endif
+ 
+ static void register_global_winapi_error(const WCHAR *op)
+ {
+diff --git a/src/joystick/hidapi/SDL_hidapijoystick.c b/src/joystick/hidapi/SDL_hidapijoystick.c
+index 9315f4d..5ccda56 100644
+--- a/src/joystick/hidapi/SDL_hidapijoystick.c
++++ b/src/joystick/hidapi/SDL_hidapijoystick.c
+@@ -244,6 +244,7 @@ float HIDAPI_RemapVal(float val, float val_min, float val_max, float output_min,
+ }
+ 
+ static void HIDAPI_UpdateDeviceList(void);
++static void HIDAPI_UpdateDeviceListFrom(struct SDL_hid_device_info *devs);
+ static void HIDAPI_JoystickClose(SDL_Joystick *joystick);
+ 
+ static SDL_GamepadType SDL_GetJoystickGameControllerProtocol(const char *name, Uint16 vendor, Uint16 product, int interface_number, int interface_class, int interface_subclass, int interface_protocol)
+@@ -1129,10 +1130,51 @@ static bool HIDAPI_CreateCombinedJoyCons(void)
+     return false;
+ }
+ 
++/*
++ * CHANGED FROM THE ORIGINAL SDL (github.com/attensefx/autochart, branch launcher).
++ * Enumerating the PC's HID devices takes tens of milliseconds, and it was done with SDL's joysticks locked each time any
++ * HID device came or went (a headset, a mouse): everybody who reads a controller stood still. After the start it is now
++ * done by a thread of its own, without the lock, and only its result is taken in under it.
++ */
++static SDL_Thread *s_enumerate_thread;
++static SDL_AtomicInt s_enumerate_done;
++static struct SDL_hid_device_info *s_enumerated;
++
++static int SDLCALL HIDAPI_EnumerateThread(void *data)
++{
++    (void)data;
++    s_enumerated = SDL_hid_enumerate(0, 0);
++    SDL_SetAtomicInt(&s_enumerate_done, 1);
++    return 0;
++}
++
++static struct SDL_hid_device_info *HIDAPI_TakeEnumerated(void)
++{
++    struct SDL_hid_device_info *devs;
++
++    SDL_WaitThread(s_enumerate_thread, NULL);
++    s_enumerate_thread = NULL;
++    devs = s_enumerated;
++    s_enumerated = NULL;
++    return devs;
++}
++
+ static void HIDAPI_UpdateDeviceList(void)
++{
++    SDL_LockJoysticks();
++    if (SDL_HIDAPI_hints_changed) {
++        SDL_HIDAPI_UpdateDrivers();
++        SDL_HIDAPI_hints_changed = false;
++    }
++    HIDAPI_UpdateDeviceListFrom((SDL_HIDAPI_numdrivers > 0) ? SDL_hid_enumerate(0, 0) : NULL);
++    SDL_UnlockJoysticks();
++}
++
++// Takes the list of devices, which is freed
++static void HIDAPI_UpdateDeviceListFrom(struct SDL_hid_device_info *devs)
+ {
+     SDL_HIDAPI_Device *device;
+-    struct SDL_hid_device_info *devs, *info;
++    struct SDL_hid_device_info *info;
+ 
+     SDL_LockJoysticks();
+ 
+@@ -1150,9 +1192,8 @@ static void HIDAPI_UpdateDeviceList(void)
+     }
+ 
+     // Enumerate the devices
+-    if (SDL_HIDAPI_numdrivers > 0) {
+-        devs = SDL_hid_enumerate(0, 0);
+-        if (devs) {
++    if (devs) {
++        if (SDL_HIDAPI_numdrivers > 0) {
+             for (info = devs; info; info = info->next) {
+                 if (!info->path) {
+                     // We can't open this, ignore it
+@@ -1171,8 +1212,8 @@ static void HIDAPI_UpdateDeviceList(void)
+                     HIDAPI_AddDevice(info, 0, NULL);
+                 }
+             }
+-            SDL_hid_free_enumeration(devs);
+         }
++        SDL_hid_free_enumeration(devs);
+     }
+ 
+     // Remove any devices that weren't seen or have been disconnected due to read errors
+@@ -1433,10 +1474,20 @@ SDL_GamepadType HIDAPI_GetGamepadTypeFromGUID(SDL_GUID guid)
+ static void HIDAPI_JoystickDetect(void)
+ {
+     if (HIDAPI_StartUpdatingDevices()) {
+-        Uint32 count = SDL_hid_device_change_count();
+-        if (SDL_HIDAPI_change_count != count) {
+-            SDL_HIDAPI_change_count = count;
+-            HIDAPI_UpdateDeviceList();
++        if (s_enumerate_thread) {
++            if (SDL_GetAtomicInt(&s_enumerate_done)) {
++                HIDAPI_UpdateDeviceListFrom(HIDAPI_TakeEnumerated());
++            }
++        } else {
++            Uint32 count = SDL_hid_device_change_count();
++            if (SDL_HIDAPI_change_count != count) {
++                SDL_HIDAPI_change_count = count;
++                SDL_SetAtomicInt(&s_enumerate_done, 0);
++                s_enumerate_thread = SDL_CreateThread(HIDAPI_EnumerateThread, "HIDAPI list", NULL);
++                if (!s_enumerate_thread) {
++                    HIDAPI_UpdateDeviceList();
++                }
++            }
+         }
+         HIDAPI_FinishUpdatingDevices();
+     }
+@@ -1739,6 +1790,10 @@ static void HIDAPI_JoystickQuit(void)
+ 
+     SDL_HIDAPI_QuitRumble();
+ 
++    if (s_enumerate_thread) {
++        SDL_hid_free_enumeration(HIDAPI_TakeEnumerated());
++    }
++
+     while (SDL_HIDAPI_devices) {
+         SDL_HIDAPI_Device *device = SDL_HIDAPI_devices;
+         if (device->parent) {
+diff --git a/src/joystick/windows/SDL_dinputjoystick.c b/src/joystick/windows/SDL_dinputjoystick.c
+index c671260..a03da1d 100644
+--- a/src/joystick/windows/SDL_dinputjoystick.c
++++ b/src/joystick/windows/SDL_dinputjoystick.c
+@@ -567,6 +567,52 @@ err:
+ #undef CHECK
+ }
+ 
++/*
++ * CHANGED FROM THE ORIGINAL SDL (github.com/attensefx/autochart, branch launcher).
++ * Which game controllers DirectInput has, as one number: asked by the joystick thread, with a DirectInput of its own and
++ * without SDL's lock, so that SDL's own search (slow, and with the lock) is only made when one came or went.
++ */
++static LPDIRECTINPUT8 s_look_dinput = NULL;
++
++static BOOL CALLBACK LookCallback(LPCDIDEVICEINSTANCE device, LPVOID context)
++{
++    // Added up: the order they come in does not matter
++    *(Uint64 *)context += ((Uint64)SDL_murmur3_32(&device->guidInstance, sizeof(device->guidInstance), 1) << 32) |
++                          SDL_murmur3_32(&device->guidProduct, sizeof(device->guidProduct), 2);
++    return DIENUM_CONTINUE;
++}
++
++Uint64 SDL_DINPUT_JoystickLook(void)
++{
++    Uint64 seen = 0;
++
++    if (!dinput) {
++        return 0;
++    }
++    if (!s_look_dinput) {
++        if (FAILED(CoCreateInstance(&CLSID_DirectInput8, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectInput8, (LPVOID *)&s_look_dinput))) {
++            s_look_dinput = NULL;
++            return SDL_GetTicksNS(); // not known: taken as changed
++        }
++        if (FAILED(IDirectInput8_Initialize(s_look_dinput, GetModuleHandle(NULL), DIRECTINPUT_VERSION))) {
++            SDL_DINPUT_JoystickLookDone();
++            return SDL_GetTicksNS();
++        }
++    }
++    if (FAILED(IDirectInput8_EnumDevices(s_look_dinput, DI8DEVCLASS_GAMECTRL, LookCallback, &seen, DIEDFL_ATTACHEDONLY))) {
++        return SDL_GetTicksNS();
++    }
++    return seen;
++}
++
++void SDL_DINPUT_JoystickLookDone(void)
++{
++    if (s_look_dinput) {
++        IDirectInput8_Release(s_look_dinput);
++        s_look_dinput = NULL;
++    }
++}
++
+ void SDL_DINPUT_JoystickDetect(JoyStick_DeviceData **pContext)
+ {
+     if (!dinput) {
+@@ -1202,6 +1248,15 @@ bool SDL_DINPUT_JoystickInit(void)
+     return true;
+ }
+ 
++Uint64 SDL_DINPUT_JoystickLook(void)
++{
++    return 0;
++}
++
++void SDL_DINPUT_JoystickLookDone(void)
++{
++}
++
+ void SDL_DINPUT_JoystickDetect(JoyStick_DeviceData **pContext)
+ {
+ }
+diff --git a/src/joystick/windows/SDL_dinputjoystick_c.h b/src/joystick/windows/SDL_dinputjoystick_c.h
+index 6f89f72..e3669bc 100644
+--- a/src/joystick/windows/SDL_dinputjoystick_c.h
++++ b/src/joystick/windows/SDL_dinputjoystick_c.h
+@@ -26,6 +26,8 @@ extern "C" {
+ #endif
+ 
+ extern bool SDL_DINPUT_JoystickInit(void);
++extern Uint64 SDL_DINPUT_JoystickLook(void);
++extern void SDL_DINPUT_JoystickLookDone(void);
+ extern void SDL_DINPUT_JoystickDetect(JoyStick_DeviceData **pContext);
+ extern bool SDL_DINPUT_JoystickPresent(Uint16 vendor, Uint16 product, Uint16 version);
+ extern bool SDL_DINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joystickdevice);
+diff --git a/src/joystick/windows/SDL_windowsjoystick.c b/src/joystick/windows/SDL_windowsjoystick.c
+index a7ed293..59f2aca 100644
+--- a/src/joystick/windows/SDL_windowsjoystick.c
++++ b/src/joystick/windows/SDL_windowsjoystick.c
+@@ -64,15 +64,54 @@ static GUID GUID_DEVINTERFACE_HID = { 0x4D1E55B2L, 0xF16F, 0x11CF, { 0x88, 0xCB,
+ JoyStick_DeviceData *SYS_Joystick; // array to hold joystick ID values
+ 
+ 
++/*
++ * CHANGED FROM THE ORIGINAL SDL (github.com/attensefx/autochart, branch launcher).
++ * The search for controllers (WINDOWS_JoystickDetect: DirectInput's devices opened one by one) takes 100 ms and is made
++ * with SDL's joysticks locked. It was made up to three times whenever any HID device came or went, a headset or a mouse
++ * too, and everybody who reads a controller stood still. Now the joystick thread, told of a device, first looks by itself
++ * which controllers there are (LookForControllers, without the lock), and the search is made when those are others.
++ */
++static SDL_AtomicInt s_looking;        // the joystick thread looks
++static SDL_AtomicInt s_othersSeen;     // and saw other controllers, or somebody asked for a search
++static Uint64 s_controllersSeen = 0;   // its last look
++
+ static bool WindowsDeviceChanged(void)
+ {
+-    return (s_lastDeviceChange != WIN_GetLastDeviceNotification());
++    if (SDL_GetAtomicInt(&s_looking)) {
++        return SDL_GetAtomicInt(&s_othersSeen) != 0;
++    }
++    return SDL_GetAtomicInt(&s_othersSeen) || (s_lastDeviceChange != WIN_GetLastDeviceNotification());
+ }
+ 
+ static void SetWindowsDeviceChanged(void)
+ {
+     s_lastDeviceChange = 0;
++    SDL_SetAtomicInt(&s_othersSeen, 1);
++}
++
++#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
++static void LookForControllers(void)
++{
++    Uint64 seen = SDL_DINPUT_JoystickLook();
++
++#ifdef SDL_JOYSTICK_XINPUT
++    if (SDL_XINPUT_Enabled() && XINPUTGETCAPABILITIES) {
++        DWORD userId;
++        for (userId = 0; userId < XUSER_MAX_COUNT; userId++) {
++            XINPUT_CAPABILITIES capabilities;
++            SDL_zero(capabilities);
++            if (XINPUTGETCAPABILITIES(userId, XINPUT_FLAG_GAMEPAD, &capabilities) == ERROR_SUCCESS) {
++                seen += ((Uint64)(0x101 + capabilities.SubType) << (userId * 12)) * 0x9E3779B97F4A7C15ull;
++            }
++        }
++    }
++#endif
++    if (seen != s_controllersSeen) {
++        s_controllersSeen = seen;
++        SetWindowsDeviceChanged();
++    }
+ }
++#endif
+ 
+ void WINDOWS_RAWINPUTEnabledChanged(void)
+ {
+@@ -112,7 +151,7 @@ static LRESULT CALLBACK SDL_PrivateJoystickDetectProc(HWND hwnd, UINT msg, WPARA
+         if (wParam == IDT_SDL_DEVICE_CHANGE_TIMER_1 ||
+             wParam == IDT_SDL_DEVICE_CHANGE_TIMER_2) {
+             KillTimer(hwnd, wParam);
+-            SetWindowsDeviceChanged();
++            LookForControllers();
+             return true;
+         }
+         break;
+@@ -231,6 +270,13 @@ static int SDLCALL SDL_JoystickThread(void *_data)
+     }
+ #endif
+ 
++#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
++    if (s_notification_data.hNotify) {
++        LookForControllers(); // the first look asks for a search: a controller may have come since SDL's start
++        SDL_SetAtomicInt(&s_looking, 1);
++    }
++#endif
++
+     SDL_LockMutex(s_mutexJoyStickEnum);
+     while (s_bJoystickThreadQuit == false) {
+ #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+@@ -264,6 +310,9 @@ static int SDLCALL SDL_JoystickThread(void *_data)
+     SDL_UnlockMutex(s_mutexJoyStickEnum);
+ 
+ #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
++    SDL_SetAtomicInt(&s_looking, 0);
++    s_controllersSeen = 0;
++    SDL_DINPUT_JoystickLookDone();
+     SDL_CleanupDeviceNotification(&s_notification_data);
+ #endif
+ 
+@@ -399,6 +448,7 @@ void WINDOWS_JoystickDetect(void)
+     }
+ 
+     s_lastDeviceChange = WIN_GetLastDeviceNotification();
++    SDL_SetAtomicInt(&s_othersSeen, 0);
+ 
+     pCurList = SYS_Joystick;
+     SYS_Joystick = NULL;

@@ -3,7 +3,7 @@
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **New**
-- **A fix for the short freezes in songs.** The logs showed them coming every 15 minutes while a guitar was connected. The game asks Windows for the guitar's state and battery a thousand times a second, and everything waited when Windows took 0.1 seconds to answer. Each guitar is now read on the side, so the song and the picture carry on. This is the second file in the zip, SDL3.dll.
+- **A fix for the short freezes in songs.** Whenever any USB or wireless device on the PC came or went (a headset, a mouse receiver), the game searched for controllers twice, and everything waited 0.1 seconds each time. Some devices do that every 15 minutes, which is exactly the pattern in the logs. The search now runs on the side, and the game only waits when a real controller came or went. This is the second file in the zip, SDL3.dll.
 - **Stutter record.** If the game still stands still for a moment in a song, the launcher writes down where it was stuck, in logs\stutters.txt.
 
 **Fixed**
