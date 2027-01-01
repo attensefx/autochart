@@ -165,10 +165,10 @@ index 35119ba..4ae5f98 100644
    fs::remove(folder / L"charts", ec);  // only when empty
 diff --git a/modules/guitar_hero/game_extras.h b/modules/guitar_hero/game_extras.h
 new file mode 100644
-index 0000000..f2e077c
+index 0000000..1eaafe8
 --- /dev/null
 +++ b/modules/guitar_hero/game_extras.h
-@@ -0,0 +1,504 @@
+@@ -0,0 +1,520 @@
 +// What this edited launcher changes in the game's scripts (not part of the official one), in one pack of the Mods folder
 +// made from the player's own qb.pab and qs.pak; the game's files are not touched. On and off in Mods > Packs.
 +//
@@ -207,6 +207,7 @@ index 0000000..f2e077c
 +#include <stdexcept>
 +#include <string>
 +#include <string_view>
++#include <utility>
 +#include <vector>
 +
 +#include "gh_formats.h"
@@ -222,7 +223,7 @@ index 0000000..f2e077c
 +namespace fs = std::filesystem;
 +constexpr const char* kPack = "fast-song-list";  // the pack's first name: whoever switched it off keeps it off
 +constexpr const char* kOldPack = "song-list-skip-ten";
-+constexpr const char* kVersion = "3";
++constexpr const char* kVersion = "4";
 +
 +// The packed bytes as the game's scripts are stored (Okumura's LZSS: 12 bits back from a window that starts at 0xFEE,
 +// 3 to 18 long, a flag bit 1 for a byte as it is), the fewest there can be; the first `loose` bytes as they are, for a
@@ -440,6 +441,7 @@ index 0000000..f2e077c
 +  if (found != times) throw std::runtime_error("a line is not the game's: " + std::string(line));
 +}
 +
++constexpr uint32_t kOfficialText = 0xC68DF46A;  // " GH: Warriors of Rock ", the game's own songs in the song list
 +constexpr uint32_t kNewText = 0xCF0F00A2;  // "TEXTURE FOUND %s", of a line for the developers' console
 +
 +constexpr std::string_view kMenuMusic = R"qb(
@@ -581,22 +583,36 @@ index 0000000..f2e077c
 +  return Repack(packed_pab, s.pab());
 +}
 +
-+// The text "%s    NEW!" in place of the developers' one; \cg is the brighter yellow of the game's text colours.
-+inline Bytes ChangeTexts(const Bytes& packed) {
-+  Bytes texts = gh::Inflate(packed);
++// A text of the game's in the room it has: its place and its length, in letters.
++inline std::pair<size_t, size_t> TextAt(const Bytes& texts, uint32_t name) {
 +  char key[16];
-+  std::snprintf(key, sizeof key, "%08x \"\\L", kNewText);
++  std::snprintf(key, sizeof key, "%08x \"\\L", name);
 +  Bytes wide;
 +  for (const char* c = key; *c; ++c) wide.push_back(uint8_t(*c)), wide.push_back(0);
 +  const auto found = std::search(texts.begin(), texts.end(), wide.begin(), wide.end());
 +  if (found == texts.end() || std::search(found + 2, texts.end(), wide.begin(), wide.end()) != texts.end()) throw std::runtime_error("the text is not the game's");
-+  size_t at = size_t(found - texts.begin()) + wide.size(), end = at;
++  const size_t at = size_t(found - texts.begin()) + wide.size();
++  size_t end = at;
 +  while (end + 1 < texts.size() && !(texts[end] == '"' && texts[end + 1] == 0)) end += 2;
++  return {at, (end - at) / 2};
++}
++
++// The text "%s    NEW!" in place of the developers' one; \cg is the brighter yellow of the game's text colours. And the
++// game's own songs as "Official Songs (GHWoR)", without the space that put them before the player's.
++inline Bytes ChangeTexts(const Bytes& packed) {
++  Bytes texts = gh::Inflate(packed);
++  auto put = [&texts](size_t at, const std::string& now) {
++    for (size_t i = 0; i < now.size(); ++i) texts[at + i * 2] = uint8_t(now[i]), texts[at + i * 2 + 1] = 0;
++  };
++  const auto [at, length] = TextAt(texts, kNewText);
 +  const std::string left = "%s", right = "\\cgNEW!\\c0";
-+  const size_t length = (end - at) / 2;
 +  if (length < left.size() + 1 + right.size() || length > 24) throw std::runtime_error("the text has no room");
 +  const std::string now = left + std::string(length - left.size() - right.size(), ' ') + right;
-+  for (size_t i = 0; i < length; ++i) texts[at + i * 2] = uint8_t(now[i]), texts[at + i * 2 + 1] = 0;
++  put(at, now);
++  const auto [official, room] = TextAt(texts, kOfficialText);
++  const std::string name = room >= 22 ? "Official Songs (GHWoR)" : "Official Songs";
++  if (room < name.size()) throw std::runtime_error("the official songs' name has no room");
++  put(official, name + std::string(room - name.size(), ' '));
 +  return Repack(packed, texts);
 +}
 +
@@ -636,7 +652,7 @@ index 0000000..f2e077c
 +  for (const auto& [name, data] : texts) goals::Save(to / name, data.data(), data.size());
 +  const bool first = !fs::exists(pack / "mod.toml");
 +  const std::string about =
-+      "format = 1\nid = \"fast-song-list\"\nname = \"Launcher extras\"\nversion = \"3\"\nauthor = \"Made by this launcher\"\n"
++      "format = 1\nid = \"fast-song-list\"\nname = \"Launcher extras\"\nversion = \"4\"\nauthor = \"Made by this launcher\"\n"
 +      "description = \"Your songs as menu music, NEW! on new songs, Quest progress for guests, and a faster song list.\"\n"
 +      "title_id = \"41560883\"\n";
 +  goals::Save(pack / "mod.toml", about.data(), about.size());
@@ -1563,10 +1579,10 @@ index 0000000..7b4d3cd
 +}  // namespace launcher::goals
 diff --git a/modules/guitar_hero/song_news.h b/modules/guitar_hero/song_news.h
 new file mode 100644
-index 0000000..0999469
+index 0000000..2091e10
 --- /dev/null
 +++ b/modules/guitar_hero/song_news.h
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,177 @@
 +// The player's songs of the last days (added in this edited launcher; not part of the official one): their titles get
 +// "NEW!" in the song list (game_extras.h). When each song came is kept beside the library, in song_news.txt: a line a
 +// song, "<seconds>|<id>|<folder>". A chart made again keeps its folder, so it is not new again.
@@ -1575,6 +1591,7 @@ index 0000000..0999469
 +// the song has none of its own (the usual is 1).
 +#pragma once
 +
++#include <algorithm>
 +#include <chrono>
 +#include <cstdint>
 +#include <cstdlib>
@@ -1613,8 +1630,28 @@ index 0000000..0999469
 +  return ids;
 +}
 +
++// The song list's groups, in the order the game puts them (by name): the songs of the last days, then the others, with
++// the playlists that were made by folders or song.ini inside. What the launcher wrote is kept beside it, in list_was=.
++constexpr const char* kNewList = "New";
++constexpr const char* kLibraryList = "Your Library";
++
++inline std::string ListOf(bool fresh, const std::string& was, const std::string& folder) {
++  if (fresh) return kNewList;
++  const size_t bar = was.find('|');
++  const std::string top = was.substr(0, bar);
++  // The chosen folder's own name says nothing: its place is the library's.
++  bool chosen = top.empty();
++  for (size_t at = 0; at < folder.size() && !chosen;) {
++    const size_t end = std::min(folder.find_first_of("\\/", at), folder.size());
++    chosen = folder.compare(at, end - at, top) == 0;
++    at = end + 1;
++  }
++  if (chosen) return bar == std::string::npos ? kLibraryList : kLibraryList + was.substr(bar);
++  return std::string(kLibraryList) + "|" + was;
++}
++
 +struct Song {
-+  std::string id, folder;
++  std::string id, folder, list, was;
 +  size_t first = 0, last = 0;  // its lines
 +  bool own = false, marked = false, fresh = false;
 +};
@@ -1645,6 +1682,8 @@ index 0000000..0999469
 +    if (!line.empty()) s.last = i;
 +    if (line.rfind("id=", 0) == 0) s.id = line.substr(3);
 +    else if (line.rfind("folder=", 0) == 0) s.folder = line.substr(7);
++    else if (line.rfind("list=", 0) == 0) s.list = line.substr(5);
++    else if (line.rfind("list_was=", 0) == 0) s.was = line.substr(9);
 +    else if (line == mark) s.marked = true;
 +    else if (line.rfind("vocals_scroll_speed=", 0) == 0) s.own = true;
 +  }
@@ -1696,14 +1735,22 @@ index 0000000..0999469
 +    while (next < songs.size() && songs[next].last < i) ++next;
 +    const Song* s = next < songs.size() && songs[next].first <= i ? &songs[next] : nullptr;
 +    const bool wanted = s && s->fresh && !s->own;
++    const bool ours = s && (s->list == kNewList || s->list.rfind(kLibraryList, 0) == 0);
++    const std::string was = !s ? "" : ours ? s->was : s->list, list = s ? ListOf(s->fresh, was, s->folder) : "";
 +    if (s && lines[i] == mark && !wanted) {
 +      changed = true;
++    } else if (s && (lines[i].rfind("list=", 0) == 0 || lines[i].rfind("list_was=", 0) == 0)) {
++      // Written below, after the song's last line.
 +    } else {
 +      out += lines[i] + "\n";
 +    }
 +    if (wanted && !s->marked && i == s->last) {
 +      out += mark + "\n";
 +      changed = true;
++    }
++    if (s && i == s->last) {
++      out += "list=" + list + "\nlist_was=" + was + "\n";
++      changed |= list != s->list || was != s->was;
 +    }
 +  }
 +  if (changed) goals::Save(library, out.data(), out.size());
@@ -1887,10 +1934,10 @@ index 85ba673..98f7476 100644
    // again, and a notice when the exit code is not 0.
    void GameExited(uint32_t exit_code);
 diff --git a/src/core/main.cpp b/src/core/main.cpp
-index 0521321..9cde288 100644
+index 0521321..6e487f4 100644
 --- a/src/core/main.cpp
 +++ b/src/core/main.cpp
-@@ -48,11 +48,13 @@
+@@ -48,11 +48,14 @@
  #include "app.h"
  #include "game.h"
  #include "game_process.h"
@@ -1901,10 +1948,19 @@ index 0521321..9cde288 100644
  #include "launcher_version.h"
  #include "prepare.h"
 +#include "stutter_log.h"
++#include "song_list_name.h"
  #include "ui/backdrop.h"
  #include "ui/gfx.h"
  #include "ui/keyboard.h"
-@@ -520,6 +522,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+@@ -191,6 +194,7 @@ class GameProcess {
+       CloseHandle(job_);  // the game still runs, only not tied to the launcher
+       job_ = nullptr;
+     }
++    launcher::Log("the song list's name for your songs: %s", launcher::NameCustomSongs(process.hProcess, exe));
+     ResumeThread(process.hThread);
+     CloseHandle(process.hThread);
+     process_ = process.hProcess;
+@@ -520,6 +524,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
    launcher::OpenControllers();
    LogGamepads("at the start");
    GameProcess game;
@@ -1912,7 +1968,7 @@ index 0521321..9cde288 100644
    uint64_t game_started_at = 0;  // SDL_GetTicks()
    uint64_t returned_at = 0;      // SDL_GetTicks() when the launcher came back from the game
    bool log_first_input = false;  // the first input after the game, and whether the window had the focus
-@@ -578,8 +581,10 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+@@ -578,8 +583,10 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
        launcher::Log("Play: starting %s%s", launcher::LogText(exe.wstring()).c_str(),
                      launcher::LogText(game_arguments).c_str());
        if (found && game.Start(exe, launcher::GameCommandLine(exe) + game_arguments)) {
@@ -1923,7 +1979,7 @@ index 0521321..9cde288 100644
          app.GameStarted();
        } else {
          launcher::Log(found ? "the game did not start" : "the game's program is missing");
-@@ -611,6 +616,8 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+@@ -611,6 +618,8 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
          start_cancelled = false;
          launcher::Log("the game exited (code 0x%08X) after %.1f s", exit_code,
                        double(SDL_GetTicks() - game_started_at) / 1000.0);
@@ -1932,7 +1988,7 @@ index 0521321..9cde288 100644
          game.Close();
          launcher::ChooseGameInputReports();
          SDL_InitSubSystem(SDL_INIT_GAMEPAD);
-@@ -620,6 +627,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+@@ -620,6 +629,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
          io.ClearInputKeys();
          io.ClearInputMouse();
          app.GameExited(exit_code);
@@ -1940,7 +1996,7 @@ index 0521321..9cde288 100644
          if (hidden) {
            // Shown without activating it: activated while another window still had the foreground, SDL would not
            // see the activation as its focus (its keyboard events then name no window, and ImGui drops them).
-@@ -838,6 +846,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+@@ -838,6 +848,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
      }
    }
  
@@ -2022,6 +2078,79 @@ index cfbdfca..9f21e29 100644
      case Page::kGame:
      case Page::kOnline:
        // GXNova's Settings: up and down, left and right change, X resets the row, B back to Home.
+diff --git a/src/core/song_list_name.h b/src/core/song_list_name.h
+new file mode 100644
+index 0000000..6f129d9
+--- /dev/null
++++ b/src/core/song_list_name.h
+@@ -0,0 +1,67 @@
++// The player's songs under " Custom Songs" in the game's song list, not "Clone Hero": the name is the game program's own
++// text, changed in its memory before it runs (the file is not touched). The space puts them before the other sources, as
++// it does the disc's songs (game_extras.h takes that one away). A program without the text, once, is left as it is.
++#pragma once
++
++#include <windows.h>
++
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <vector>
++
++namespace launcher {
++
++inline constexpr char kSongsWere[16] = "Clone Hero";  // with the zeros after it
++inline constexpr char kSongsAre[16] = " Custom Songs";
++
++// Where the text is in the program, from its start in memory; 0 when it is not there, or there twice.
++inline uint32_t SongListNamePlace(const std::vector<char>& file) {
++  auto u32 = [&](size_t at) { uint32_t v = 0; if (at + 4 <= file.size()) std::memcpy(&v, file.data() + at, 4); return v; };
++  const size_t pe = u32(0x3C);
++  if (pe + 24 > file.size() || u32(pe) != 0x4550) return 0;
++  const size_t count = u32(pe + 4) >> 16, sections = pe + 24 + (u32(pe + 20) & 0xFFFF);
++  uint32_t place = 0;
++  for (size_t i = 0; i < count; ++i) {
++    const size_t s = sections + i * 40;
++    if (s + 40 > file.size() || std::memcmp(file.data() + s, ".rdata\0", 7) != 0) continue;
++    const size_t from = u32(s + 20), size = u32(s + 16);
++    if (from + size > file.size()) return 0;
++    // A text of its own: a zero before it, and zeros to the 16th byte.
++    for (size_t at = from + 1; at + sizeof kSongsWere <= from + size; ++at) {
++      if (file[at] != kSongsWere[0] || file[at - 1] || std::memcmp(file.data() + at, kSongsWere, sizeof kSongsWere) != 0) continue;
++      if (place) return 0;
++      place = u32(s + 12) + uint32_t(at - from);
++    }
++  }
++  return place;
++}
++
++// `process`: made and not yet running.
++inline const char* NameCustomSongs(HANDLE process, const std::filesystem::path& exe) {
++  std::ifstream in(exe, std::ios::binary);
++  const std::vector<char> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++  const uint32_t place = SongListNamePlace(file);
++  if (!place) return "not in this version of the game";
++  MEMORY_BASIC_INFORMATION part;
++  const char* last = nullptr;
++  for (const char* at = nullptr; VirtualQueryEx(process, at, &part, sizeof part) == sizeof part; at = static_cast<const char*>(part.BaseAddress) + part.RegionSize) {
++    char* base = static_cast<char*>(part.AllocationBase);
++    if (part.State != MEM_COMMIT || part.Type != MEM_IMAGE || base == last) continue;
++    last = base;
++    char now[sizeof kSongsWere];
++    SIZE_T size = 0;
++    if (!ReadProcessMemory(process, base + place, now, sizeof now, &size) || size != sizeof now || std::memcmp(now, kSongsWere, sizeof now) != 0) continue;
++    DWORD was = 0;
++    if (!VirtualProtectEx(process, base + place, sizeof kSongsAre, PAGE_READWRITE, &was)) return "Windows did not let it be changed";
++    const bool put = WriteProcessMemory(process, base + place, kSongsAre, sizeof kSongsAre, &size) && size == sizeof kSongsAre;
++    VirtualProtectEx(process, base + place, sizeof kSongsAre, was, &was);
++    return put ? "changed" : "could not be written";
++  }
++  return "not found in memory";
++}
++
++}  // namespace launcher
 diff --git a/src/core/stutter_log.h b/src/core/stutter_log.h
 new file mode 100644
 index 0000000..02bce50

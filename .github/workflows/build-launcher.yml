@@ -68,6 +68,10 @@ jobs:
             dumpbin /nologo /exports $file | Select-String "^\s+\d+\s+[0-9A-F]+\s" | ForEach-Object { $_.Line.Trim() -replace "\s+", " " -replace "^(\d+) \S+ \S+ (\S+).*", '$2' } | Sort-Object | Join-String -Separator "," -OutputPrefix "exports: "
             dumpbin /nologo /dependents $file | Select-String "\.dll" | ForEach-Object { $_.Line.Trim() } | Sort-Object | Join-String -Separator "," -OutputPrefix "needs: "
           }
+          Copy-Item src\recomp_launcher\src\core\song_list_name.h test\stub\
+          clang++ -std=c++20 -O1 -DNOMINMAX -D_CRT_SECURE_NO_WARNINGS -Itest/stub test/name_test.cpp -o name_test.exe
+          .\name_test.exe "$folder\GHWoRRecomp.exe"
+          if ($LASTEXITCODE -ne 0) { throw "the song list's name was not changed" }
           $names = foreach ($file in @("$folder\SDL3.dll", "ours\SDL3.dll")) {
             , @(dumpbin /nologo /exports $file | Select-String "^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)" | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object)
             "$file $((Get-Item $file).Length) bytes, $((Get-Item $file).VersionInfo.FileVersion)" | Write-Host
