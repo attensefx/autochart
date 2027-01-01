@@ -1,3 +1,20 @@
+## 0.4.7
+
+**Missed notes cut out, and the whammy bar bends the sound**
+- Songs are now sent with a file for each instrument. Before, most were one file, so the game had nothing to mute or bend. You can turn this off with **Settings > "Mute a part on a miss"**.
+- Instruments are split from the full song by AI, so you may still faintly hear your part after a miss.
+- Sending a song again now updates its sound too. Before, it often kept the old file.
+
+**Better Star Power**
+- No more Star Power for hitting one or two notes.
+- No more Star Power so near the end that there's no time to use it.
+- This covers the guitar, bass and drums charts Autochart made. Parts you charted or edited by hand are left alone.
+
+**Songs already in your game:** the app checks them in the background after updating. Press **Improve them** on "Can play better", then press **Update** in the Guitar Hero launcher.
+- The notes stay exactly as they are.
+- Your old files are kept in Documents, in "Autochart replaced songs".
+- Songs with separate instruments are about three and a half times the size.
+
 ## 0.4.6
 
 **Easier shapes on guitar and bass**

@@ -657,8 +657,118 @@ index 965f53b..6481156 100644
          modelsFolder: path.join(localAppData, "Autochart", "Models"),
          cacheParentFolder,
          cacheFolder: path.join(cacheParentFolder, settingsStore.CACHE_DIR_NAME),
+diff --git a/electron/improveSong.cjs b/electron/improveSong.cjs
+new file mode 100644
+index 0000000..cdaa901
+--- /dev/null
++++ b/electron/improveSong.cjs
+@@ -0,0 +1,104 @@
++// A song already in the songs folder, made better where it is: a file for each
++// instrument, so a missed note mutes its part and the whammy bar bends it, and
++// star power a player can use. Its notes aren't touched, and the folder itself
++// stays, so the song isn't new to Guitar Hero or to anyone it's shared with.
++// What's changed is kept aside first.
++const fs = require("fs/promises");
++const path = require("path");
++const { pathToFileURL } = require("url");
++const { finishFiles, songParts } = require("./finishSong.cjs");
++const { freeName, songOnly } = require("./replaceOriginal.cjs");
++
++const shared = (name) => import(pathToFileURL(path.join(__dirname, "..", "shared", name)).href);
++const AUDIO = /\.(ogg|opus|mp3|wav|flac|m4a|aac)$/i;
++
++/**
++ * `separate(dir, like)` writes the song's parts into an empty folder, lined up
++ * with the file `like`, and resolves to their names; null when there's no
++ * project to make them from. Resolves to what was done.
++ */
++async function improveSong(target, { separate = null, workRoot, keepFolder }) {
++  const { sngMetadataToIni, iniToSngMetadata } = await shared("sng.js");
++  const { fixStars } = await shared("starPhrases.js");
++  await fs.mkdir(workRoot, { recursive: true });
++  const work = await fs.mkdtemp(path.join(workRoot, "improve-"));
++  try {
++    const before = new Map();
++    let iniName = "song.ini";
++    let meta = [];
++    for (const entry of await fs.readdir(target, { withFileTypes: true })) {
++      if (!entry.isFile() || !songOnly(entry.name)) continue;
++      if (/^song\.ini$/i.test(entry.name)) {
++        iniName = entry.name;
++        meta = iniToSngMetadata(await fs.readFile(path.join(target, entry.name), "utf8"));
++      } else if (AUDIO.test(entry.name) || /^notes\.(mid|midi|chart)$/i.test(entry.name)) {
++        before.set(entry.name, await fs.readFile(path.join(target, entry.name)));
++      }
++    }
++    const files = new Map(before);
++    const done = { parts: false, stars: false };
++
++    // The games read a notes.mid before a notes.chart.
++    const notes = [...files.keys()].find((name) => /^notes\.midi?$/i.test(name)) || [...files.keys()].find((name) => /^notes\.chart$/i.test(name));
++    if (notes) {
++      const fixed = fixStars(notes.toLowerCase(), /\.chart$/i.test(notes) ? files.get(notes).toString("utf8") : files.get(notes), Object.fromEntries(meta.map(([key, value]) => [key.toLowerCase(), value])));
++      if (fixed) {
++        files.set(notes, Buffer.from(fixed));
++        done.stars = true;
++      }
++    }
++
++    const sound = songParts([...files.keys()]);
++    if (separate && sound.length === 1) {
++      const out = path.join(work, "parts");
++      const names = await separate(out, path.join(target, sound[0]));
++      if (names?.length) {
++        files.delete(sound[0]);
++        for (const name of ["song", ...names]) files.set(`${name}.ogg`, await fs.readFile(path.join(out, `${name}.ogg`)));
++        done.parts = true;
++        const finished = await finishFiles({ files, meta }, work);
++        if (finished) {
++          meta = finished.meta;
++          files.clear();
++          for (const [name, bytes] of finished.files) files.set(name, bytes);
++        }
++      }
++    }
++    const changed = [...files].filter(([name, bytes]) => before.get(name) !== bytes);
++    if (!changed.length) return done;
++    const gone = [...before.keys()].filter((name) => !files.has(name));
++    if (done.parts) changed.push([iniName, Buffer.from(sngMetadataToIni(meta))]);
++
++    await fs.mkdir(keepFolder, { recursive: true });
++    const kept = await freeName(keepFolder, path.basename(target));
++    await fs.mkdir(kept);
++    for (const name of [...gone, ...changed.map(([each]) => each)]) {
++      if (before.has(name) || name === iniName) await fs.copyFile(path.join(target, name), path.join(kept, name)).catch((error) => { if (error.code !== "ENOENT") throw error; });
++    }
++    // Everything is written before anything is put in place.
++    const part = (name) => path.join(target, `${name}.part`);
++    try {
++      for (const [name, bytes] of changed) await fs.writeFile(part(name), bytes);
++    } catch (error) {
++      for (const [name] of changed) await fs.rm(part(name), { force: true }).catch(() => {});
++      throw error;
++    }
++    try {
++      for (const [name] of changed) await fs.rename(part(name), path.join(target, name));
++      for (const name of gone) await fs.rm(path.join(target, name), { force: true });
++    } catch (error) {
++      // Something has one of them open: all as it was.
++      for (const [name] of changed) {
++        await fs.rm(part(name), { force: true }).catch(() => {});
++        if (!before.has(name) && name !== iniName) await fs.rm(path.join(target, name), { force: true }).catch(() => {});
++      }
++      for (const name of await fs.readdir(kept)) await fs.copyFile(path.join(kept, name), path.join(target, name)).catch(() => {});
++      throw error;
++    }
++    return done;
++  } finally {
++    await fs.rm(work, { recursive: true, force: true });
++  }
++}
++
++module.exports = { improveSong };
 diff --git a/electron/libraryStore.cjs b/electron/libraryStore.cjs
-index 6bac741..f0db9e0 100644
+index 6bac741..3c5f570 100644
 --- a/electron/libraryStore.cjs
 +++ b/electron/libraryStore.cjs
 @@ -1387,6 +1387,32 @@ async function listSongs(context) {
@@ -776,7 +886,16 @@ index 6bac741..f0db9e0 100644
  function folderStemDestBase(key, entries, index, entry) {
    if (key === "backing" || key === "other") return entries.length === 1 ? "song" : `song_${index + 1}`;
    const originalBase = path.basename(String(entry?.name || "").replace(/\.[^.]+$/, "")).toLowerCase();
-@@ -2185,10 +2230,17 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2176,7 +2221,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+   const exportCacheDir = path.join(internalDir, EXPORT_CACHE_NAME);
+   const song = snapshot.song;
+   const exportChart = await chartForExport(song, options.versionId);
+-  const bg = song.assets?.background;
++  const bg = options.soundLike ? null : song.assets?.background;
+   const backgroundName = bg?.file ? cloneHeroBackgroundName(bg) : "";
+   const projectFile = await import("../shared/projectFile.js");
+   const { buildSongIni } = await import("../shared/songIni.js");
+@@ -2185,10 +2230,19 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
    // project file can bring every take back; this take moves later by the rest.
    const takeLeadInMs = projectFile.versionLeadInMs(exportVersion || { meta: exportChart.meta });
    const leadInSilenceMs = projectFile.audioLeadInMs(song, exportVersion || { meta: exportChart.meta });
@@ -793,10 +912,12 @@ index 6bac741..f0db9e0 100644
    const { exportNotesFile } = await import("../shared/vocalsExport.js");
 -  const notesFile = exportNotesFile(chartText, song, leadInSilenceMs);
 +  const notesFile = exportNotesFile(chartText, song, totalLeadInMs);
++  const { fixStars } = await import("../shared/starPhrases.js");
++  notesFile.data = fixStars(notesFile.name, notesFile.data, chartText) || notesFile.data;
    const analysisAudioPath = String(exportChart.meta?.analysisAudioPath || "");
    const configuredCacheFolder =
      userDataPath && typeof userDataPath === "object"
-@@ -2227,18 +2279,18 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2227,18 +2281,18 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      video: bg?.type === "video" ? backgroundName : "",
      // The exported audio has silence prepended, but the source video does not.
      // Clone Hero and YARG use negative values to delay video playback.
@@ -819,7 +940,18 @@ index 6bac741..f0db9e0 100644
    const tables = await exportTables(song, exportVersion, engineCacheRoots, projectFile);
    // "Mute a part on a miss": the charted parts whose sound goes out as its
    // own stem file, when the separation the export's audio was made with can
-@@ -2328,6 +2380,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2320,14 +2374,16 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+         // Part stems replace song.ogg with the song minus them; anything the
+         // split can't do falls back to the single file.
+         const stemResult = stemNames.length
+-          ? await writeStemAudio({ audioSourcePath, padAudioMs, tables, stems: stemNames, stageDir })
++          ? await writeStemAudio({ audioSourcePath, padAudioMs, tables, stems: stemNames, stageDir, like: options.soundLike })
+           : null;
+-        if (!stemResult) {
++        // Only its parts were asked for (separateParts.cjs).
++        if (!stemResult && !options.soundLike) {
+           await writeCloneHeroAudio(audioSourcePath, stageDir, path.basename(audioSourcePath), exportCacheDir, padAudioMs);
+         }
          songStems = stemResult?.stems || [];
        }
      }
@@ -827,7 +959,7 @@ index 6bac741..f0db9e0 100644
      if (preparedAlbum) {
        await atomicWrite(path.join(stageDir, preparedAlbum.name), preparedAlbum.data);
      } else if (albumAsset) {
-@@ -2341,12 +2394,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2341,12 +2397,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      const projectJson = await projectFile.buildProjectFile(song, {
        version: exportVersion,
        chartText: notesFile.name === "notes.chart" ? notesFile.data : chartText,
@@ -844,12 +976,12 @@ index 6bac741..f0db9e0 100644
        await atomicWrite(path.join(stageDir, table.name), await fs.readFile(table.path));
      }
  
-@@ -2374,14 +2429,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
+@@ -2374,14 +2432,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
      }
    }
  
 -  return { path: resolvedDestDir, format: "clone-hero", songId, versionId: exportChart.versionId };
-+  return { path: resolvedDestDir, format: "clone-hero", songId, versionId: exportChart.versionId, leadInMs: totalLeadInMs };
++  return { path: resolvedDestDir, format: "clone-hero", songId, versionId: exportChart.versionId, leadInMs: totalLeadInMs, stems: songStems };
  }
  
  async function saveSongToCloneHeroLibrary(userDataPath, songId, cloneHeroLibraryFolder, options = {}) {
@@ -861,7 +993,7 @@ index 6bac741..f0db9e0 100644
    return exportSongToFolder(userDataPath, songId, destDir, options);
  }
  
-@@ -2397,6 +2452,7 @@ async function exportSongIntoFolder(userDataPath, songId, folder, taken, options
+@@ -2397,6 +2455,7 @@ async function exportSongIntoFolder(userDataPath, songId, folder, taken, options
  }
  
  module.exports = {
@@ -928,7 +1060,7 @@ index fb1c1cf..e31a8d3 100644
  
    return { request };
 diff --git a/electron/main.cjs b/electron/main.cjs
-index b628015..da517ae 100644
+index b628015..097a6b8 100644
 --- a/electron/main.cjs
 +++ b/electron/main.cjs
 @@ -1,3 +1,5 @@
@@ -953,13 +1085,14 @@ index b628015..da517ae 100644
  const { prepareVideoPreview, getVideoPreviewSource, cancelPreviewsUnderPath } = require("./videoPreview.cjs");
  const {
    MEDIA_SCHEME,
-@@ -42,6 +46,13 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
+@@ -42,6 +46,14 @@ const { retryWindowsTransient } = require("./windowsFs.cjs");
  const appUpdatesModule = require("./appUpdates.cjs");
  const usageCountsModule = require("./usageCounts.cjs");
  const feedbackModule = require("./feedback.cjs");
 +const { createBatchFolder, overlapping, removeVideos } = require("./batchFolder.cjs");
 +const { findSong, replaceOriginal, swapIn, throwAway } = require("./replaceOriginal.cjs");
 +const { finishSong, finishFiles } = require("./finishSong.cjs");
++const { improveSong } = require("./improveSong.cjs");
 +const { watchXInput } = require("./xinputReader.cjs");
 +const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 +const { importVideos } = require("./videoImport.cjs");
@@ -967,7 +1100,7 @@ index b628015..da517ae 100644
  const { createLyricsLookup } = require("./lyricsLookup.cjs");
  const { registerVideoExportIpc } = require("./videoExport.cjs");
  const fileCapabilities = new FileCapabilityRegistry();
-@@ -90,7 +101,7 @@ function enableNativeWayland() {
+@@ -90,7 +102,7 @@ function enableNativeWayland() {
  
  enableNativeWayland();
  
@@ -976,7 +1109,7 @@ index b628015..da517ae 100644
  const userDataOverride = releaseSmokePaths?.userData || process.env.AUTOCHART_USER_DATA;
  if (userDataOverride) {
    const override = path.resolve(userDataOverride);
-@@ -269,6 +280,7 @@ const hostContext = createHostContext({
+@@ -269,6 +281,7 @@ const hostContext = createHostContext({
    localAppDataPath: () => releaseSmokePaths?.localAppData || "",
    xdgCachePath: () => releaseSmokePaths ? path.join(releaseSmokePaths.root, "xdg-cache") : "",
    xdgDataPath: () => releaseSmokePaths ? path.join(releaseSmokePaths.root, "xdg-data") : "",
@@ -984,7 +1117,7 @@ index b628015..da517ae 100644
  });
  const userDataPath = hostContext.userDataPath;
  const resolveDefaultSettings = hostContext.resolveDefaultSettings;
-@@ -535,8 +547,10 @@ const updatePreview = !app.isPackaged && process.env.AUTOCHART_UPDATE_PREVIEW ==
+@@ -535,8 +548,10 @@ const updatePreview = !app.isPackaged && process.env.AUTOCHART_UPDATE_PREVIEW ==
      arch: process.arch,
    })
    : null;
@@ -996,7 +1129,7 @@ index b628015..da517ae 100644
  
  function sendUpdateState(state) {
    for (const win of BrowserWindow.getAllWindows()) {
-@@ -551,7 +565,12 @@ function startAppUpdates() {
+@@ -551,7 +566,12 @@ function startAppUpdates() {
      target: `${process.platform}-${process.arch}`,
      installMode: appUpdatesModule.detectInstallMode({ packaged: app.isPackaged, platform: process.platform }),
      ...(updateFeedOverride ? { feedUrl: updateFeedOverride } : {}),
@@ -1010,7 +1143,7 @@ index b628015..da517ae 100644
      downloadFile: assetInstaller.downloadFile,
      readSettings: readAppSettings,
      onChange: sendUpdateState,
-@@ -840,6 +859,107 @@ function registerIpcHandlers() {
+@@ -840,6 +860,116 @@ function registerIpcHandlers() {
      const { lyricsToRomaji } = require("./jaRomaji.cjs");
      return lyricsToRomaji(text);
    });
@@ -1090,6 +1223,15 @@ index b628015..da517ae 100644
 +      swap: (next, work) => swapIn({ original, next, work, keepFolder: replacedFolder(), trash: (file) => shell.trashItem(file) }),
 +    });
 +  });
++  // Separate instruments and better star power for a song where it is.
++  ipcMain.handle("batch:improveSong", async (_event, relative, kind, songId) => {
++    const context = songId ? await libraryContext() : null;
++    return improveSong(await batchFolders[kind === "songs" ? "songs" : "finished"].resolveInside(relative), {
++      workRoot: finishWork(),
++      keepFolder: replacedFolder(),
++      separate: context && (async (dir, like) => (await libraryStore.exportSongToFolder(context, songId, dir, { exportStems: true, soundLike: like })).stems),
++    });
++  });
 +  ipcMain.handle("batch:copyFinished", async (_event, relative, options = {}) => {
 +    const finished = await batchFolders.finished.folder();
 +    if (finished) await finishNew(await batchFolders.songs.copyTo(relative, finished, { dropVideo: options.dropVideo === true }));
@@ -1118,7 +1260,7 @@ index b628015..da517ae 100644
    ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
      lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
      try {
-@@ -1305,7 +1425,7 @@ function registerIpcHandlers() {
+@@ -1305,7 +1435,7 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(selectedRoot);
@@ -1127,7 +1269,7 @@ index b628015..da517ae 100644
      } catch (err) {
        throw await annotateWriteFailure(err, dest);
      }
-@@ -1333,6 +1453,50 @@ function registerIpcHandlers() {
+@@ -1333,6 +1463,50 @@ function registerIpcHandlers() {
      return { canceled: false, grant: exportGrant.id, path: folder };
    });
  
@@ -1178,7 +1320,7 @@ index b628015..da517ae 100644
    ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
      const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
      if (!songId) throw new Error("No project selected to export.");
-@@ -1375,10 +1539,12 @@ function registerIpcHandlers() {
+@@ -1375,10 +1549,12 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(exportGrant.folder);
@@ -1192,7 +1334,7 @@ index b628015..da517ae 100644
      countSongExport(context, songId, "folder");
      return { path: out.path, format: out.format };
    });
-@@ -1426,12 +1592,28 @@ function registerIpcHandlers() {
+@@ -1426,12 +1602,28 @@ function registerIpcHandlers() {
      let out;
      try {
        await assertWritableFolder(settings.cloneHeroLibraryFolder);
@@ -1223,7 +1365,7 @@ index b628015..da517ae 100644
      } catch (err) {
        throw await annotateWriteFailure(err, settings.cloneHeroLibraryFolder);
      }
-@@ -1549,7 +1731,13 @@ function registerIpcHandlers() {
+@@ -1549,7 +1741,13 @@ function registerIpcHandlers() {
        async ({ enginePayload, settings }) => {
          const result = await engineManager.generateChart(userDataPath(), event.sender, enginePayload, { settings });
          if (result.status !== "completed") return { jobId: result.jobId, status: result.status };
@@ -1238,7 +1380,7 @@ index b628015..da517ae 100644
        }
      )
    );
-@@ -1703,7 +1891,7 @@ function createWindow() {
+@@ -1703,7 +1901,7 @@ function createWindow() {
      height: Math.min(800, workArea.height),
      minWidth: Math.min(820, workArea.width),
      minHeight: Math.min(640, workArea.height),
@@ -1247,7 +1389,7 @@ index b628015..da517ae 100644
      ...(iconPath ? { icon: iconPath } : {}),
      // Match the app's dark window plane so there's no white flash before the
      // renderer paints; reveal the window only once it has content.
-@@ -1770,6 +1958,7 @@ function registerMediaProtocol() {
+@@ -1770,6 +1968,7 @@ function registerMediaProtocol() {
      MEDIA_SCHEME,
      createMediaProtocolHandler({
        getPreviewSource: getVideoPreviewSource,
@@ -1394,10 +1536,10 @@ index e352312..5d39dde 100644
          const { relPath } = parseMediaCacheUrl(request.url);
          const source = await getCacheSource?.(relPath);
 diff --git a/electron/preload.cjs b/electron/preload.cjs
-index a116268..f6d52fc 100644
+index a116268..a59ae6c 100644
 --- a/electron/preload.cjs
 +++ b/electron/preload.cjs
-@@ -188,6 +188,37 @@ contextBridge.exposeInMainWorld("autochart", {
+@@ -188,6 +188,38 @@ contextBridge.exposeInMainWorld("autochart", {
        return () => ipcRenderer.removeListener("modelSetup:installEvent", listener);
      },
    },
@@ -1424,6 +1566,7 @@ index a116268..f6d52fc 100644
 +    replaceOriginal: (relative, songId, versionId, options) => invoke("batch:replaceOriginal", relative, songId, versionId, options),
 +    copyFinished: (relative, options) => invoke("batch:copyFinished", relative, options),
 +    finishSong: (relative, options) => invoke("batch:finishSong", relative, options),
++    improveSong: (relative, kind, songId) => invoke("batch:improveSong", relative, kind, songId),
 +    writeFinished: (name, bytes) => invoke("batch:writeFinished", name, bytes),
 +    grantFinished: (options) => invoke("batch:grantFinished", options),
 +    importVideos: () => invoke("batch:importVideos"),
@@ -1437,10 +1580,10 @@ index a116268..f6d52fc 100644
      request: (name, params) => invoke("lyrics:request", name, params),
 diff --git a/electron/replaceOriginal.cjs b/electron/replaceOriginal.cjs
 new file mode 100644
-index 0000000..cb5f3c5
+index 0000000..98323d0
 --- /dev/null
 +++ b/electron/replaceOriginal.cjs
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,227 @@
 +// Batch charting's "replace originals": puts the newly charted version where the
 +// original song is. As little as possible changes (the chart and its song.ini
 +// entries), a song that would lose a track or a stem is left alone, and the old
@@ -1521,9 +1664,12 @@ index 0000000..cb5f3c5
 +  // So does one whose file was given a start before and needs another now.
 +  const was = (name) => Number(beforeMeta.find(([key]) => key === name)?.[1]) || 0;
 +  const oldLead = was("autochart_lead_in");
-+  if (leadInMs > 0 || oldLead > 0) {
-+    const oldAudio = find(before, AUDIO);
-+    const newAudio = find(after, AUDIO);
++  const oldAudio = find(before, AUDIO);
++  const newAudio = find(after, AUDIO);
++  const instruments = (names) => names.filter((name) => stem(name) !== "preview").length;
++  // A song that was one file gets one for each instrument.
++  const split = instruments(oldAudio) === 1 && instruments(newAudio) > 1;
++  if (leadInMs > 0 || oldLead > 0 || split) {
 +    const missing = oldAudio.map(stem).filter((name) => name !== "preview" && !newAudio.map(stem).includes(name));
 +    if (!newAudio.length || (oldAudio.length > 1 && missing.length)) {
 +      throw new Error("Left as it was: the new chart needs new audio, and that would drop audio stems.");
@@ -1664,7 +1810,33 @@ index 0000000..cb5f3c5
 +  return new Map([...files].filter(([name]) => CHART.test(name) || AUDIO.test(name)));
 +}
 +
-+module.exports = { compose, findSong, replaceOriginal, songOnly, swapIn, throwAway, tracksOf };
++module.exports = { compose, findSong, freeName, replaceOriginal, songOnly, swapIn, throwAway, tracksOf };
+diff --git a/electron/settingsStore.cjs b/electron/settingsStore.cjs
+index 5b59ec3..35acb94 100644
+--- a/electron/settingsStore.cjs
++++ b/electron/settingsStore.cjs
+@@ -57,7 +57,10 @@ const DEFAULT_SETTINGS = {
+   keepStems: false,
+   // Exports write each charted part's sound as its own stem file, and song.ogg
+   // as the song minus them, so the games can mute a part on a miss (stemExport.cjs).
+-  exportStems: false,
++  exportStems: true,
++  // It was off for everyone before it became the way songs are sent: switched on
++  // once, and off stays off after that.
++  exportStemsAsked: false,
+   // Default Export target and default "Save to Clone Hero / YARG" target
+   // (src/data/exportFormats.js ids).
+   exportFormat: "folder",
+@@ -139,7 +142,8 @@ function normalizeSettings(settings = {}, defaults = {}) {
+   next.fillInDrafts = next.fillInDrafts === true;
+   next.liteOfferDeclined = next.liteOfferDeclined === true;
+   next.keepStems = next.keepStems === true;
+-  next.exportStems = next.exportStems === true;
++  next.exportStems = next.exportStemsAsked !== true || next.exportStems === true;
++  next.exportStemsAsked = true;
+   next.checkForUpdates = next.checkForUpdates !== false;
+   next.usageNoticeSeen = next.usageNoticeSeen === true;
+   next.shareUsageCounts = next.shareUsageCounts !== false;
 diff --git a/electron/songChorus.cjs b/electron/songChorus.cjs
 new file mode 100644
 index 0000000..71e270f
@@ -1927,10 +2099,10 @@ index 0000000..d52eef8
 +
 +module.exports = { createSongListen, pickSound, readIni };
 diff --git a/electron/stemExport.cjs b/electron/stemExport.cjs
-index 062fb0f..cfca10c 100644
+index 062fb0f..3eca4c3 100644
 --- a/electron/stemExport.cjs
 +++ b/electron/stemExport.cjs
-@@ -100,12 +100,24 @@ function encodeAudio(wav, dest, encoderArgs) {
+@@ -100,19 +100,31 @@ function encodeAudio(wav, dest, encoderArgs) {
    }));
  }
  
@@ -1958,12 +2130,112 @@ index 062fb0f..cfca10c 100644
    });
  }
  
-@@ -326,4 +338,4 @@ async function mixStemFiles(sources, dest) {
+ // One worker per split: it holds a whole song of float audio, so it goes away
+ // as soon as its arrays are back. Any failure — a file it can't load, tables
+ // that don't line up — resolves to null and the export stays as it is.
+-function splitInWorker({ interleaved, padFrames, frames, tables, stems }) {
++function splitInWorker({ interleaved, padFrames, frames, tables, stems, like = null }) {
+   return new Promise((resolve) => {
+     let worker;
+     try {
+@@ -129,7 +141,8 @@ function splitInWorker({ interleaved, padFrames, frames, tables, stems }) {
+       worker.terminate().catch(() => {});
+       resolve(value);
+     };
+-    worker.on("message", ({ stems: stemsOut, rest }) => {
++    worker.on("message", ({ stems: stemsOut, rest, error }) => {
++      if (error) console.warn(`[export] ${error}`);
+       finish(stemsOut && rest ? { stems: stemsOut, rest } : null);
+     });
+     worker.on("error", (err) => {
+@@ -139,8 +152,8 @@ function splitInWorker({ interleaved, padFrames, frames, tables, stems }) {
+     worker.on("exit", () => finish(null));
+     try {
+       worker.postMessage(
+-        { id: 1, interleaved, padFrames, frames, tables, stems },
+-        [interleaved.buffer, ...tables.map(([, bytes]) => bytes.buffer)]
++        { id: 1, interleaved, padFrames, frames, tables, stems, like },
++        [interleaved.buffer, ...(like ? [like.buffer] : []), ...tables.map(([, bytes]) => bytes.buffer)]
+       );
+     } catch (err) {
+       console.warn(`[export] Could not hand the song to the stem split: ${err?.message || err}`);
+@@ -164,7 +177,7 @@ function splitInWorker({ interleaved, padFrames, frames, tables, stems }) {
+ // Splits a song's separation tables into the charted part stems plus the
+ // rest. Returns null when the tables and audio can't line up. Shared by the
+ // Clone Hero folder export and the Rock Band 3 CON export.
+-async function splitStemAudio({ audioSourcePath, padAudioMs, tables, stems }) {
++async function splitStemAudio({ audioSourcePath, padAudioMs, tables, stems, like = "" }) {
+   if (!stems.length || !tables.length) return null;
+   try {
+     const interleaved = await decodeF32le(audioSourcePath);
+@@ -177,6 +190,7 @@ async function splitStemAudio({ audioSourcePath, padAudioMs, tables, stems }) {
+       frames,
+       tables: bytes.map((data, index) => [tables[index].stemSet, data]),
+       stems,
++      like: like ? await decodeF32le(like) : null,
+     });
+     return split || null;
+   } catch (err) {
+@@ -185,8 +199,9 @@ async function splitStemAudio({ audioSourcePath, padAudioMs, tables, stems }) {
+   }
+ }
+ 
+-async function writeStemAudio({ audioSourcePath, padAudioMs, tables, stems, stageDir }) {
+-  const split = await splitStemAudio({ audioSourcePath, padAudioMs, tables, stems });
++// `like`: the song as it is in the songs folder, for stems that line up with it.
++async function writeStemAudio({ audioSourcePath, padAudioMs, tables, stems, stageDir, like = "" }) {
++  const split = await splitStemAudio({ audioSourcePath, padAudioMs, tables, stems, like });
+   if (!split) return null;
+   // The split is in: from here a failed encode fails the export (the staging
+   // folder is discarded whole), rather than leaving one part doubled.
+@@ -326,4 +341,4 @@ async function mixStemFiles(sources, dest) {
    }
  }
  
 -module.exports = { writeStemAudio, splitStemAudio, mixStemFiles, MAX_MIX_SOURCES };
 +module.exports = { RATE, decodeF32le, encodeVorbis, rateOf, writeStemAudio, splitStemAudio, mixStemFiles, MAX_MIX_SOURCES };
+diff --git a/electron/stemExportWorker.mjs b/electron/stemExportWorker.mjs
+index 3f79298..8351012 100644
+--- a/electron/stemExportWorker.mjs
++++ b/electron/stemExportWorker.mjs
+@@ -5,9 +5,12 @@
+ // go back to be encoded. One message in, one out.
+ import { parentPort } from "node:worker_threads";
+ import { decodeMelTables } from "../engine/lib/onnx/melTables.mjs";
+-import { pickTables, splitStems } from "../shared/stemSplit.js";
++import { movedSound, soundOffset } from "../shared/soundMatch.js";
++import { SPLIT_RATE, pickTables, splitStems } from "../shared/stemSplit.js";
+ 
+-parentPort.on("message", async ({ id, interleaved, padFrames, frames, tables, stems }) => {
++// With `like` (another copy of the song, interleaved as well), the stems come
++// back lined up with it and as long, or not at all when it's another recording.
++parentPort.on("message", async ({ id, interleaved, padFrames, frames, tables, stems, like = null }) => {
+   try {
+     const all = new Float32Array(interleaved.buffer, interleaved.byteOffset, interleaved.byteLength / 4);
+     const count = padFrames + frames;
+@@ -29,6 +32,22 @@ parentPort.on("message", async ({ id, interleaved, padFrames, frames, tables, st
+       parentPort.postMessage({ id, error: "This separation can't split the export." });
+       return;
+     }
++    if (like) {
++      const samples = new Float32Array(like.buffer, like.byteOffset, Math.floor(like.byteLength / 4));
++      const length = Math.floor(samples.length / 2);
++      const now = { left: new Float32Array(length), right: new Float32Array(length) };
++      for (let i = 0; i < length; i += 1) {
++        now.left[i] = samples[2 * i];
++        now.right[i] = samples[2 * i + 1];
++      }
++      const offset = soundOffset({ left, right }, now, SPLIT_RATE);
++      if (offset === null) {
++        parentPort.postMessage({ id, error: "The song in the folder is another recording." });
++        return;
++      }
++      for (const name of Object.keys(split.stems)) split.stems[name] = movedSound(split.stems[name], offset, length);
++      split.rest = movedSound(split.rest, offset, length);
++    }
+     const transfer = [];
+     for (const audio of [...Object.values(split.stems), split.rest]) {
+       transfer.push(audio.left.buffer, audio.right.buffer);
 diff --git a/electron/videoImport.cjs b/electron/videoImport.cjs
 new file mode 100644
 index 0000000..84807ee
@@ -2241,7 +2513,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..e255dbd 100644
+index d91adb4..0cf78c7 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2249,7 +2521,7 @@ index d91adb4..e255dbd 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.4.6",
++  "version": "0.4.7",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2257,12 +2529,12 @@ index d91adb4..e255dbd 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.4.6",
++      "version": "0.4.7",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..090edae 100644
+index 81301b9..5d8e078 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2271,7 +2543,7 @@ index 81301b9..090edae 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.4.6",
++  "version": "0.4.7",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -3035,7 +3307,7 @@ index 0000000..dd85c34
 +  return placeMoments(beats, choruses, parts);
 +}
 diff --git a/shared/chartProvenance.js b/shared/chartProvenance.js
-index 572114d..ed2d7ac 100644
+index 572114d..60a7db5 100644
 --- a/shared/chartProvenance.js
 +++ b/shared/chartProvenance.js
 @@ -30,6 +30,32 @@ export function provenanceFromMetadata(metadata, text = "") {
@@ -3083,6 +3355,23 @@ index 572114d..ed2d7ac 100644
    const mixed = generated && hasHumanTracks(text, provenance, parts);
    const originalCredit = clean(songMeta.charter || original.charter);
    let charter = originalCredit;
+@@ -163,3 +194,16 @@ export function exportChartMetadata(version, songMeta = {}, versions = [], parts
+     provenance,
+   };
+ }
++
++/** From an exported song's own marks (song.ini, or the chart's [Song]). */
++export function aiFromFile(fields, text) {
++  const marks = { ...chartSongMetadata(text), ...fields };
++  const found = provenanceFromMetadata(marks, text);
++  if (!found) return { guitar: [], bass: [], drums: [], vocals: [] };
++  const listed = (part) => String(marks[`autochart_generated_${part}`] || "").toLowerCase().split(",").map((d) => d.trim()).filter((d) => DIFFICULTIES.includes(d));
++  const edited = new Set(editedTracks(marks));
++  const left = (part, list) => list.filter((d) => !edited.has(`${part}:${d}`));
++  const vocals = listed("vocals");
++  return { guitar: left("guitar", found.generatedDifficulties), bass: left("bass", listed("bass")), drums: left("drums", listed("drums")),
++    vocals: vocals.length && left("vocals", vocals).length === vocals.length ? ["expert"] : [] };
++}
 diff --git a/shared/chartRating.js b/shared/chartRating.js
 new file mode 100644
 index 0000000..0531fe1
@@ -4476,6 +4765,314 @@ index 34ec7bd..4b171e5 100644
      // A notes.mid is read as its notes.chart was: the chart's Offset, and no
      // sustain cut but the one-tick notes (shared/chartMidi.js).
      ["delay", resources.delay || ""],
+diff --git a/shared/soundMatch.js b/shared/soundMatch.js
+new file mode 100644
+index 0000000..35c227b
+--- /dev/null
++++ b/shared/soundMatch.js
+@@ -0,0 +1,75 @@
++// Where one recording of a song sits in another: a split made from a song's
++// project has to line up with the sound its chart was made for.
++
++const mono = (left, right, from, count, step) => {
++  const out = new Float32Array(count);
++  for (let i = 0; i < count; i += 1) {
++    let sum = 0;
++    for (let k = 0; k < step; k += 1) {
++      const at = from + i * step + k;
++      if (at >= 0 && at < left.length) sum += left[at] + right[at];
++    }
++    out[i] = sum;
++  }
++  return out;
++};
++
++// How alike `piece` is to `inside` from `at` on, from -1 to 1.
++function alike(piece, inside, at) {
++  let both = 0;
++  let one = 0;
++  let two = 0;
++  for (let i = 0; i < piece.length; i += 1) {
++    const a = piece[i];
++    const b = inside[at + i] || 0;
++    both += a * b;
++    one += a * a;
++    two += b * b;
++  }
++  return one && two ? both / Math.sqrt(one * two) : 0;
++}
++
++function best(piece, inside) {
++  let found = { at: 0, score: -1 };
++  for (let at = 0; at + piece.length <= inside.length; at += 1) {
++    const score = alike(piece, inside, at);
++    if (score > found.score) found = { at, score };
++  }
++  return found;
++}
++
++/**
++ * How many samples later `now` ({ left, right }) plays everything `song` does,
++ * or null when they aren't the same recording all the way through.
++ */
++export function soundOffset(song, now, rate, { reach = 12 } = {}) {
++  const length = song.left.length;
++  const step = 16;
++  const places = [0.3, 0.55, 0.8].map((part) => Math.round(length * part));
++  // Roughly, over a wide stretch, then to the sample.
++  const piece = mono(song.left, song.right, places[1], Math.round((4 * rate) / step), step);
++  const wide = Math.round((reach * rate) / step) * step;
++  const rough = best(piece, mono(now.left, now.right, places[1] - wide, piece.length + (2 * wide) / step, step));
++  if (rough.score < 0.8) return null;
++  const near = rough.at * step - wide;
++  const fine = places.map((from) => {
++    const exact = mono(song.left, song.right, from, Math.round(rate / 2), 1);
++    const found = best(exact, mono(now.left, now.right, from + near - 48, exact.length + 96, 1));
++    return { offset: near - 48 + found.at, score: found.score };
++  });
++  const offset = fine[1].offset;
++  return fine.every((spot) => spot.score > 0.9 && Math.abs(spot.offset - offset) <= 4) ? offset : null;
++}
++
++/** `sound` moved `offset` samples later and made `length` long. */
++export function movedSound(sound, offset, length) {
++  const moved = (channel) => {
++    const out = new Float32Array(length);
++    const from = Math.max(0, -offset);
++    const to = Math.max(0, offset);
++    const count = Math.min(channel.length - from, length - to);
++    if (count > 0) out.set(channel.subarray(from, from + count), to);
++    return out;
++  };
++  return { left: moved(sound.left), right: moved(sound.right) };
++}
+diff --git a/shared/starPhrases.js b/shared/starPhrases.js
+new file mode 100644
+index 0000000..0ec8f05
+--- /dev/null
++++ b/shared/starPhrases.js
+@@ -0,0 +1,221 @@
++// Star Power a player can use: a phrase has more than a note or two, and ends
++// while there's enough song left to spend it. Phrases are placed on Expert
++// before a style thins the notes or the easier levels are made, so they are
++// looked at once more in the finished file. Only in parts Autochart charted.
++import { aiFromFile } from "./chartProvenance.js";
++import { KEY, META, trackEvents, vlq } from "./chartMidi.js";
++import { barTicksFromSyncLines, placeInstrumentStarPower } from "./starPowerRules.js";
++
++const LEVELS = ["expert", "hard", "medium", "easy"];
++const FEWEST = { expert: 4, hard: 3, medium: 2, easy: 2 };
++// Half a meter lasts sixteen beats, and it takes a moment to switch on.
++const ROOM = 20;
++const SHORTEST = 3;
++const LONGEST = 12;
++const APART = 4;
++
++const within = (ticks, from, to) => {
++  let count = 0;
++  for (const tick of ticks) if (tick >= from && tick < to) count += 1;
++  return count;
++};
++
++/**
++ * `phrases` ([tick, length], sorted) put right for a part, or the same array
++ * when they're fine. `levels`: difficulty -> sorted [tick, sustain].
++ */
++export function usefulStarPower(phrases, levels, { resolution = 192, part = "guitar", bars = [], avoid = [] } = {}) {
++  const made = LEVELS.filter((level) => levels[level]?.length);
++  if (!made.length) return phrases;
++  const main = levels[made[0]];
++  const ticks = Object.fromEntries(made.map((level) => [level, levels[level].map((note) => note[0])]));
++  const beat = resolution;
++  const last = main[main.length - 1][0];
++  // A song this short has no room to be strict about.
++  if (last - main[0][0] < ROOM * 4 * beat) return phrases;
++  const lastEnd = last - ROOM * beat;
++  const enough = (from, to) => made.every((level) => within(ticks[level], from, to) >= Math.min(FEWEST[level], ticks[level].length));
++  const fine = ([from, length]) => from + length <= lastEnd && enough(from, from + length);
++  // The games need a note between two phrases on every difficulty.
++  const between = (one, two) => made.every((level) => within(ticks[level], one[0] + one[1], two[0]) > 0);
++  const given = [...phrases].sort((a, b) => a[0] - b[0]);
++  if (given.length && given.every(fine)) return phrases;
++
++  const index = (tick) => { const at = ticks[made[0]].findIndex((each) => each >= tick); return at < 0 ? main.length : at; };
++  // The phrase reaching over more of the notes around it.
++  const grown = (phrase, before, after) => {
++    const from = before ? before[0] + before[1] + APART * beat : main[0][0];
++    const until = Math.min(lastEnd, after ? after[0] - APART * beat : Infinity);
++    let best = null;
++    const near = index(phrase[0]);
++    for (let a = near; a >= 0 && a > near - 24 && main[a]?.[0] >= from; a -= 1) {
++      for (let b = Math.max(a, index(phrase[0] + phrase[1]) - 1); b < main.length; b += 1) {
++        const next = main[b + 1]?.[0] ?? Infinity;
++        const end = Math.min(main[b][0] + Math.max(1, main[b][1]), Math.max(main[b][0] + 1, next - 1));
++        if (end > until || end - main[a][0] > LONGEST * beat) break;
++        if (end - main[a][0] < SHORTEST * beat || !enough(main[a][0], end)) continue;
++        // The shortest one that does, started where it was if it can be.
++        const cost = (end - main[a][0]) + (phrase[0] - main[a][0]);
++        if (!best || cost < best.cost) best = { cost, phrase: [main[a][0], end - main[a][0]] };
++        break;
++      }
++    }
++    return best?.phrase || null;
++  };
++  let out = [];
++  given.forEach((phrase, i) => {
++    const before = out[out.length - 1];
++    const kept = fine(phrase) ? phrase : phrase[0] < lastEnd ? grown(phrase, before, given[i + 1]) : null;
++    if (kept && (!before || (kept[0] > before[0] + before[1] && between(before, kept)))) out.push(kept);
++  });
++  // New ones where some had to go.
++  if (out.length < Math.max(2, given.length)) {
++    const notes = main.map(([tick, length]) => [tick, length]);
++    const spare = placeInstrumentStarPower(notes, bars, resolution, {
++      instrument: part, lowerDiffTicks: made.slice(1).map((level) => ticks[level]), avoidRanges: avoid,
++    }).filter(fine);
++    for (const phrase of spare) {
++      if (out.length >= Math.max(given.length, out.length ? 2 : spare.length)) break;
++      const all = [...out, phrase].sort((a, b) => a[0] - b[0]);
++      const at = all.indexOf(phrase);
++      const clear = [all[at - 1], all[at + 1]].every((other) => !other
++        || Math.max(other[0], phrase[0]) - Math.min(other[0] + other[1], phrase[0] + phrase[1]) >= ROOM * beat);
++      if (clear && (!at || between(all[at - 1], phrase)) && (!all[at + 1] || between(phrase, all[at + 1]))) out = all;
++    }
++  }
++  return out;
++}
++
++const TRACKS = { "PART GUITAR": "guitar", "PART BASS": "bass", "PART DRUMS": "drums" };
++const BASES = { expert: 96, hard: 84, medium: 72, easy: 60 };
++
++/** A notes.mid with the star power of `parts` put right, or null when it's fine. */
++export function fixMidiStars(bytes, parts) {
++  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
++  const text = (at, length) => String.fromCharCode(...bytes.subarray(at, at + length));
++  if (bytes.length < 14 || text(0, 4) !== "MThd") return null;
++  const resolution = view.getUint16(12);
++  const chunks = [];
++  for (let at = 8 + view.getUint32(4); at + 8 <= bytes.length;) {
++    const size = Math.min(view.getUint32(at + 4), bytes.length - at - 8);
++    chunks.push({ head: text(at, 4), at, size });
++    at += 8 + size;
++  }
++  const tracks = chunks.map((chunk) => (chunk.head === "MTrk" ? trackEvents(bytes.subarray(chunk.at + 8, chunk.at + 8 + chunk.size)) : []));
++  const words = (event) => new TextDecoder().decode(event.bytes.subarray(event.bytes[2] < 128 ? 3 : 4));
++  const sync = tracks.flat().filter(({ bytes: e }) => e[0] === 0xff && e[1] === META.timeSignature)
++    .map(({ tick, bytes: e }) => `${tick} = TS ${e[3]} ${e[4]}`);
++  const changed = new Map();
++  tracks.forEach((events, index) => {
++    const name = events.find(({ bytes: e }) => e[0] === 0xff && e[1] === META.trackName);
++    const part = name && TRACKS[words(name).trim()];
++    if (!part || !parts.includes(part)) return;
++    const open = part !== "drums" && events.some((event) => event.bytes[0] === 0xff && event.bytes[1] === META.text && /ENHANCED_OPENS/i.test(words(event)));
++    const spans = new Map();
++    const begun = new Map();
++    for (const { tick, bytes: e } of events) {
++      const kind = e[0] & 0xf0;
++      if (kind !== 0x90 && kind !== 0x80) continue;
++      if (kind === 0x90 && e[2] > 0) { if (!begun.has(e[1])) begun.set(e[1], tick); } else if (begun.has(e[1])) {
++        if (!spans.has(e[1])) spans.set(e[1], []);
++        spans.get(e[1]).push([begun.get(e[1]), tick - begun.get(e[1])]);
++        begun.delete(e[1]);
++      }
++    }
++    const levels = Object.fromEntries(LEVELS.map((level) => {
++      const at = new Map();
++      for (let key = BASES[level] - (open ? 1 : 0); key <= BASES[level] + 4 + (part === "drums" ? 1 : 0); key += 1) {
++        for (const [tick, length] of spans.get(key) || []) at.set(tick, Math.max(at.get(tick) || 0, length));
++      }
++      return [level, [...at].sort((a, b) => a[0] - b[0])];
++    }));
++    const now = spans.get(KEY.starPower) || [];
++    const end = Math.max(0, ...levels.expert.map((note) => note[0]));
++    const next = usefulStarPower(now, levels, { resolution, part, bars: barTicksFromSyncLines(sync, resolution, end), avoid: spans.get(KEY.fill) || [] });
++    if (next === now || JSON.stringify(next) === JSON.stringify(now)) return;
++    const channel = events.find(({ bytes: e }) => (e[0] & 0xf0) === 0x90)?.bytes[0] & 0x0f;
++    const list = events.filter(({ bytes: e }) => !([0x80, 0x90].includes(e[0] & 0xf0) && e[1] === KEY.starPower)).map((event) => ({ ...event, order: 1 }));
++    for (const [tick, length] of next) {
++      list.push({ tick, order: 2, bytes: Uint8Array.of(0x90 | channel, KEY.starPower, 100) });
++      list.push({ tick: tick + Math.max(1, length), order: 0, bytes: Uint8Array.of(0x80 | channel, KEY.starPower, 0) });
++    }
++    list.forEach((event, i) => { event.index = i; });
++    list.sort((a, b) => a.tick - b.tick || a.order - b.order || a.index - b.index);
++    const body = [];
++    let last = 0;
++    for (const event of list) {
++      body.push(...vlq(event.tick - last));
++      for (const byte of event.bytes) body.push(byte);
++      last = event.tick;
++    }
++    body.push(0, 0xff, META.end, 0);
++    changed.set(index, body);
++  });
++  if (!changed.size) return null;
++  const out = [bytes.subarray(0, chunks[0].at)];
++  chunks.forEach((chunk, index) => {
++    const body = changed.get(index);
++    if (!body) { out.push(bytes.subarray(chunk.at, chunk.at + 8 + chunk.size)); return; }
++    const size = body.length;
++    out.push(Uint8Array.of(0x4d, 0x54, 0x72, 0x6b, size >>> 24, (size >>> 16) & 255, (size >>> 8) & 255, size & 255), Uint8Array.from(body));
++  });
++  const all = new Uint8Array(out.reduce((sum, chunk) => sum + chunk.length, 0));
++  let at = 0;
++  for (const chunk of out) { all.set(chunk, at); at += chunk.length; }
++  return all;
++}
++
++const SECTIONS = { guitar: "Single", bass: "DoubleBass", drums: "Drums" };
++
++/** The same for a notes.chart. Every level of a part gets the same phrases. */
++export function fixChartStars(text, parts) {
++  const resolution = Number(text.match(/^\s*Resolution\s*=\s*"?(\d+)/m)?.[1]) || 192;
++  const sync = text.split(/\r?\n/).filter((line) => /^\s*\d+\s*=\s*TS\s/.test(line));
++  let next = text;
++  for (const part of parts) {
++    if (!SECTIONS[part]) continue;
++    const section = (level) => new RegExp(`(^[ \\t]*\\[${level[0].toUpperCase()}${level.slice(1)}${SECTIONS[part]}\\]\\s*\\{[ \\t]*\\r?\\n)([^}]*)`, "m");
++    const levels = {};
++    let now = null;
++    for (const level of LEVELS) {
++      const body = next.match(section(level))?.[2];
++      if (!body) continue;
++      const at = new Map();
++      for (const [, tick, fret, length] of body.matchAll(/^\s*(\d+)\s*=\s*N\s+(\d+)\s+(\d+)/gm)) {
++        if (part === "drums" ? Number(fret) <= 5 : Number(fret) <= 4 || fret === "7") at.set(Number(tick), Math.max(at.get(Number(tick)) || 0, Number(length)));
++      }
++      levels[level] = [...at].sort((a, b) => a[0] - b[0]);
++      const stars = [...body.matchAll(/^\s*(\d+)\s*=\s*S\s+2\s+(\d+)/gm)].map((match) => [Number(match[1]), Number(match[2])]);
++      if (!now?.length) now = stars;
++    }
++    if (!now) continue;
++    const end = Math.max(0, ...Object.values(levels).map((list) => list[list.length - 1]?.[0] || 0));
++    const fixed = usefulStarPower(now, levels, { resolution, part, bars: barTicksFromSyncLines(sync, resolution, end) });
++    if (fixed === now || JSON.stringify(fixed) === JSON.stringify(now)) continue;
++    for (const level of Object.keys(levels)) {
++      next = next.replace(section(level), (_, open, body) => {
++        const eol = body.includes("\r\n") ? "\r\n" : "\n";
++        const lines = body.split(/\r?\n/).filter((line) => line.trim() && !/^\s*\d+\s*=\s*S\s+2\s/.test(line));
++        const all = [...lines.map((line, i) => [Number(line.match(/^\s*(\d+)/)?.[1]) || 0, 0, i, line]), ...fixed.map(([tick, length], i) => [tick, 1, i, `  ${tick} = S 2 ${length}`])];
++        all.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
++        return `${open}${all.map((item) => item[3]).join(eol)}${eol}`;
++      });
++    }
++  }
++  return next === text ? null : next;
++}
++
++// A notes.mid stands for a chart with every level: one without notes is passed over.
++const EVERY = "[ExpertSingle]\n[HardSingle]\n[MediumSingle]\n[EasySingle]";
++
++/**
++ * A song's notes file with the star power of what Autochart charted put right,
++ * or null when it's fine. `marks`: a chart's text or song.ini's fields, which
++ * say what was charted here and what was changed by hand.
++ */
++export function fixStars(name, data, marks) {
++  const ai = typeof marks === "string" ? aiFromFile({}, marks) : aiFromFile(marks, name.endsWith(".chart") ? String(data) : EVERY);
++  const parts = ["guitar", "bass", "drums"].filter((part) => ai[part].includes("expert"));
++  if (!parts.length) return null;
++  return name.endsWith(".chart") ? fixChartStars(String(data), parts) : fixMidiStars(data, parts);
++}
 diff --git a/shared/startRoom.js b/shared/startRoom.js
 new file mode 100644
 index 0000000..bf85b86
@@ -5298,10 +5895,10 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..9f096af
+index 0000000..270216f
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
-@@ -0,0 +1,2326 @@
+@@ -0,0 +1,2412 @@
 +import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 +import StylePicker from "./studio/StylePicker.jsx";
 +import { Tabs } from "./studio/Glyphs.jsx";
@@ -5321,8 +5918,8 @@ index 0000000..9f096af
 +import { PartIcon, PartSlotDots } from "./generate/parts.jsx";
 +import SongCover from "../components/SongCover.jsx";
 +import { getListening, stopListening, subscribeListening, toggleListening } from "../services/listen.js";
-+import { listMp3s, listSongs, readMp3, readSong } from "../services/batchScan.js";
-+import { withoutDesktopIni, keepProject, keepRead, lastRows, projectBefore, readBefore, saveCache, saveProgress } from "../services/songCache.js";
++import { inOneFile, listMp3s, listSongs, readMp3, readSong, readStars, soundStamp } from "../services/batchScan.js";
++import { withoutDesktopIni, keepProject, keepRead, lastRows, projectBefore, readBefore, saveCache, saveProgress, short } from "../services/songCache.js";
 +import { calmDown, isCrowded } from "../services/calmCharts.js";
 +import { completeDetails, importMp3 } from "../services/mp3Import.js";
 +import { covers, findCharted, indexCharted, readFinished, songName } from "../services/batchExported.js";
@@ -5357,6 +5954,8 @@ index 0000000..9f096af
 +const PARTS = [["guitar", "Guitar"], ["drums", "Drums"], ["bass", "Bass"], ["vocals", "Vocals"]];
 +const TONES = [["easy", "green", "Easy"], ["medium", "amber", "Medium"], ["hard", "peach", "Hard"], ["expert", "red", "Expert"]];
 +const KEEP_NUMBERS = "autochart.batch.keepNumbers";
++// Songs whose sound has nothing kept to split it by.
++const WHOLE_SOUNDS = "autochart.batch.wholeSounds.v1";
 +const CHOICE = "autochart.batch.choice";
 +// "drop" or "keep" once asked; null before.
 +const VIDEO_CHOICE = "autochart.batch.video";
@@ -6466,6 +7065,88 @@ index 0000000..9f096af
 +    }
 +  };
 +
++  // Songs in the game's folder that could play better where they are: all the
++  // instruments in one file, or star power that's no use.
++  const wholeSounds = useRef(null);
++  if (!wholeSounds.current) {
++    try {
++      wholeSounds.current = new Set(JSON.parse(localStorage.getItem(WHOLE_SOUNDS)) || []);
++    } catch {
++      wholeSounds.current = new Set();
++    }
++  }
++  const canSeparate = (row) => imported.current.has(row.key) && aiCount(row.ai) > 0 && inOneFile(row) && !wholeSounds.current.has(short(soundStamp(row)));
++  const canImprove = (row) => replacing && !row.mp3 && Boolean(row.path) && !/\.sng$/i.test(row.path) && !row.error && !row.remembered && (row.stars === true || canSeparate(row));
++  const [improving, setImproving] = useState(false);
++  const improveSongs = async (songs) => {
++    const bridge = getAutochartBridge()?.batch;
++    if (!songs.length || getQueue().saving) return;
++    const split = songs.filter(canSeparate);
++    const more = split.reduce((sum, row) => sum + (row.size - (row.videoBytes || 0)) * 2.6, 0) / 1e9;
++    if (!(await askConfirm({
++      title: `Improve ${songs.length} ${songs.length === 1 ? "song" : "songs"}?`,
++      body: `The notes stay exactly as they are.${split.length ? ` Separate instruments need about ${more < 0.1 ? "0.1" : more.toFixed(1)} GB more in your songs folder.` : ""} The old files are kept in Documents, in "Autochart replaced songs".`,
++      confirmLabel: "Improve",
++    }))) return;
++    setImproving(true);
++    let improved = 0;
++    let whole = 0;
++    let problem = "";
++    try {
++      await runExport(songs, async (row) => {
++        try {
++          const done = await bridge.improveSong(row.path, "songs", canSeparate(row) ? imported.current.get(row.key) : "");
++          if (canSeparate(row) && !done.parts) {
++            whole += 1;
++            // Not offered again until its sound changes.
++            wholeSounds.current.add(short(soundStamp(row)));
++          }
++          if (done.parts || done.stars) improved += 1;
++        } catch (error) {
++          problem ||= `${row.title}: ${String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "")}`;
++        }
++      }, 2, view);
++      try {
++        localStorage.setItem(WHOLE_SOUNDS, JSON.stringify([...wholeSounds.current]));
++      } catch {
++        // Offered again next time.
++      }
++      await scan();
++      setStatus([problem, improved > 0 && `${improved} ${improved === 1 ? "song" : "songs"} improved. Press Update in the Guitar Hero launcher.`,
++        whole > 0 && `${whole} couldn't be split into instruments: chart ${whole === 1 ? "it" : "them"} again to fix that.`].filter(Boolean).join(" "));
++    } catch (error) {
++      setStatus(error?.message || String(error));
++    } finally {
++      setImproving(false);
++    }
++  };
++  // Songs read by an older version are looked at once, in the background.
++  const lookingAtStars = useRef(false);
++  useEffect(() => {
++    if (!active || busy || !replacing || lookingAtStars.current) return;
++    const waiting = rows.filter((row) => !row.mp3 && row.path && !row.remembered && !row.error && row.stars === undefined && !/\.sng$/i.test(row.path));
++    if (!waiting.length) return;
++    lookingAtStars.current = true;
++    void (async () => {
++      const found = new Map();
++      const work = async () => {
++        for (let row = waiting.shift(); row; row = waiting.shift()) {
++          found.set(row.key, [row.signature, await readStars(getAutochartBridge().batch, row).catch(() => false)]);
++        }
++      };
++      await Promise.all(Array.from({ length: 4 }, work));
++      const next = rowsRef.current.map((row) => {
++        const [signature, stars] = found.get(row.key) || [];
++        if (signature !== row.signature || !found.has(row.key)) return row;
++        keepRead(row.signature, { ...row, filled: row.disk || row.filled, ai: row.fileAi || row.ai, stars });
++        return { ...row, stars };
++      });
++      lookingAtStars.current = false;
++      setRows(next);
++      saveCache(next, new Set(imported.current.values()));
++    })();
++  }, [active, busy, rows, replacing]);
++
 +  // Songs exported before previews were part of exporting.
 +  const oldPreviews = () => (!finishedFolder ? [] : replacing
 +    ? rowsRef.current.filter((row) => !row.mp3 && row.path && row.filled && !row.error && !row.previewReady && isExported(row))
@@ -7063,6 +7744,7 @@ index 0000000..9f096af
 +    },
 +  };
 +  const crowdedNow = shown.filter((row) => row.crowded && !row.error && imported.current.has(row.key) && !inRun(row));
++  const toImprove = shown.filter((row) => canImprove(row) && !inRun(row));
 +  const sorting = [
 +    ...["read", "failed", "problem", "lyrics", "nolyrics", "video"].filter((id) => kinds.has(id)).map((id) => {
 +      const { name, songs } = kinds.get(id);
@@ -7071,6 +7753,7 @@ index 0000000..9f096af
 +    }),
 +    badSound.length > 0 && { id: "sound", name: "Low quality sound", songs: badSound, why: "Left out when you press Chart, unless you keep them" },
 +    crowdedNow.length > 0 && { id: "crowded", name: "Overdone charts", songs: crowdedNow, why: "Extra notes, or shapes that are hard to play", action: crowdedNow.length === 1 ? "Fix it" : "Fix them", run: () => calmSongs(crowdedNow) },
++    toImprove.length > 0 && { id: "improve", name: "Can play better", songs: toImprove, why: [toImprove.some(canSeparate) && "Instruments don't cut out on a miss", toImprove.some((row) => row.stars) && "Star Power too short or too late"].filter(Boolean).join(". "), action: toImprove.length === 1 ? "Improve it" : "Improve them", run: () => improveSongs(toImprove) },
 +    toFix > 0 && { id: "sort-list", name: "Not ready for the game's song list", songs: shown.filter((row) => oldPreviews().includes(row.path)), why: "Long title or no full-band preview", action: "Fix", run: fixPreviews },
 +    extras.length > 0 && { id: "sort-copies", name: "Listed twice", songs: extras, why: "The same song is in your folder more than once", action: "Choose", run: () => setRemoving(new Set(extras.map((row) => row.key))) },
 +  ].filter(Boolean);
@@ -7249,7 +7932,7 @@ index 0000000..9f096af
 +          <span>{!saving ? charting || status
 +            : saving.cancelling ? t("Cancelling…")
 +              : saving.paused ? `Paused at ${saving.done} of ${saving.total}`
-+                : `${unnumbering ? "Sorting" : fixingPreviews ? "Updating" : keeping ? "Adding" : "Sending"} ${Math.min(saving.done + 1, saving.total)} of ${saving.total}`}</span>
++                : `${unnumbering ? "Sorting" : improving ? "Improving" : fixingPreviews ? "Updating" : keeping ? "Adding" : "Sending"} ${Math.min(saving.done + 1, saving.total)} of ${saving.total}`}</span>
 +          {running ? <>
 +            <button type="button" className="btn-quiet" aria-pressed={queue.pauseAfterSong} disabled={queue.stopping} onClick={togglePauseAfterSong}><I.pause /><span>{queue.pauseAfterSong ? t("Pausing after this song…") : "Pause"}</span></button>
 +            <button type="button" className="btn-quiet" disabled={queue.stopping} onClick={stopQueue}><I.stop /><span>{queue.stopping ? t("Stopping…") : t("Stop")}</span></button>
@@ -7827,6 +8510,19 @@ index 57fe7a1..cdad82b 100644
          <div className="queue-action-row">
            <button
              type="button"
+diff --git a/src/pages/Settings.jsx b/src/pages/Settings.jsx
+index ea15f51..00549d3 100644
+--- a/src/pages/Settings.jsx
++++ b/src/pages/Settings.jsx
+@@ -56,7 +56,7 @@ const EMPTY_SETTINGS = {
+   defaultGeneratorId: "",
+   fillInDrafts: false,
+   keepStems: false,
+-  exportStems: false,
++  exportStems: true,
+   exportFormat: "",
+   librarySaveFormat: "folder",
+   pathDefaults: null,
 diff --git a/src/pages/generate/Console.jsx b/src/pages/generate/Console.jsx
 index cd0d0a7..6e2d43f 100644
 --- a/src/pages/generate/Console.jsx
@@ -10984,32 +11680,21 @@ index 0000000..35cb1cb
 +];
 diff --git a/src/services/aiParts.js b/src/services/aiParts.js
 new file mode 100644
-index 0000000..2a9015e
+index 0000000..e5c0a04
 --- /dev/null
 +++ b/src/services/aiParts.js
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,51 @@
 +// Which difficulties of a song Autochart made. What a person charted, or
 +// changed by hand, is never listed.
-+import { chartSongMetadata, editedTracks, isStyledCopy, provenanceFromMetadata } from "../../shared/chartProvenance.js";
++import { aiFromFile, isStyledCopy } from "../../shared/chartProvenance.js";
 +import { importedSource, partSlotIds } from "../../shared/partTracks.js";
 +import { finalSlotsFromRecord } from "./finalChart.js";
 +import { guitarTakes } from "../pages/studio/chartData.js";
 +
++export { aiFromFile };
++
 +const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
 +const none = () => ({ guitar: [], bass: [], drums: [], vocals: [] });
-+
-+/** From an exported song's own marks (song.ini, or the chart's [Song]). */
-+export function aiFromFile(fields, text) {
-+  const marks = { ...chartSongMetadata(text), ...fields };
-+  const found = provenanceFromMetadata(marks, text);
-+  if (!found) return none();
-+  const listed = (part) => String(marks[`autochart_generated_${part}`] || "").toLowerCase().split(",").map((d) => d.trim()).filter((d) => DIFFICULTIES.includes(d));
-+  const edited = new Set(editedTracks(marks));
-+  const left = (part, list) => list.filter((d) => !edited.has(`${part}:${d}`));
-+  const vocals = listed("vocals");
-+  return { guitar: left("guitar", found.generatedDifficulties), bass: left("bass", listed("bass")), drums: left("drums", listed("drums")),
-+    vocals: vocals.length && left("vocals", vocals).length === vocals.length ? ["expert"] : [] };
-+}
 +
 +// Straight from Autochart: styled and reduced copies count, hand edits don't.
 +function madeHere(take, takes) {
@@ -11050,6 +11735,19 @@ index 0000000..2a9015e
 +}
 +
 +export const aiCount = (ai) => (ai ? Object.values(ai).reduce((sum, list) => sum + list.length, 0) : 0);
+diff --git a/src/services/appSettings.js b/src/services/appSettings.js
+index c222462..8ff8010 100644
+--- a/src/services/appSettings.js
++++ b/src/services/appSettings.js
+@@ -21,7 +21,7 @@ const DEFAULT_SETTINGS = {
+   fillInDrafts: false,
+   liteOfferDeclined: false,
+   keepStems: false,
+-  exportStems: false,
++  exportStems: true,
+   checkForUpdates: true,
+   // Default Export target; browser defaults to ".sng" downloads.
+   exportFormat: "sng",
 diff --git a/src/services/audioDensity.js b/src/services/audioDensity.js
 new file mode 100644
 index 0000000..30f341e
@@ -11281,10 +11979,10 @@ index 0000000..bd29972
 +}
 diff --git a/src/services/batchScan.js b/src/services/batchScan.js
 new file mode 100644
-index 0000000..f92b07c
+index 0000000..de93adf
 --- /dev/null
 +++ b/src/services/batchScan.js
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,182 @@
 +// Reads a folder of songs for Batch charting: what each one has charted,
 +// without saving anything. One song is read at a time, so a large folder's
 +// audio isn't all held in memory.
@@ -11296,6 +11994,7 @@ index 0000000..f92b07c
 +import { rbPartDifficulties } from "../../shared/rbMidi.js";
 +import { ratePart } from "../../shared/chartRating.js";
 +import { aiFromFile } from "./aiParts.js";
++import { fixStars } from "../../shared/starPhrases.js";
 +
 +const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
 +
@@ -11307,6 +12006,7 @@ index 0000000..f92b07c
 +  const ini = iniFile ? parseSongIni(await iniFile.text()) : {};
 +  if (!chartFile && !midFile) throw new Error("No notes.chart or notes.mid");
 +  let chartText = chartFile ? await chartFile.text() : "";
++  const stars = midFile ? weakStars("notes.mid", new Uint8Array(await midFile.arrayBuffer()), ini) : weakStars("notes.chart", chartText, ini);
 +  let vocals = false;
 +  // As on import (and in the games), a notes.mid wins over a notes.chart.
 +  if (midFile) {
@@ -11327,8 +12027,35 @@ index 0000000..f92b07c
 +  filled.vocals = Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, vocals]));
 +  const videoBytes = folder.files.filter((file) => VIDEO_FILE.test(file.name)).reduce((sum, file) => sum + file.size, 0);
 +  const rating = Object.fromEntries(["guitar", "bass", "drums"].map((part) => [part, ratePart(chartText, part)]));
-+  return { title: ini.name || folder.name, artist: ini.artist || "", filled, ai: aiFromFile(ini, chartText), rating, previewReady: ini.autochart_preview_ready === "1", numbered: isNumbered(ini.playlist_track), ...(videoBytes ? { videoBytes } : {}) };
++  return { title: ini.name || folder.name, artist: ini.artist || "", filled, ai: aiFromFile(ini, chartText), rating, stars, previewReady: ini.autochart_preview_ready === "1", numbered: isNumbered(ini.playlist_track), ...(videoBytes ? { videoBytes } : {}) };
 +}
++
++// Whether star power here comes too late, or on a note or two.
++function weakStars(name, data, ini) {
++  try {
++    return fixStars(name, data, ini) !== null;
++  } catch {
++    return false;
++  }
++}
++const filesOf = (row) => String(row.signature || "").split("|").map((file) => file.replace(/:\d+:[\d.]+$/, ""));
++/** The same for a song that was read before this was looked for. */
++export async function readStars(bridge, row) {
++  const files = filesOf(row);
++  const notes = files.find((file) => /(^|\/)notes\.midi?$/i.test(file)) || files.find((file) => /(^|\/)notes\.chart$/i.test(file));
++  const ini = files.find((file) => /(^|\/)song\.ini$/i.test(file));
++  if (!notes || !ini) return false;
++  const text = new TextDecoder();
++  const fields = parseSongIni(text.decode(await bridge.read(ini)));
++  if (!/^true$/i.test(fields.autochart_ai_generated || "")) return false;
++  const data = new Uint8Array(await bridge.read(notes));
++  return /\.chart$/i.test(notes) ? weakStars("notes.chart", text.decode(data), fields) : weakStars("notes.mid", data, fields);
++}
++const SOUND_FILE = /(^|\/)(song|guitar|bass|rhythm|keys|drums|vocals)(_\d+)?\.(ogg|opus|mp3|wav|flac|m4a|aac|wma)$/i;
++/** Its sound as it is now, whatever happens to its chart. */
++export const soundStamp = (row) => String(row.signature || "").split("|").filter((file) => SOUND_FILE.test(file.replace(/:\d+:[\d.]+$/, ""))).join("|");
++/** Whether a song folder has all its instruments in one file. */
++export const inOneFile = (row) => filesOf(row).filter((file) => SOUND_FILE.test(file)).length === 1;
 +
 +export const VIDEO_FILE = /^video\.(mp4|m4v|mov|webm|ogv|mkv)$/i;
 +// Guitar Hero lists these first, by number. 16000 is Clone Hero's "no number".
@@ -12730,7 +13457,7 @@ index 0000000..07f00b5
 +}
 diff --git a/src/services/songCache.js b/src/services/songCache.js
 new file mode 100644
-index 0000000..a78d032
+index 0000000..2d6eb95
 --- /dev/null
 +++ b/src/services/songCache.js
 @@ -0,0 +1,96 @@
@@ -12766,7 +13493,7 @@ index 0000000..a78d032
 +  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
 +}
 +
-+const READ = ["title", "artist", "filled", "ai", "rating", "previewReady", "numbered", "videoBytes"];
++const READ = ["title", "artist", "filled", "ai", "rating", "stars", "previewReady", "numbered", "videoBytes"];
 +const pick = (from, keys) => Object.fromEntries(keys.filter((key) => from[key] !== undefined).map((key) => [key, from[key]]));
 +
 +/** A signature from before 0.4.4, without Google Drive's own file in the folder. */
