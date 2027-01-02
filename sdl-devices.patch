@@ -327,7 +327,7 @@ index a7ed293..59f2aca 100644
      pCurList = SYS_Joystick;
      SYS_Joystick = NULL;
 diff --git a/src/joystick/windows/SDL_xinputjoystick.c b/src/joystick/windows/SDL_xinputjoystick.c
-index d7a132e..0953d6f 100644
+index d7a132e..1e0d957 100644
 --- a/src/joystick/windows/SDL_xinputjoystick.c
 +++ b/src/joystick/windows/SDL_xinputjoystick.c
 @@ -39,6 +39,93 @@ extern "C" {
@@ -424,7 +424,7 @@ index d7a132e..0953d6f 100644
  bool SDL_XINPUT_Enabled(void)
  {
      return s_bXInputEnabled;
-@@ -252,6 +339,198 @@ bool SDL_XINPUT_JoystickPresent(Uint16 vendor, Uint16 product, Uint16 version)
+@@ -252,6 +339,196 @@ bool SDL_XINPUT_JoystickPresent(Uint16 vendor, Uint16 product, Uint16 version)
      return false;
  }
  
@@ -525,10 +525,8 @@ index d7a132e..0953d6f 100644
 +            }
 +        }
 +        return 1;
-+    case DRUM_RED:
-+        return hard * 100 >= DrumNear(f, DRUM_ORANGE, now) * 45;
-+    case DRUM_ORANGE:
-+        return hard * 100 >= DrumNear(f, DRUM_RED, now) * 45;
++    case DRUM_ORANGE: /* a hard red shakes it at 0.28; the orange doesn't shake the red */
++        return hard * 100 >= DrumNear(f, DRUM_RED, now) * 33;
 +    default:
 +        return 1;
 +    }
@@ -546,7 +544,7 @@ index d7a132e..0953d6f 100644
 +            f->hard[p] = hard[p];
 +            f->at[p] = now;
 +            /* The pad still trembling from its last hit. */
-+            if (now - f->passed[p] < 90.0 && hard[p] * 100 < f->passed_hard[p] * 40) {
++            if (now - f->passed[p] < 75.0 && hard[p] * 100 < f->passed_hard[p] * 35) {
 +                f->waiting &= ~DRUM_BIT(p);
 +            } else {
 +                f->waiting |= DRUM_BIT(p);
@@ -623,7 +621,7 @@ index d7a132e..0953d6f 100644
  bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joystickdevice)
  {
      const Uint8 userId = joystickdevice->XInputUserId;
-@@ -273,6 +552,9 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
+@@ -273,6 +550,9 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
      SDL_zero(state);
      joystick->hwdata->bXInputHaptic = (XINPUTSETSTATE(userId, &state) == ERROR_SUCCESS);
      joystick->hwdata->userid = userId;
@@ -633,7 +631,7 @@ index d7a132e..0953d6f 100644
  
      // The XInput API has a hard coded button/axis mapping, so we just match it
      joystick->naxes = 6;
-@@ -390,15 +672,25 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+@@ -390,15 +670,25 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
          return;
      }
  
@@ -665,7 +663,7 @@ index d7a132e..0953d6f 100644
      }
  
  #if defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES)
-@@ -415,6 +707,7 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+@@ -415,6 +705,7 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
  
  void SDL_XINPUT_JoystickClose(SDL_Joystick *joystick)
  {

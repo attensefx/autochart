@@ -1,6 +1,7 @@
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **Fixed**
+- **Red and orange hit together on a drum kit.** A softer orange under a hard red could be taken for a false hit and dropped. So could a soft second hit in a fast roll. Both count now.
 - **The launcher extras load again.** In versions 38 and 41, the songs-each and countdown lines in the lobby, your songs as menu music and NEW! on new songs could all be missing. One of the game's other language files had no room for the new lines, and that stopped the whole pack.
 
 **New**
