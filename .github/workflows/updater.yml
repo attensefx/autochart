@@ -1,0 +1,75 @@
+name: Build GH Updater
+on:
+  push:
+    branches: [updater, updater-test]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build
+        shell: pwsh
+        run: |
+          $n = ${{ github.run_number }}
+          "[assembly: System.Reflection.AssemblyVersion(`"$n.0.0.0`")] [assembly: System.Reflection.AssemblyFileVersion(`"$n.0.0.0`")]" | Set-Content src\Version.cs
+          $fw = "C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8"
+          if (!(Test-Path $fw)) { $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"; }
+          $refs = "System","System.Core","System.Web.Extensions","System.IO.Compression","System.IO.Compression.FileSystem","System.Xaml","WindowsBase","PresentationCore","PresentationFramework" | ForEach-Object { $f = @("$fw\$_.dll", "$fw\WPF\$_.dll") | Where-Object { Test-Path $_ } | Select-Object -First 1; if (!$f) { throw "no $_" }; "/r:$f" }
+          python icon.py
+          $csc = (Get-Command csc).Source
+          & $csc /nologo /optimize /target:winexe /platform:anycpu /win32icon:icon.ico /win32manifest:app.manifest "/out:GH Updater.exe" $refs src\Core.cs src\Window.cs src\Version.cs
+          if ($LASTEXITCODE) { exit 1 }
+          & $csc /nologo /target:exe /out:test.exe $refs src\Core.cs test.cs
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item "GH Updater.exe" | Select-Object Name, Length
+      - name: Try it on the real game's files
+        shell: pwsh
+        run: |
+          $zip = "GHWoR-Ultimate-Edition-v2.5.0-win64.zip"
+          Invoke-WebRequest "https://github.com/ElGuslml/GHWoR-Ultimate-Edition/releases/download/v2.5.0/$zip" -OutFile real.zip
+          Expand-Archive real.zip real
+          $folder = (Get-ChildItem real -Recurse -Filter gxnova.dll | Select-Object -First 1).DirectoryName
+          .\test.exe $folder
+          if ($LASTEXITCODE) { exit 1 }
+          "FOLDER=$folder" | Out-File $env:GITHUB_ENV -Append
+      - name: Pictures of it
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $shot = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
+            $shot.Save("$PWD\$name.png")
+            $small = New-Object System.Drawing.Bitmap $shot, ([int]($b.Width * 0.75)), ([int]($b.Height * 0.75)); $small.Save("$PWD\$name.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            $text = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\$name.jpg")); "PICBEGIN $name"
+            for ($i = 0; $i -lt $text.Length; $i += 4000) { "PIC:" + $text.Substring($i, [Math]::Min(4000, $text.Length - $i)) }
+          }
+          function Press($words) {
+            $root = [System.Windows.Automation.AutomationElement]::RootElement
+            $window = $root.FindFirst('Children', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "GH Updater")))
+            $button = $window.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $words)))
+            if (!$button) { throw "no button: $words" }
+            $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+          }
+          $state = "$env:FOLDER\userdata\gh_updater.json"; Remove-Item $state
+          Copy-Item "$env:FOLDER\userdata\Updater backups\Launcher\gxnova.dll.original" "$env:FOLDER\gxnova.dll" -Force
+          Copy-Item "GH Updater.exe" "$env:FOLDER\GH Updater.exe"
+          Start-Process "$env:FOLDER\GH Updater.exe" -ArgumentList "--updated"; Start-Sleep 8; Shot "1-friend"
+          Press "Send an update to friends"; Start-Sleep 3; Shot "2-send"
+          Press "Back"; Start-Sleep 1; Press "Update and play"; Start-Sleep 14; Shot "3-after"
+          "state: $(Get-Content $state)"
+          Get-Process | Where-Object { $_.Path -like "$env:FOLDER*" } | ForEach-Object { "running: $($_.Name)" ; $_ | Stop-Process -Force }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gh-updater, path: "*.png" }
+      - name: Publish
+        if: github.ref == 'refs/heads/updater'
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "gh-updater-${{ github.run_number }}" "GH Updater.exe" --target "$GITHUB_SHA" --latest=false --title "GH Updater ${{ github.run_number }}" --notes-file NOTES.md
