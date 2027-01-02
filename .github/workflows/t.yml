@@ -1,0 +1,11 @@
+name: Drum check
+on: { push: { branches: [drum-test] } }
+jobs:
+  t:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: cmd
+        run: echo. | "Check drum kit.bat" & type "Drum kit result.txt" & set DRUM_TEST=1& echo. | "Check drum kit.bat"
+      - shell: cmd
+        run: type "Drum kit result.txt"
