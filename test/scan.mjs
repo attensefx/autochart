@@ -77,4 +77,20 @@ const crc = (name) => { let c = 0xffffffff; for (const byte of Buffer.from(name)
 const charts = fs.readdirSync(path.join(library, "charts")); let seen = 0;
 for (const name of charts) { let pak = fs.readFileSync(path.join(library, "charts", name)); if (pak.subarray(0, 4).toString() === "GXZ1") pak = zlib.inflateRawSync(pak.subarray(8)); const at = pak.indexOf(crc("bandmoment")); if (at < 0) continue; const count = pak.readUInt32BE(at + 4); console.log(name, "band moments", count, count ? `first at ${pak.readUInt32BE(at + 16)} ms for ${pak.readUInt32BE(at + 20)}` : ""); assert.ok(count >= 1 && count <= 3); seen += 1; }
 assert.ok(seen >= 8);
+// Who sings is heard once, in the vocals alone, and stays through a song's conversion.
+{
+  const songs2 = path.join(root, "songs2"), library2 = path.join(root, "library2"); fs.mkdirSync(library2, { recursive: true });
+  const buzz = (hz, f1, f2) => { const rate = 44100, n = 40 * rate, b = wav(40, rate, 220); let p = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0;
+    for (let i = 0; i < n; i += 1) { p += hz * (1 + 0.01 * Math.sin(i / 1400)) / rate; let x = 0; if (p >= 1) { p -= 1; x = 1; }
+      const r = 0.985; const y = x + 2 * r * Math.cos(2 * Math.PI * f1 / rate) * y1 - r * r * y2; y2 = y1; y1 = y; const z = y + 2 * r * Math.cos(2 * Math.PI * f2 / rate) * z1 - r * r * z2; z2 = z1; z1 = z;
+      const v = Math.max(-32000, Math.min(32000, Math.round(z * 250))); b.writeInt16LE(v, 44 + i * 4); b.writeInt16LE(v, 46 + i * 4); } return b; };
+  const put = (name, list) => { fs.mkdirSync(path.join(songs2, name), { recursive: true }); for (const [file, bytes] of Object.entries(list)) fs.writeFileSync(path.join(songs2, name, file), bytes); };
+  put("Low", files("Low voice", { "vocals.wav": buzz(110, 600, 1100) })); put("High", files("The high voice", { "vocals.wav": buzz(240, 900, 1700) })); put("Nobody", files("Nobody sings", {}));
+  const go = (...more) => { const out = execFileSync(exe, [songs2, library2, ...more], { encoding: "utf8" }).trim(); console.log(out); return out; };
+  const singers = () => fs.readFileSync(path.join(library2, "library.txt"), "utf8").split("[song]").slice(1).map((b) => `${b.match(/^title=(.*?)\r?$/m)[1]}: ${b.match(/^singer=(\w+)/m)?.[1]} ${b.match(/^singer_from=(\w+)/m)?.[1]}`).sort();
+  assert.match(go(), /songs 3 converted 3/); assert.match(go("voices"), /heard 2 women \d set 2/); const first = singers(); console.log(first.join(", "));
+  assert.ok(first.filter((line) => /(fe)?male voice$/.test(line)).length === 2 && first.includes("Nobody sings: undefined undefined"));
+  assert.match(go("voices"), /heard 0 women 0 set 0/); assert.match(go(), /converted 0/); assert.deepEqual(singers(), first);
+  fs.writeFileSync(path.join(songs2, "Low", "notes.chart"), chart + "[Anew]\n{\n}\n"); assert.match(go(), /converted 1/); assert.match(go("voices"), /heard 0 women 0 set 1/); assert.deepEqual(singers(), first);
+}
 console.log("scan test passed");

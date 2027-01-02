@@ -1,5 +1,7 @@
 // scan_test <songs folder> <library folder>: what pressing Update does.
+#include <atomic>
 #include <cstdio>
+#include <string>
 #include <filesystem>
 #include <vector>
 #include <fstream>
@@ -7,6 +9,13 @@
 #include "song_goals.h"
 int wmain(int argc, wchar_t** argv) {
   if (argc < 3) return 2;
+  if (argc > 3 && std::wstring(argv[3]) == L"voices") {  // who sings, heard and written
+    const std::atomic<bool> cancel{false};
+    const launcher::CloneHeroVoices v = launcher::HearCloneHeroSingers(argv[2], cancel);
+    const int set = launcher::ApplyCloneHeroSingers(argv[2]);
+    std::printf("heard %d women %d set %d\n", v.heard, v.female, set);
+    return 0;
+  }
   const launcher::CloneHeroResult r = launcher::ScanCloneHero(std::vector<std::filesystem::path>{argv[1]}, argv[2]);
   std::printf("ok %d error '%s' songs %d converted %d left out %d\n", int(r.ok), r.error.c_str(), r.songs, r.converted, r.left_out);
   if (argc > 3) {  // the songs' goals, after a stand-in for the game's own file
