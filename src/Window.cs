@@ -133,7 +133,7 @@ namespace GhUpdater
             bool any = false;
             try
             {
-                if (Now && Core.Running()) { said.Text = "Waiting for the launcher to close..."; for (int i = 0; i < 120 && Core.Running(); i++) await Task.Delay(500); said.Text = ""; }
+                if (Now && Core.Running()) { said.Text = "Waiting for the launcher to close..."; for (int i = 0; i < 240 && Core.Running(); i++) await Task.Delay(500); said.Text = ""; }
                 if (Core.Running()) throw new Told("Close Guitar Hero and its launcher first, then try again.");
                 if (Core.LauncherDue(game, state, feed))
                 {
