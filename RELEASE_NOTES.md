@@ -1,6 +1,11 @@
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **New**
+- **The singer is picked for you.** The launcher listens to each song's vocals and sets the singer on stage to male or female. With two singers, it picks the one who sings more.
+  - It happens by itself while the launcher is open. The first time can take around 10 to 20 minutes for about 300 songs. Each song is only listened to once, so after that it's only new songs. You can play at any time: it carries on next time the launcher is open.
+  - It goes by the sound of the voice, not how high it is, as many men in rock sing higher than women. In a test on 134 songs, 133 came out right. The miss was Michael Jackson as a child in the Jackson 5.
+  - To change one, pick the singer on the song's page as before. Your choice always wins.
+  - Songs without a separate vocals file are skipped and stay as they were.
 - **Your songs come first in the song list.** It opens on songs added in the last 5 days ("Custom Songs / New"), then the rest of yours ("Custom Songs / Your Library"), then the game's own ("Official Songs (GHWoR)", then "Official Songs (Still Locked)"). The Jump menu uses the same names. Playlists you made with folders stay, inside Your Library. No song or chart is changed.
 - **Calibration for each sound output.** Settings > Calibration keeps an audio and video lag for your speakers, headphones and TV. Switch output while you play, and the next song (or a restart) uses the right one. Set the calibration inside the game to 0 and 0 first, as the two add up. The launcher tells you if you forget. **This hasn't been tried in the real game with this launcher yet.**
 
