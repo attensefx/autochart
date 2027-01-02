@@ -28,6 +28,7 @@ jobs:
           Get-Item "GH Updater.exe" | Select-Object Name, Length
       - name: Try it on the real game's files
         shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}", SEND_TAG: "gh-sendtest-${{ github.run_number }}" }
         run: |
           $zip = "GHWoR-Ultimate-Edition-v2.5.0-win64.zip"
           Invoke-WebRequest "https://github.com/ElGuslml/GHWoR-Ultimate-Edition/releases/download/v2.5.0/$zip" -OutFile real.zip
@@ -36,6 +37,15 @@ jobs:
           .\test.exe $folder
           if ($LASTEXITCODE) { exit 1 }
           "FOLDER=$folder" | Out-File $env:GITHUB_ENV -Append
+      - name: What was sent, and a held launcher let go
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '.[]|select(.tag_name=="gh-sendtest-${{ github.run_number }}")|.id')
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '[.draft,.prerelease,.name,.body,(.assets|map(.name)|join(","))]|@json'
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F prerelease=true --jq .prerelease
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F prerelease=false -f make_latest=false --jq .prerelease
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
       - name: Pictures of it
         shell: pwsh
         run: |
@@ -59,11 +69,30 @@ jobs:
           $state = "$env:FOLDER\userdata\gh_updater.json"; Remove-Item $state
           Copy-Item "$env:FOLDER\userdata\Updater backups\Launcher\gxnova.dll.original" "$env:FOLDER\gxnova.dll" -Force
           Copy-Item "GH Updater.exe" "$env:FOLDER\GH Updater.exe"
-          Start-Process "$env:FOLDER\GH Updater.exe" -ArgumentList "--updated"; Start-Sleep 8; Shot "1-friend"
-          Press "Send an update to friends"; Start-Sleep 3; Shot "2-send"
-          Press "Back"; Start-Sleep 1; Press "Update and play"; Start-Sleep 14; Shot "3-after"
-          "state: $(Get-Content $state)"
-          Get-Process | Where-Object { $_.Path -like "$env:FOLDER*" } | ForEach-Object { "running: $($_.Name)" ; $_ | Stop-Process -Force }
+          function Close() { Get-Process | Where-Object { $_.Path -like "$env:FOLDER*" } | Stop-Process -Force; Start-Sleep 2 }
+          function Open($args1) { Start-Process "$env:FOLDER\GH Updater.exe" -ArgumentList $args1; Start-Sleep 9 }
+          # The real list, its newest launcher not sent yet, and no mods up.
+          $feed = (Invoke-WebRequest "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100" -Headers @{ Authorization = "Bearer ${{ github.token }}" }).Content | ConvertFrom-Json | Where-Object { $_.tag_name -like "gh-launcher-*" }
+          ($feed | Sort-Object { [int]($_.tag_name -replace "\D", "") } -Descending | Select-Object -First 1).prerelease = $true
+          ConvertTo-Json @($feed) -Depth 20 | Set-Content feed.json; $env:GH_UPDATER_FEED = "$PWD\feed.json"
+          $mark = "$env:FOLDER\userdata\gh_updater_send.txt"; Remove-Item $mark
+          Open "--updated"; Shot "1-friend"; Close
+          Set-Content $mark ""
+          $mod = "$env:FOLDER\userdata\Mods\blink-instruments"; New-Item -ItemType Directory -Force $mod | Out-Null
+          Set-Content "$mod\mod.toml" "name = `"Tom DeLonge, Mark Hoppus, Travis Barker and Deryck Whibley`"`nversion = `"4.9`""
+          Open "--updated"; Shot "2-his"
+          Press "Update and play"; Start-Sleep 16; "state: $(Get-Content $state)"; Close
+          Open "--updated"; Shot "3-ready-to-send"
+          Press "Choose what to send"; Start-Sleep 1; Shot "4-choose"; Press "Back"; Start-Sleep 1
+          Press "Send to friends"; Start-Sleep 12; Shot "5-sign-in"; Close
+          # From the launcher: it waits for it to close, then puts it in without a press.
+          Remove-Item $state, $mark; Copy-Item "$env:FOLDER\userdata\Updater backups\Launcher\gxnova.dll.original" "$env:FOLDER\gxnova.dll" -Force
+          Start-Process "$env:FOLDER\GHWoRRecomp.exe" -WorkingDirectory $env:FOLDER; Start-Sleep 8
+          Open "--updated --now"; Shot "6-waiting"; $was = Test-Path $state
+          Get-Process GHWoRRecomp | Stop-Process -Force; Start-Sleep 16
+          "waited: $(!$was); then: $(Get-Content $state)"; $now = Get-Process | Where-Object { $_.Path -like "$env:FOLDER*" } | ForEach-Object { $_.Name }; "opened again: $now"
+          if ($was -or !(Test-Path $state) -or !$now) { Shot "x"; throw "the launcher's update did not go by itself" }
+          Close
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: gh-updater, path: "*.png" }

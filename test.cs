@@ -38,7 +38,17 @@ static class Test {
     string sent = Core.PackUpdate(g, mine.Where(p => p.Id != "Mods/mine").ToList(), 7, Path.Combine(w, "send"));
     string g2 = Path.Combine(w, "friend"); Directory.CreateDirectory(g2); State f = new State(); Core.InstallMods(g2, f, A("mods", 7, sent), sent);
     Is(T(g2, "userdata/Mods/blink/files/a.pak") == "two" && T(g2, "userdata/Mods/enabled.txt").EndsWith("\nblink\n") && Core.Print(Path.Combine(g2, @"userdata\Mods\blink")) == Core.Print(Path.Combine(mods, "blink")), "sent from here, the same there");
-    Console.WriteLine("     " + Core.SendPage(7, mine));
+    string held = "[{\"id\":5,\"tag_name\":\"gh-launcher-90\",\"prerelease\":true,\"assets\":[{\"name\":\"GH-launcher-edit-90.zip\",\"browser_download_url\":\"x\",\"size\":1}]},{\"id\":4,\"tag_name\":\"gh-launcher-89\",\"prerelease\":false,\"assets\":[{\"name\":\"GH-launcher-edit-89.zip\",\"browser_download_url\":\"x\",\"size\":1}]}]";
+    Feed theirs = Core.ReadFeed(held), his = Core.ReadFeed(held, true);
+    Is(theirs.Launcher.Number == 89 && !Core.LauncherToSend(theirs), "a launcher not sent yet is not offered to friends"); Is(his.Launcher.Number == 90 && his.Out.Number == 89 && Core.LauncherToSend(his) && his.Launcher.Release == 5, "and is to its sender, ready to send");
+    State st = new State(); List<Pack> three = mine.Concat(new[] { new Pack { Id = "Mods/imported-ghwtde", Name = "x", Changed = true } }).ToList(); List<Pack> ch = Core.Chosen(st, three);
+    Is(ch.Count == 2 && ch.All(p => p.Id.StartsWith("Mods/") && p.Id != "Mods/imported-ghwtde"), "the first time: his own packs"); Is(Core.ModsToSend(st, his, ch), "never sent: to send");
+    his.Mods = new Asset { Number = 1 }; foreach (Pack p in ch) { st.Sent[p.Id] = p.Print; p.Changed = false; st.Ticked.Add(p.Id); } Is(!Core.ModsToSend(st, his, ch), "sent: nothing more"); ch[0].Changed = true; Is(Core.ModsToSend(st, his, ch), "one changed: to send"); ch[0].Changed = false; Is(Core.ModsToSend(st, his, ch.Skip(1).ToList()), "one taken out: to send");
+    Core.EnsureGh(null); Is(Core.SignedIn(), "GitHub's program, signed in here by the build's own key");
+    string tag = Environment.GetEnvironmentVariable("SEND_TAG"); Core.SendMods(sent, tag, mine, true); Is(true, "put up as a draft: " + tag);
+    Is(Fails(() => Core.SendLauncher(new Asset { Release = 1 })) != null, "a launcher that isn't there can't be sent");
+    string token = Environment.GetEnvironmentVariable("GH_TOKEN"); Environment.SetEnvironmentVariable("GH_TOKEN", null); Is(!Core.SignedIn(), "without the key: not signed in");
+    string code = null; string stop = Fails(() => Core.SignIn(c => { code = c; Core.StopSignIn(); })); Is(code != null && stop.Contains("wasn't finished"), "signing in gives a code, and can be stopped: " + (code == null ? "none, " + stop : "****-****")); Environment.SetEnvironmentVariable("GH_TOKEN", token);
     File.WriteAllText(Path.Combine(w, "feed.json"), "[]");
     foreach (string d in new[] { "mine", "custom-song-goals" }) Directory.Delete(Path.Combine(mods, d), true);
   }

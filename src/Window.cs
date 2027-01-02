@@ -26,18 +26,20 @@ namespace GhUpdater
         readonly TextBlock said = new TextBlock { FontSize = 13, Foreground = Quiet, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 12) };
         readonly StackPanel rows = new StackPanel();
         readonly ProgressBar bar = new ProgressBar { Height = 4, Margin = new Thickness(0, 14, 0, 0), Maximum = 1, Background = Line, Foreground = Gold, BorderThickness = new Thickness(0), Visibility = Visibility.Hidden };
-        readonly Button go, other;
-        string game; State state; Feed feed; Action onGo, onOther;
+        readonly Button go, other, third;
+        string game; State state; Feed feed; Action onGo, onOther, onThird; List<Pack> mine;
         readonly Dictionary<string, TextBlock> marks = new Dictionary<string, TextBlock>();
 
         public Main()
         {
             Title = "GH Updater"; Width = 460; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.CanMinimize; WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = Back; FontFamily = new FontFamily("Segoe UI"); UseLayoutRounding = true; SnapsToDevicePixels = true;
-            go = Make(true); other = Make(false);
+            go = Make(true); other = Make(false); third = Make(false);
             go.Click += delegate { if (onGo != null) onGo(); };
             other.Click += delegate { if (onOther != null) onOther(); };
-            foreach (UIElement e in new UIElement[] { title, said, rows, bar, go, other }) page.Children.Add(e);
+            third.Click += delegate { if (onThird != null) onThird(); };
+            Closed += delegate { Core.StopSignIn(); };
+            foreach (UIElement e in new UIElement[] { title, said, rows, bar, go, other, third }) page.Children.Add(e);
             Content = page;
             Loaded += delegate { Look(); };
         }
@@ -51,11 +53,12 @@ namespace GhUpdater
             b.MouseEnter += delegate { b.Opacity = 0.88; }; b.MouseLeave += delegate { b.Opacity = 1; };
             return b;
         }
-        void Say(string head, string text, string button, Action press, string second = null, Action pressSecond = null)
+        void Say(string head, string text, string button, Action press, string second = null, Action pressSecond = null, string last = null, Action pressLast = null)
         {
             title.Text = head; said.Text = text; said.Foreground = Quiet;
             go.Content = button; go.Visibility = button == null ? Visibility.Collapsed : Visibility.Visible; onGo = press;
             other.Content = second; other.Visibility = second == null ? Visibility.Collapsed : Visibility.Visible; onOther = pressSecond;
+            third.Content = last; third.Visibility = last == null ? Visibility.Collapsed : Visibility.Visible; onThird = pressLast;
         }
         void Row(string key, UIElement what, string mark, Brush color)
         {
@@ -84,17 +87,19 @@ namespace GhUpdater
             if (game == null) { Say("Where is your game?", "Choose the folder that has GHWoRRecomp.exe in it. You only do this once.", "Choose the folder", Choose); return; }
             state = Core.ReadState(game);
             Say("Looking for updates...", "", null, null);
-            try { feed = await Task.Run(delegate { return Core.ReadFeed(Core.Get(Core.Releases)); }); }
+            try { feed = await Task.Run(delegate { Feed got = Core.ReadFeed(Core.Get(Core.Releases), Core.CanSend(game)); mine = Core.CanSend(game) ? Core.MyPacks(game, state) : null; return got; }); }
             catch (Exception e) { Say("Couldn't look for updates", Reason(e) + " You can still play.", "Play", Play, "Try again", Look); return; }
             string self = Assembly.GetExecutingAssembly().Location;
             if (feed.Updater != null && feed.Updater.Number > Assembly.GetExecutingAssembly().GetName().Version.Major && !Environment.GetCommandLineArgs().Contains("--updated"))
             {
                 Say("Updating the updater...", "", null, null);
-                try { string next = await Task.Run(delegate { return Core.Download(feed.Updater, Temp, null); }); Core.ReplaceSelf(self, next); Process.Start(self, "--updated"); Close(); return; }
+                try { string next = await Task.Run(delegate { return Core.Download(feed.Updater, Temp, null); }); Core.ReplaceSelf(self, next); Process.Start(self, "--updated" + (Now ? " --now" : "")); Close(); return; }
                 catch (Exception) { Say("Looking for updates...", "", null, null); }  // it goes on with the one there is
             }
-            Offer();
+            if (Now && (Core.LauncherDue(game, state, feed) || Core.ModsDue(state, feed))) { Offer(); Update(); } else Offer();
         }
+        // The launcher opened it, and closes: no button to press.
+        static bool Now { get { return Environment.GetCommandLineArgs().Contains("--now"); } }
         static string Temp { get { return Path.Combine(Path.GetTempPath(), "GH Updater"); } }
         void Offer()
         {
@@ -104,9 +109,21 @@ namespace GhUpdater
             if (feed.Launcher != null) Row("launcher", Words("Launcher " + feed.Launcher.Number), launcher ? "New" : "Up to date", launcher ? Gold : Good);
             if (feed.Mods != null) Row("mods", Words("Characters and mods " + feed.Mods.Number), mods ? "New" : "Up to date", mods ? Gold : Good);
             Row("songs", Words("Songs"), "Google Drive", Quiet);
-            string send = Core.CanSend(game) ? "Send an update to friends" : null;
-            if (n == 0) Say("You're up to date", "Your settings, scores and your own mods are never touched.", "Play", Play, send, Send);
-            else Say(n == 1 ? "1 update from Daniel" : n + " updates from Daniel", "Your settings, scores and your own mods stay as they are.", "Update and play", Update, send ?? "Play without updating", send == null ? (Action)Play : Send);
+            if (mine == null)
+            {
+                if (n == 0) Say("You're up to date", "Your settings, scores and your own mods are never touched.", "Play", Play);
+                else Say(n == 1 ? "1 update from Daniel" : n + " updates from Daniel", "Your settings, scores and your own mods stay as they are.", "Update and play", Update, "Play without updating", Play);
+                return;
+            }
+            // Daniel's: his own update first, then what his friends don't have.
+            List<Pack> chosen = Core.Chosen(state, mine);
+            bool sendLauncher = Core.LauncherToSend(feed), sendMods = Core.ModsToSend(state, feed, chosen);
+            if (sendLauncher && !launcher) Mark("launcher", "Not sent yet", Gold);
+            if (sendMods && !mods) { if (feed.Mods == null) Row("mods", Words("Characters and mods"), "Not sent yet", Gold); else Mark("mods", "Changed", Gold); }
+            string choose = "Choose what to send";
+            if (n > 0) Say(n == 1 ? "1 update for you" : n + " updates for you", sendLauncher ? "Try it first. Your friends only get it when you press Send." : "Your settings, scores and your own mods stay as they are.", "Update and play", Update, sendLauncher || sendMods ? "Send to friends now" : "Play without updating", sendLauncher || sendMods ? (Action)Send : Play, choose, Choices);
+            else if (sendLauncher || sendMods) Say("Ready to send", "Your friends get everything marked in yellow. Their launcher tells them.", "Send to friends", Send, "Play", Play, choose, Choices);
+            else Say("Everyone's up to date", "Change a mod and it shows up here, ready to send.", "Play", Play, choose, Choices);
         }
         async void Update()
         {
@@ -116,6 +133,7 @@ namespace GhUpdater
             bool any = false;
             try
             {
+                if (Now && Core.Running()) { said.Text = "Waiting for the launcher to close..."; for (int i = 0; i < 120 && Core.Running(); i++) await Task.Delay(500); said.Text = ""; }
                 if (Core.Running()) throw new Told("Close Guitar Hero and its launcher first, then try again.");
                 if (Core.LauncherDue(game, state, feed))
                 {
@@ -151,41 +169,65 @@ namespace GhUpdater
         }
 
         // ---- Daniel's side ----
-        async void Send()
+        void Choices()
         {
-            Clear(); Say("Looking at your mods...", "", null, null);
-            List<Pack> packs;
-            try { packs = await Task.Run(delegate { return Core.MyPacks(game, state); }); }
-            catch (Exception e) { Say("Couldn't read your mods", Reason(e), "Back", Offer); return; }
-            int next = (feed.Mods == null ? 0 : feed.Mods.Number) + 1;
+            Clear();
             Dictionary<Pack, CheckBox> ticks = new Dictionary<Pack, CheckBox>();
-            foreach (Pack p in packs)
+            List<Pack> now = Core.Chosen(state, mine);
+            foreach (Pack p in mine)
             {
-                CheckBox box = new CheckBox { Content = Words(p.Name), IsChecked = state.Ticked.Contains(p.Id), VerticalContentAlignment = VerticalAlignment.Center };
+                CheckBox box = new CheckBox { Content = Words(p.Name), IsChecked = now.Contains(p), VerticalContentAlignment = VerticalAlignment.Center };
                 ticks[p] = box;
                 Row(p.Id, box, state.Sent.ContainsKey(p.Id) ? (p.Changed ? "Changed" : "Sent") : "Not sent yet", p.Changed && state.Sent.ContainsKey(p.Id) ? Gold : Quiet);
             }
-            Say("Send an update to friends", "Tick everything they should have. The launcher goes to them by itself. Anyone can see what's on your GitHub page, so only send mods you're happy to make public.", "Make the update", async delegate
+            Say("What should friends have?", "Send uses these from now on. Your GitHub page is public, so only tick mods you're happy for anyone to download.", "Done", delegate
             {
-                List<Pack> chosen = ticks.Where(t => t.Value.IsChecked == true).Select(t => t.Key).ToList();
-                if (chosen.Count == 0) { said.Text = "Tick at least one first."; said.Foreground = Bad; return; }
-                Say("Packing...", "", null, null);
-                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "GH Updater");
-                string zip;
-                try { zip = await Task.Run(delegate { return Core.PackUpdate(game, chosen, next, folder); }); }
-                catch (Exception e) { Say("That didn't work", Reason(e), "Back", Offer); said.Foreground = Bad; return; }
-                Clear();
-                Action open = delegate { Process.Start("explorer.exe", "/select,\"" + zip + "\""); Process.Start(new ProcessStartInfo(Core.SendPage(next, chosen)) { UseShellExecute = true }); };
-                Say("Two steps left", "1. Drag " + Path.GetFileName(zip) + " onto the box \"Attach binaries\" on the GitHub page, and wait for it to finish.\n2. Press Publish release.\n\nYour friends get it the next time they open GH Updater.", "Open the page and the file", open, "Done, I published it", async delegate
-                {
-                    Say("Checking...", "", null, null);
-                    try { feed = await Task.Run(delegate { return Core.ReadFeed(Core.Get(Core.Releases)); }); } catch (Exception) { }
-                    if (feed.Mods == null || feed.Mods.Number < next) { Say("It isn't there yet", "GitHub doesn't show " + Path.GetFileName(zip) + " yet. Check that the file finished uploading and that you pressed Publish release.", "Open the page and the file", open, "Back", Offer); said.Foreground = Bad; return; }
-                    foreach (Pack p in chosen) { state.Sent[p.Id] = p.Print; state.Packs[p.Id] = p.Print; }
-                    state.Ticked = chosen.Select(p => p.Id).ToList(); state.Mods = next;  // these are his own
-                    Core.WriteState(game, state); Offer();
-                });
+                List<string> on = ticks.Where(t => t.Value.IsChecked == true).Select(t => t.Key.Id).ToList();
+                if (on.Count == 0) { said.Text = "Tick at least one first."; said.Foreground = Bad; return; }
+                state.Ticked = on; Core.WriteState(game, state); Offer();
             }, "Back", Offer);
+        }
+        async void Send()
+        {
+            List<Pack> chosen = Core.Chosen(state, mine);
+            bool launcher = Core.LauncherToSend(feed), mods = Core.ModsToSend(state, feed, chosen);
+            Clear();
+            if (launcher) Row("launcher", Words("Launcher " + feed.Launcher.Number), "Waiting", Quiet);
+            if (mods) foreach (Pack p in chosen) Row(p.Id, Words(p.Name), "Waiting", Quiet);
+            Say("Sending...", "", null, null);
+            bar.IsIndeterminate = true; bar.Visibility = Visibility.Visible;
+            string folder = Path.Combine(Path.GetTempPath(), "GH Updater send");
+            try
+            {
+                await Task.Run(delegate { Core.EnsureGh(null); });
+                if (!await Task.Run(delegate { return Core.SignedIn(); }))
+                {
+                    Say("Sign in to GitHub, once", "Getting your code...", null, null);
+                    await Task.Run(delegate { Core.SignIn(delegate (string code) { Dispatcher.BeginInvoke((Action)delegate { Code(code); }); }); });
+                    Activate(); Say("Sending...", "", null, null);
+                }
+                if (mods)
+                {
+                    foreach (Pack p in chosen) Mark(p.Id, "Uploading", Gold);
+                    int next = (feed.Mods == null ? 0 : feed.Mods.Number) + 1;
+                    await Task.Run(delegate { Core.SendMods(Core.PackUpdate(game, chosen, next, folder), "gh-mods-" + next, chosen); });
+                    state.Sent = chosen.ToDictionary(p => p.Id, p => p.Print);
+                    foreach (Pack p in chosen) { p.Changed = false; state.Packs[p.Id] = p.Print; Mark(p.Id, "Sent", Good); }
+                    state.Ticked = chosen.Select(p => p.Id).ToList(); state.Mods = next;  // these are his own
+                    Core.WriteState(game, state);
+                }
+                if (launcher) { Mark("launcher", "Sending", Gold); await Task.Run(delegate { Core.SendLauncher(feed.Launcher); }); Mark("launcher", "Sent", Good); feed.Launcher.Held = false; }
+            }
+            catch (Exception e) { bar.IsIndeterminate = false; bar.Visibility = Visibility.Hidden; Say("That didn't send", Reason(e), "Try again", Look); said.Foreground = Bad; return; }
+            finally { try { if (Directory.Exists(folder)) Directory.Delete(folder, true); } catch (IOException) { } }
+            bar.IsIndeterminate = false; bar.Visibility = Visibility.Hidden;
+            Say("Sent", "Your friends' launcher tells them within 20 minutes, or the next time they open it.", "Play", Play, "Done", Close);
+        }
+        void Code(string code)
+        {
+            try { Clipboard.SetText(code); } catch (Exception) { }
+            Action open = delegate { Process.Start(new ProcessStartInfo("https://github.com/login/device") { UseShellExecute = true }); };
+            Say("Sign in to GitHub, once", "Your code is " + code + ". It's copied already.\n\n1. Press the button below and sign in if it asks.\n2. Paste the code and press Continue, then Authorize.\n\nThe page calls it GitHub CLI, which is GitHub's own program. Sending carries on by itself after that.", "Open GitHub", open, "Cancel", delegate { Core.StopSignIn(); });
         }
 
         [STAThread]

@@ -15,9 +15,10 @@ namespace GhUpdater
 {
     public class Told : Exception { public Told(string text) : base(text) { } }  // a message for the player as it is
 
-    public class Asset { public int Number; public string Kind, Name, Url, Sha256; public long Size; }
+    public class Asset { public int Number; public string Kind, Name, Url, Sha256; public long Size, Release; public bool Held; }
 
-    public class Feed { public Asset Launcher, Mods, Updater; }
+    // Held: a launcher only its sender gets, until it is sent. Out: the newest one everybody gets.
+    public class Feed { public Asset Launcher, Out, Mods, Updater; }
 
     public class State
     {
@@ -32,8 +33,8 @@ namespace GhUpdater
 
     public static class Core
     {
-        public static string Releases = "https://api.github.com/repos/attensefx/autochart/releases?per_page=60";
-        public const string NewRelease = "https://github.com/attensefx/autochart/releases/new";
+        public static string Releases = Environment.GetEnvironmentVariable("GH_UPDATER_FEED") ?? "https://api.github.com/repos/attensefx/autochart/releases?per_page=100";
+        public static string Repo = "attensefx/autochart";
         public const string GameVersion = "2.5.0";
         static readonly string[] Own = { "custom-song-goals", "fast-song-list", "song-list-skip-ten" };  // the launcher makes these itself
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
@@ -97,7 +98,7 @@ namespace GhUpdater
             r.UserAgent = "GH-Updater"; r.Accept = "application/vnd.github+json"; r.Timeout = 15000;
             using (WebResponse a = r.GetResponse()) using (StreamReader s = new StreamReader(a.GetResponseStream(), Encoding.UTF8)) return s.ReadToEnd();
         }
-        public static Feed ReadFeed(string json)
+        public static Feed ReadFeed(string json, bool mine = false)
         {
             Feed feed = new Feed();
             foreach (object o in Json.Deserialize<object[]>(json))
@@ -107,14 +108,17 @@ namespace GhUpdater
                 Match tag = Regex.Match(release["tag_name"] as string ?? "", @"^gh-(launcher|mods|updater)-(\d{1,6})$");
                 if (!tag.Success) continue;
                 string kind = tag.Groups[1].Value;
+                bool held = kind == "launcher" && release.ContainsKey("prerelease") && (release["prerelease"] as bool? ?? false);
+                if (held && !mine) continue;
                 string wanted = kind == "launcher" ? @"^GH-launcher-edit-\d+\.zip$" : kind == "mods" ? @"^GH-mods-\d+\.zip$" : @"^GH[. ]Updater\.exe$";
                 foreach (object a in (System.Collections.IEnumerable)release["assets"])
                 {
                     Dictionary<string, object> file = (Dictionary<string, object>)a;
                     if (!Regex.IsMatch(file["name"] as string ?? "", wanted)) continue;
                     string digest = file.ContainsKey("digest") ? file["digest"] as string ?? "" : "";
-                    Asset found = new Asset { Number = int.Parse(tag.Groups[2].Value), Kind = kind, Name = (string)file["name"], Url = (string)file["browser_download_url"], Size = Convert.ToInt64(file["size"]), Sha256 = digest.StartsWith("sha256:") ? digest.Substring(7) : "" };
+                    Asset found = new Asset { Number = int.Parse(tag.Groups[2].Value), Kind = kind, Name = (string)file["name"], Url = (string)file["browser_download_url"], Size = Convert.ToInt64(file["size"]), Sha256 = digest.StartsWith("sha256:") ? digest.Substring(7) : "", Held = held, Release = release.ContainsKey("id") ? Convert.ToInt64(release["id"]) : 0 };
                     if (kind == "launcher" && (feed.Launcher == null || feed.Launcher.Number < found.Number)) feed.Launcher = found;
+                    if (kind == "launcher" && !held && (feed.Out == null || feed.Out.Number < found.Number)) feed.Out = found;
                     if (kind == "mods" && (feed.Mods == null || feed.Mods.Number < found.Number)) feed.Mods = found;
                     if (kind == "updater" && (feed.Updater == null || feed.Updater.Number < found.Number)) feed.Updater = found;
                 }
@@ -304,11 +308,89 @@ namespace GhUpdater
                         if (!Skip(f)) z.CreateEntryFromFile(f, p.Id + "/" + f.Substring(p.Folder.Length + 1).Replace('\\', '/'), CompressionLevel.Optimal);
             return zip;
         }
-        public static string SendPage(int number, List<Pack> packs)
+        // Those to send: the ticked ones, or before anything was sent, every pack of his own making.
+        public static List<Pack> Chosen(State state, List<Pack> packs)
         {
-            string body = "For GH Updater, which installs this by itself.\n\n" + string.Join("\n", packs.Select(p => "- " + p.Name));
-            return NewRelease + "?tag=gh-mods-" + number + "&prerelease=1&title=" + Uri.EscapeDataString("Guitar Hero mods " + number) + "&body=" + Uri.EscapeDataString(body);
+            return packs.Where(p => state.Ticked.Count > 0 ? state.Ticked.Contains(p.Id) : p.Id.StartsWith("Mods/") && !p.Id.StartsWith("Mods/imported-")).ToList();
         }
+        // Whether what the friends have is not what these are: one changed, came or went.
+        public static bool ModsToSend(State state, Feed feed, List<Pack> chosen)
+        {
+            return chosen.Count > 0 && (feed.Mods == null || chosen.Any(p => p.Changed) || state.Sent.Keys.Any(id => chosen.All(p => p.Id != id)));
+        }
+        public static bool LauncherToSend(Feed feed) { return feed.Launcher != null && feed.Launcher.Held; }
+
+        // ---- GitHub's own program, which signs him in and puts the files up ----
+        static string Tools { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GH Updater"); } }
+        static string Gh { get { return Path.Combine(Tools, "gh.exe"); } }
+        public static string GhReleases = "https://api.github.com/repos/cli/cli/releases/latest";
+        public static void EnsureGh(Action<double> progress)
+        {
+            if (File.Exists(Gh)) return;
+            Dictionary<string, object> release = (Dictionary<string, object>)Json.DeserializeObject(Get(GhReleases));
+            foreach (object a in (System.Collections.IEnumerable)release["assets"])
+            {
+                Dictionary<string, object> file = (Dictionary<string, object>)a;
+                string name = file["name"] as string ?? "", digest = file.ContainsKey("digest") ? file["digest"] as string ?? "" : "";
+                if (!name.EndsWith("_windows_amd64.zip") || !digest.StartsWith("sha256:")) continue;
+                string temp = Path.Combine(Path.GetTempPath(), "GH Updater gh");
+                string zip = Download(new Asset { Name = name, Url = (string)file["browser_download_url"], Size = Convert.ToInt64(file["size"]), Sha256 = digest.Substring(7) }, temp, progress);
+                Directory.CreateDirectory(Tools);
+                using (ZipArchive z = ZipFile.OpenRead(zip)) z.Entries.First(e => e.Name.Equals("gh.exe", StringComparison.OrdinalIgnoreCase)).ExtractToFile(Gh + ".new", true);
+                File.Move(Gh + ".new", Gh);
+                Directory.Delete(temp, true);
+                return;
+            }
+            throw new Told("GitHub's sign-in program couldn't be found. Try again later.");
+        }
+        static string Quoted(string a) { return "\"" + a.Replace("\"", "'") + "\""; }
+        // Runs it: what it said, and whether it went well. `heard` gets each line as it comes.
+        static bool RunGh(string[] args, out string said, Action<string> heard = null)
+        {
+            ProcessStartInfo i = new ProcessStartInfo(Gh, string.Join(" ", args.Select(Quoted))) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+            i.EnvironmentVariables["GH_PROMPT_DISABLED"] = "1"; i.EnvironmentVariables["NO_COLOR"] = "1"; i.EnvironmentVariables["GH_NO_UPDATE_NOTIFIER"] = "1";
+            StringBuilder all = new StringBuilder();
+            DataReceivedEventHandler take = delegate (object o, DataReceivedEventArgs e) { if (e.Data == null) return; lock (all) all.AppendLine(e.Data); if (heard != null) heard(e.Data); };
+            using (Process p = new Process { StartInfo = i })
+            {
+                p.OutputDataReceived += take; p.ErrorDataReceived += take;
+                p.Start(); SigningIn = heard == null ? null : p; p.StandardInput.Close(); p.BeginOutputReadLine(); p.BeginErrorReadLine();
+                p.WaitForExit(); SigningIn = null;
+                lock (all) said = all.ToString().Trim();
+                return p.ExitCode == 0;
+            }
+        }
+        static Process SigningIn;
+        public static void StopSignIn() { Process p = SigningIn; try { if (p != null) p.Kill(); } catch (Exception) { } }
+        public static bool SignedIn() { string said; return RunGh(new[] { "auth", "token", "--hostname", "github.com" }, out said); }
+        // Gives `code` what to type on GitHub's page, and returns once he has.
+        public static void SignIn(Action<string> code)
+        {
+            string said;
+            bool ok = RunGh(new[] { "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--skip-ssh-key" }, out said, delegate (string line)
+            {
+                Match m = Regex.Match(line, @"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b");
+                if (m.Success) code(m.Value);
+            });
+            if (!ok || !SignedIn()) throw new Told("The sign-in to GitHub wasn't finished. Nothing was sent.");
+        }
+        static void Must(string[] args)
+        {
+            string said;
+            if (RunGh(args, out said)) return;
+            if (Regex.IsMatch(said, "HTTP 40[134]|not found|permission", RegexOptions.IgnoreCase)) throw new Told("GitHub didn't allow it. Sign in with the account that owns " + Repo + ".");
+            throw new Told("GitHub didn't take it. Try again. (" + said.Split('\n').Last().Trim() + ")");
+        }
+        public static void SendMods(string zip, string tag, List<Pack> packs, bool draft = false)
+        {
+            string notes = Path.Combine(Path.GetDirectoryName(zip), "notes.txt");
+            File.WriteAllText(notes, "For GH Updater, which installs this by itself.\n\n" + string.Join("\n", packs.Select(p => "- " + p.Name)) + "\n", new UTF8Encoding(false));
+            List<string> args = new List<string> { "release", "create", tag, zip, "--repo", Repo, "--title", "Guitar Hero mods " + Regex.Match(tag, @"\d+$").Value, "--notes-file", notes, "--latest=false" };
+            if (draft) args.Add("--draft");
+            Must(args.ToArray());
+            File.Delete(notes);
+        }
+        public static void SendLauncher(Asset launcher) { Must(new[] { "api", "--method", "PATCH", "repos/" + Repo + "/releases/" + launcher.Release, "-F", "prerelease=false", "-f", "make_latest=false" }); }
 
         // ---- itself ----
         public static void ReplaceSelf(string exe, string next)
