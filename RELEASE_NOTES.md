@@ -1,3 +1,12 @@
+## 0.4.9
+
+**No more walls of three-note chords**
+- Now and then the AI charts a whole strummed song as the same three-note chord over and over. "Overdone charts" on the Songs page now finds these songs, and **Fix it** opens them up.
+- Chords become two notes, and quick repeats of a chord become a single note. Three notes stay only where a chord is held. Every note keeps its timing.
+- Hard, Medium and Easy are made again from the fixed Expert, so they're lighter too.
+- New charts get this by themselves.
+- Only charts Autochart made are changed. Charts you made or edited by hand are left alone.
+
 ## 0.4.8
 
 **Better Star Power in every song**

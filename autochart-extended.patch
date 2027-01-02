@@ -2550,7 +2550,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..480effc 100644
+index d91adb4..1f48b17 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2558,7 +2558,7 @@ index d91adb4..480effc 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.4.8",
++  "version": "0.4.9",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2566,12 +2566,12 @@ index d91adb4..480effc 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.4.8",
++      "version": "0.4.9",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..5f2c1dc 100644
+index 81301b9..bb4a25d 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2580,7 +2580,7 @@ index 81301b9..5f2c1dc 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.4.8",
++  "version": "0.4.9",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -3509,10 +3509,10 @@ index 0000000..0531fe1
 +export const tierOf = (rating) => [0, 0, 0, 1, 2, 2, 3, 4, 5, 5, 6][rating] ?? 0;
 diff --git a/shared/chartStyle.js b/shared/chartStyle.js
 new file mode 100644
-index 0000000..bae5596
+index 0000000..9b70b4a
 --- /dev/null
 +++ b/shared/chartStyle.js
-@@ -0,0 +1,788 @@
+@@ -0,0 +1,821 @@
 +// Chart Studio: rewrites a five-fret track in a chosen charting style. Pure and
 +// deterministic: the same chart and choices always give the same result, and a
 +// choice left at "keep" leaves that side of the chart alone.
@@ -3839,9 +3839,42 @@ index 0000000..bae5596
 +  });
 +}
 +
-+/** How many notes of a track `handShapes` would move. */
++/** Whether a part is a wall of three-note chords: far more of them than any song is charted with. */
++export const isWall = (notes) => notes.length >= 100 && notes.filter((note) => note.frets.size > 2).length > notes.length * 0.6;
++
++// The two of a chord's frets that say which chord it is: G-Y-B is G-Y, G-R-B is
++// G-R, R-B-O is B-O... so a change of chord is still seen.
++function pairOf(frets) {
++  const [low, middle, high] = [frets[0], frets[1], frets[frets.length - 1]];
++  return high === 4 ? [middle, high] : [low, middle];
++}
++
++/**
++ * A wall of three-note chords opened up: two notes a chord, a strum of the same
++ * chord off the beat its lowest note alone, and three only where one is held.
++ * Every note keeps its time.
++ */
++export function lightChords(notes, resolution) {
++  if (!isWall(notes)) return notes;
++  let chord = "";
++  return notes.map((note, i) => {
++    if (note.frets.size < 2) return note;
++    const frets = [...note.frets.keys()].sort((a, b) => a - b);
++    const again = frets.join() === chord && i > 0 && note.tick - notes[i - 1].tick <= resolution / 2 + 1;
++    chord = frets.join();
++    const length = Math.max(...note.frets.values());
++    if (length >= resolution) return note;
++    const pair = frets.length > 2 ? pairOf(frets) : frets;
++    const kept = again && note.tick % resolution !== 0 ? [pair[0]] : pair;
++    return { ...note, tap: false, force: false, frets: new Map(kept.map((fret) => [fret, length])) };
++  });
++}
++
++const playable = (notes, resolution) => handShapes(lightChords(notes, resolution), resolution);
++
++/** How many notes of a track `handShapes` and `lightChords` would change. */
 +export function awkwardNotes(notes, resolution) {
-+  return handShapes(notes, resolution).filter((note, i) => !sameFrets(note, notes[i])).length;
++  return playable(notes, resolution).filter((note, i) => !sameFrets(note, notes[i])).length;
 +}
 +
 +// Bars that play the same frets over and over get another shape: the same
@@ -4044,7 +4077,7 @@ index 0000000..bae5596
 +  return notes.map((note, i) => (note.tap === tapped[i] ? note : { ...note, tap: tapped[i], force: false }));
 +}
 +
-+export const tidyNotes = (notes, resolution) => playRuns(handShapes(settleTaps(tidyTails(notes, resolution), resolution), resolution), resolution);
++export const tidyNotes = (notes, resolution) => playRuns(playable(settleTaps(tidyTails(notes, resolution), resolution), resolution), resolution);
 +
 +// Seconds between notes in a run: closer than this can't be picked, and one
 +// fret can't be strummed over and over this fast either.
@@ -12260,17 +12293,17 @@ index 0000000..026d16e
 +}
 diff --git a/src/services/calmCharts.js b/src/services/calmCharts.js
 new file mode 100644
-index 0000000..93718dd
+index 0000000..fe41e5e
 --- /dev/null
 +++ b/src/services/calmCharts.js
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,175 @@
 +// Guitar and bass that came out with far more notes than the part has: made
 +// when a harder level still asked the model for more notes a second, or with a
 +// run faster than anyone plays. The song's calmer take goes back in its place.
-+import { awkwardNotes, chartClock, handShapes, keepUnder, playableRuns, readTrack, writeTrack } from "../../shared/chartStyle.js";
++import { awkwardNotes, chartClock, handShapes, isWall, keepUnder, lightChords, playableRuns, readTrack, writeTrack } from "../../shared/chartStyle.js";
 +import { partSectionName, partSlotIds } from "../../shared/partTracks.js";
 +import { handEdited } from "../../shared/chartProvenance.js";
-+import { isFresh, original, reduceFromExpert, SHAPES } from "../pages/studio/apply.js";
++import { isFresh, LOWER, original, reduceFromExpert, SHAPES } from "../pages/studio/apply.js";
 +import { guitarTakes, replaceTrack, sectionBody } from "../pages/studio/chartData.js";
 +import { buildFinalArrangementList, finalSlotsFromRecord } from "./finalChart.js";
 +import { newVersionId } from "./songSchema.js";
@@ -12357,7 +12390,7 @@ index 0000000..93718dd
 +    const learning = difficulty === "medium" || difficulty === "easy";
 +    const orange = file && learning && notes.some((note) => note.frets.has(4));
 +    if (!orange && awkwardNotes(notes, resolution) < FEW) return [];
-+    return [[difficulty, take, section, writeTrack(handShapes(orange ? keepUnder(notes, 3) : notes, resolution), others)]];
++    return [[difficulty, take, section, writeTrack(handShapes(lightChords(orange ? keepUnder(notes, 3) : notes, resolution), resolution), others), isWall(notes)]];
 +  });
 +}
 +
@@ -12408,7 +12441,9 @@ index 0000000..93718dd
 +    }
 +  }
 +  for (const part of ["guitar", "bass"]) {
-+    for (const [difficulty, take, section, body] of awkward(next, part)) {
++    let wall = false;
++    for (const [difficulty, take, section, body, heavy] of awkward(next, part)) {
++      if (heavy && difficulty === "expert") wall = true;
 +      const { takes, slots } = partOf(next, part);
 +      const id = newId();
 +      const { importedFrom: _file, ...rest } = take;
@@ -12422,6 +12457,17 @@ index 0000000..93718dd
 +        patch.parts = { ...next.parts, bass: { ...next.parts.bass, takes: [...takes, added], slots: { ...slots, [difficulty]: id } } };
 +      }
 +      next = { ...next, ...patch };
++    }
++    // The lower ones were made as heavy as it: they're made again from the new Expert.
++    const lower = wall ? LOWER.filter((difficulty) => {
++      const { takes, slots } = partOf(next, part);
++      const take = takes.find((item) => item.id === slots[difficulty]);
++      return take && isFresh(original(take, takes)) && !handEdited(take, takes, `${part}:${difficulty}`);
++    }) : [];
++    const made = lower.length ? reduceFromExpert(next, { parts: [part], difficulties: lower, force: true, now }) : null;
++    if (made?.patch) {
++      Object.assign(patch, made.patch);
++      next = { ...next, ...made.patch };
 +    }
 +  }
 +  return Object.keys(patch).length ? patch : null;
@@ -13550,7 +13596,7 @@ index 0000000..07f00b5
 +}
 diff --git a/src/services/songCache.js b/src/services/songCache.js
 new file mode 100644
-index 0000000..22a7656
+index 0000000..158e595
 --- /dev/null
 +++ b/src/services/songCache.js
 @@ -0,0 +1,96 @@
@@ -13615,7 +13661,7 @@ index 0000000..22a7656
 +}
 +
 +// Goes up when what makes a chart overdone does, so each is looked at once more.
-+const LOOKED = 3;
++const LOOKED = 4;
 +const projectKey = (id, fileAi) => `${id}|${JSON.stringify(fileAi || null)}`;
 +
 +/** What a project showed when it last changed at `at`, for a file marked `fileAi`; or null. */
