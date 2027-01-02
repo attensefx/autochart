@@ -412,10 +412,10 @@ index 83c7332..637f51c 100644
    bool ok = false;
 diff --git a/modules/guitar_hero/game_extras.h b/modules/guitar_hero/game_extras.h
 new file mode 100644
-index 0000000..4666a8f
+index 0000000..f588c87
 --- /dev/null
 +++ b/modules/guitar_hero/game_extras.h
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,704 @@
 +// What this edited launcher changes in the game's scripts (not part of the official one), in one pack of the Mods folder
 +// made from the player's own qb.pab and qs.pak; the game's files are not touched. On and off in Mods > Packs.
 +//
@@ -428,6 +428,9 @@ index 0000000..4666a8f
 +// - A guest in someone's Quest keeps the progress: the game writes what was won into its copy of the host's Quest
 +//   (#CE7A7992), and never into the guest's save. After a song won (#BCC6C822) the guest's own save now gets that song's
 +//   stars, if better, and the chapters the host's has open, their encores and the finished ones. Nothing is taken away.
++// - Quickplay+ online: the lobby's leader says how many songs each player picks (one, in the game) and how long there is
++//   (15 s from the first pick, in the game; or no end but everyone's picks). Two lines beside Venue (#8099E9DE's options),
++//   the host's sent to all as the song list opens (#76AC0D84). In the place of scripts only the developers' menu ran.
 +// - "NEW!" after the title of a song of the last days (song_news.h marks them).
 +//
 +// Every script stays in the room it has in its file, and every packed piece in its own: no file changes size, no script
@@ -470,7 +473,7 @@ index 0000000..4666a8f
 +namespace fs = std::filesystem;
 +constexpr const char* kPack = "fast-song-list";  // the pack's first name: whoever switched it off keeps it off
 +constexpr const char* kOldPack = "song-list-skip-ten";
-+constexpr const char* kVersion = "5";
++constexpr const char* kVersion = "6";
 +
 +// The packed bytes as the game's scripts are stored (Okumura's LZSS: 12 bits back from a window that starts at 0xFEE,
 +// 3 to 18 long, a flag bit 1 for a byte as it is), the fewest there can be; the first `loose` bytes as they are, for a
@@ -537,6 +540,12 @@ index 0000000..4666a8f
 +    if (gh::BE32(pab_, at) != was) throw std::runtime_error("a number is not the game's");
 +    gh::PutBE32(pab_, at, now);
 +  }
++  void Integer(uint32_t key, uint32_t was, uint32_t now) {
++    const Item& it = Find(key, 1);
++    const size_t at = it.file + it.at + 12;
++    if (gh::BE32(pab_, at) != was) throw std::runtime_error("a number is not the game's");
++    gh::PutBE32(pab_, at, now);
++  }
 +  std::string Text(uint32_t key) {
 +    const Item& it = Find(key, 7);
 +    std::string text, error;
@@ -588,7 +597,7 @@ index 0000000..4666a8f
 +    for (const Item& it : items_) {
 +      const size_t at = it.file + it.word;
 +      size_t end = 0;
-+      if (it.type == 2) end = it.file + it.at + 0x14;
++      if (it.type == 1 || it.type == 2) end = it.file + it.at + 0x14;
 +      else if (it.type == 7) end = at + 12 + Round(gh::BE32(pab_, at + 8));
 +      else if (it.type == 0x0C && gh::BE32(pab_, at) == 0x00010D00) end = at + (gh::BE32(pab_, at + 4) > 1 ? 12 : 8) + size_t(gh::BE32(pab_, at + 4)) * 4;
 +      else continue;
@@ -768,9 +777,171 @@ index 0000000..4666a8f
 +repeat <n>
 +endscript)qb";
 +
++// The lobby's two lines and what they say: #1EC8347F songs each, #E93A20BC seconds (0: none), two numbers of the
++// developers' menu.
++constexpr uint32_t kSongsEachText = 0xD8C337D0, kCountdownText = 0x72DC9073, kSecondsText = 0xE00C010F;
++constexpr std::string_view kLobbyLines = R"qb(
++submenu_states = $band_lobby_submenu_states
++was = ( $band_lobby_submenu_states . #8099E9DE . options )
++GetArraySize <was>
++if ( <array_size> != 9 )
++return
++endif
++array = [ ]
++i = 0
++begin
++if ( <i> = 7 )
++AddArrayElement {
++array = <array>
++element = {
++text = qs'D8C337D0'
++choose_script = #E882CEC0
++select_params = { what = 0 }
++text_params = #D922C1B1
++#F378DE16 = { what = 0 }
++condition = #B5B49E25
++}
++}
++AddArrayElement {
++array = <array>
++element = {
++text = qs'72DC9073'
++choose_script = #E882CEC0
++select_params = { what = 1 }
++text_params = #D922C1B1
++#F378DE16 = { what = 1 }
++condition = #B5B49E25
++}
++}
++endif
++one = ( <was> [ <i> ] )
++AddArrayElement array = <array> element = <one>
++i = ( <i> + 1 )
++repeat 9
++page = {
++( <submenu_states> . #8099E9DE )
++options = <array>
++}
++<submenu_states> = { <submenu_states> #8099E9DE = <page> }
++change band_lobby_submenu_states = <submenu_states>
++endscript)qb";
++constexpr std::string_view kLobbyOnline = R"qb(
++if ( $#1504EEA5 = local )
++return struct{false}
++endif
++return struct{true}
++endscript)qb";
++constexpr std::string_view kLobbyChoose = R"qb(
++list = [ 1 2 3 4 5 10 ]
++now = ( $#1EC8347F )
++if ( <what> = 1 )
++<list> = [ 15 30 60 120 0 ]
++<now> = ( $#E93A20BC )
++endif
++GetArraySize <list>
++next = ( <list> [ 0 ] )
++i = 0
++begin
++if ( ( <list> [ <i> ] ) = <now> )
++i = ( <i> + 1 )
++if ( <i> < <array_size> )
++<next> = ( <list> [ <i> ] )
++endif
++break
++endif
++i = ( <i> + 1 )
++repeat <array_size>
++if ( <what> = 1 )
++change #E93A20BC = <next>
++else
++change #1EC8347F = <next>
++endif
++Obj_GetID
++#6CE4785F id = <#0830ECAF> #A61DC9A4 = { what = <what> }
++endscript)qb";
++constexpr std::string_view kLobbyText = R"qb(
++if ( <what> = 1 )
++if ( $#E93A20BC = 0 )
++return struct{text_params={#174841BC=qs'9C1B5214'}}
++endif
++FormatText textname = said qs'E00C010F' #6722B533 = ( $#E93A20BC )
++else
++FormatText textname = said qs'48C6D14C' #6722B533 = ( $#1EC8347F )
++endif
++return text_params = { #174841BC = <said> }
++endscript)qb";
++constexpr std::string_view kLobbySend = R"qb(
++if #31D75630
++SendStructure callback = #5EB8D1CD #DB69820C = { songs = ( $#1EC8347F ) seconds = ( $#E93A20BC ) }
++endif
++endscript)qb";
++constexpr std::string_view kLobbyReceive = R"qb(
++if GotParam struct{songs}
++change #1EC8347F = <songs>
++change #E93A20BC = <seconds>
++endif
++endscript)qb";
++// #11C86260, which every player's game runs from the first pick on: a second after everyone's last one, or at 0, it ends.
++constexpr std::string_view kPickTime = R"qb(
++left = ( $#E93A20BC )
++if ( <left> = 0 )
++<left> = 1000000
++endif
++SongList : SE_SetProps struct{#EDB00170=1.0,time=0.5}
++last = 1
++begin
++GetNumPlayersInGame
++GetArraySize ( $#B50594F8 )
++if ( ( <num_players> * ( $#1EC8347F ) ) <= <array_size> AND <last> = 1 )
++<last> = ( <left> - 1 )
++endif
++if ( <left> < <last> OR <left> < 1 )
++#6933180A
++break
++endif
++if ( <left> < 1000 )
++FormatText textname = #9775A050 qs'FD68AF01' #1993C98E = <left>
++SongList : SE_SetProps #CDB0EE8B = <#9775A050>
++else
++SongList : SE_SetProps #CDB0EE8B = qs'00000000'
++endif
++<left> = ( <left> - 1 )
++Wait struct{1,second}
++repeat
++if #31D75630
++#20B04736
++endif
++endscript)qb";
++
++inline void ChangeLobby(Scripts& s) {
++  s.Integer(0x1EC8347F, uint32_t(-40), 3);
++  s.Integer(0xE93A20BC, 350, 60);
++  s.Write(0x2AEF6761, kLobbyLines);
++  s.Write(0xB5B49E25, kLobbyOnline);
++  s.Write(0xE882CEC0, kLobbyChoose);
++  s.Write(0xD922C1B1, kLobbyText);
++  s.Write(0x15958DCB, kLobbySend);
++  s.Write(0x5EB8D1CD, kLobbyReceive);
++  s.Write(0xCC53D409, kPickTime);
++  s.Write(0x11C86260, "\n#CC53D409\nendscript");
++  auto change = [&s](uint32_t key, std::string_view line, std::string_view now) {
++    std::string text = s.Text(key);
++    Swap(text, line, now);
++    s.Write(key, text);
++  };
++  change(gh::Key("band_lobby_setup_strings"), "printf struct{channel=#CFF91494,qs'DB79AFA2'}", "#2AEF6761");
++  change(0x76AC0D84, "printf struct{channel=#CFF91494,qs'EE8125AF'}", "#15958DCB");
++  std::string list = s.Text(0xEE608026);
++  Swap(list, "printf struct{qs'CC39EA85'}", "");
++  Swap(list, "printf struct{qs'CB942AD6'}", "");
++  Swap(list, "change #54F582F1 = <num_players>", "change #54F582F1 = ( <num_players> * ( $#1EC8347F ) )");
++  s.Write(0xEE608026, list);
++}
++
 +inline Bytes ChangeScripts(const Bytes& packed_index, const Bytes& packed_pab, const std::vector<uint32_t>& songs) {
 +  Scripts s(packed_index, packed_pab);
 +  s.Number(0x66635B77, 0x3DA3D70A, 0x3CA3D70A);
++  ChangeLobby(s);
 +
 +  if (songs.size() >= 2) {
 +    s.Names(0x4A662BE0, songs);
@@ -857,6 +1028,14 @@ index 0000000..4666a8f
 +  if (length < left.size() + 1 + right.size() || length > 24) throw std::runtime_error("the text has no room");
 +  const std::string now = left + std::string(length - left.size() - right.size(), ' ') + right;
 +  put(at, now);
++  // The lobby's lines. \\c0, the text's own colour, takes no room on the screen.
++  for (const auto& [key, said] : {std::pair<uint32_t, std::string>{kSongsEachText, "Songs each: %a"}, {kCountdownText, "Countdown: %a"}, {kSecondsText, "%d seconds"}}) {
++    const auto [place_, letters] = TextAt(texts, key);
++    if (letters < said.size()) throw std::runtime_error("the lobby's text has no room");
++    std::string all = said;
++    while (all.size() + 3 <= letters) all += "\\c0";
++    put(place_, all + std::string(letters - all.size(), ' '));
++  }
 +  const auto [official, room] = TextAt(texts, kOfficialText);
 +  const std::string name = room >= 22 ? "Official Songs (GHWoR)" : "Official Songs";
 +  if (room < name.size()) throw std::runtime_error("the official songs' name has no room");
@@ -904,8 +1083,8 @@ index 0000000..4666a8f
 +  for (const auto& [name, data] : texts) goals::Save(to / name, data.data(), data.size());
 +  const bool first = !fs::exists(pack / "mod.toml");
 +  const std::string about =
-+      "format = 1\nid = \"fast-song-list\"\nname = \"Launcher extras\"\nversion = \"5\"\nauthor = \"Made by this launcher\"\n"
-+      "description = \"Your songs as menu music, NEW! on new songs, Quest progress for guests, and a faster song list.\"\n"
++      "format = 1\nid = \"fast-song-list\"\nname = \"Launcher extras\"\nversion = \"6\"\nauthor = \"Made by this launcher\"\n"
++      "description = \"Your songs as menu music, NEW! on new songs, Quest progress for guests, a faster song list, and how many songs each player picks online.\"\n"
 +      "title_id = \"41560883\"\n";
 +  goals::Save(pack / "mod.toml", about.data(), about.size());
 +  if (first) goals::SwitchOn(mods, kPack);

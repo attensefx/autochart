@@ -1,6 +1,10 @@
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **New**
+- **Pick more than one song each in Quickplay+ online.** The lobby has two new lines under Venue, which the host sets by pressing green:
+  - **Songs each:** 1, 2, 3, 4, 5 or 10. It starts at 3.
+  - **Countdown:** 15, 30, 60 or 120 seconds, or None. It starts at 60. With None, picking ends once everyone has used all their picks.
+  - Everyone in the session needs this launcher. Both go back to 3 and 60 when you restart the game. **This hasn't been tried in a real online session yet.**
 - **The singer is picked for you.** The launcher listens to each song's vocals and sets the singer on stage to male or female. With two singers, it picks the one who sings more.
   - It happens by itself while the launcher is open. The first time can take around 10 to 20 minutes for about 300 songs. Each song is only listened to once, so after that it's only new songs. You can play at any time: it carries on next time the launcher is open.
   - It goes by the sound of the voice, not how high it is, as many men in rock sing higher than women. In a test on 134 songs, 133 came out right. The miss was Michael Jackson as a child in the Jackson 5.
