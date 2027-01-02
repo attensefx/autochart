@@ -1,3 +1,12 @@
+## 0.4.8
+
+**Better Star Power in every song**
+- "Improve them" now also fixes Star Power in hand-made songs and `.sng` songs, not only the ones Autochart made.
+- Sections with only a note or two are made longer. Sections too close to the end of the song, where you couldn't use them, are moved earlier.
+- Parts with no Star Power at all, or only one section, get some.
+- **Notes are never changed.** The app compares every note before saving, and leaves the song alone if even one is different. In hand-made songs, sections that were already fine stay exactly where the charter put them.
+- The original of each changed song is kept in "Autochart replaced songs" in your Documents.
+
 ## 0.4.7
 
 **Missed notes cut out, and the whammy bar bends the sound**

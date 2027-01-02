@@ -659,15 +659,15 @@ index 965f53b..6481156 100644
          cacheFolder: path.join(cacheParentFolder, settingsStore.CACHE_DIR_NAME),
 diff --git a/electron/improveSong.cjs b/electron/improveSong.cjs
 new file mode 100644
-index 0000000..cdaa901
+index 0000000..a0918c6
 --- /dev/null
 +++ b/electron/improveSong.cjs
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,141 @@
 +// A song already in the songs folder, made better where it is: a file for each
 +// instrument, so a missed note mutes its part and the whammy bar bends it, and
 +// star power a player can use. Its notes aren't touched, and the folder itself
 +// stays, so the song isn't new to Guitar Hero or to anyone it's shared with.
-+// What's changed is kept aside first.
++// What's changed is kept aside first. A .sng is looked at for its star power.
 +const fs = require("fs/promises");
 +const path = require("path");
 +const { pathToFileURL } = require("url");
@@ -675,6 +675,44 @@ index 0000000..cdaa901
 +const { freeName, songOnly } = require("./replaceOriginal.cjs");
 +
 +const shared = (name) => import(pathToFileURL(path.join(__dirname, "..", "shared", name)).href);
++const NOTES = /^notes\.(mid|midi|chart)$/i;
++// The games read a notes.mid before a notes.chart.
++const notesIn = (names) => names.find((name) => /^notes\.midi?$/i.test(name)) || names.find((name) => NOTES.test(name));
++
++/** The notes with their star power put right, or null. Never another note. */
++async function betterStars(name, bytes, meta) {
++  const { fixStars, sameButStars } = await shared("starPhrases.js");
++  const isChart = /\.chart$/i.test(name);
++  const now = isChart ? bytes.toString("utf8") : bytes;
++  const fixed = fixStars(name.toLowerCase(), now, Object.fromEntries(meta.map(([key, value]) => [key.toLowerCase(), value])));
++  if (!fixed) return null;
++  if (!sameButStars(name.toLowerCase(), now, fixed)) throw new Error("Its star power couldn't be changed without touching its notes, so it was left alone.");
++  return Buffer.from(fixed);
++}
++
++async function improveSng(target, keepFolder) {
++  const sng = await shared("sng.js");
++  const bytes = await fs.readFile(target);
++  const index = sng.readSngIndex(bytes);
++  const files = index.files.map((file) => ({ name: file.name, bytes: sng.unmaskSngFile(Uint8Array.from(bytes.subarray(file.offset, file.offset + file.size)), index.mask) }));
++  const notes = notesIn(files.map((file) => file.name));
++  const own = files.find((file) => file.name === notes);
++  const fixed = own && await betterStars(notes, Buffer.from(own.bytes), index.metadata);
++  if (!fixed) return { parts: false, stars: false };
++  own.bytes = Uint8Array.from(fixed);
++  await fs.mkdir(keepFolder, { recursive: true });
++  await fs.copyFile(target, await freeName(keepFolder, path.basename(target)));
++  const next = Buffer.concat(sng.buildSng(index.metadata, files));
++  try {
++    // Written over, not replaced: a new file would be a new song to the game.
++    await fs.writeFile(target, next);
++  } catch (error) {
++    await fs.writeFile(target, bytes).catch(() => {});
++    throw error;
++  }
++  return { parts: false, stars: true };
++}
++
 +const AUDIO = /\.(ogg|opus|mp3|wav|flac|m4a|aac)$/i;
 +
 +/**
@@ -684,7 +722,7 @@ index 0000000..cdaa901
 + */
 +async function improveSong(target, { separate = null, workRoot, keepFolder }) {
 +  const { sngMetadataToIni, iniToSngMetadata } = await shared("sng.js");
-+  const { fixStars } = await shared("starPhrases.js");
++  if (/\.sng$/i.test(target) && (await fs.stat(target)).isFile()) return improveSng(target, keepFolder);
 +  await fs.mkdir(workRoot, { recursive: true });
 +  const work = await fs.mkdtemp(path.join(workRoot, "improve-"));
 +  try {
@@ -696,19 +734,18 @@ index 0000000..cdaa901
 +      if (/^song\.ini$/i.test(entry.name)) {
 +        iniName = entry.name;
 +        meta = iniToSngMetadata(await fs.readFile(path.join(target, entry.name), "utf8"));
-+      } else if (AUDIO.test(entry.name) || /^notes\.(mid|midi|chart)$/i.test(entry.name)) {
++      } else if (AUDIO.test(entry.name) || NOTES.test(entry.name)) {
 +        before.set(entry.name, await fs.readFile(path.join(target, entry.name)));
 +      }
 +    }
 +    const files = new Map(before);
 +    const done = { parts: false, stars: false };
 +
-+    // The games read a notes.mid before a notes.chart.
-+    const notes = [...files.keys()].find((name) => /^notes\.midi?$/i.test(name)) || [...files.keys()].find((name) => /^notes\.chart$/i.test(name));
++    const notes = notesIn([...files.keys()]);
 +    if (notes) {
-+      const fixed = fixStars(notes.toLowerCase(), /\.chart$/i.test(notes) ? files.get(notes).toString("utf8") : files.get(notes), Object.fromEntries(meta.map(([key, value]) => [key.toLowerCase(), value])));
++      const fixed = await betterStars(notes, files.get(notes), meta);
 +      if (fixed) {
-+        files.set(notes, Buffer.from(fixed));
++        files.set(notes, fixed);
 +        done.stars = true;
 +      }
 +    }
@@ -2513,7 +2550,7 @@ index e2af771..76fe05b 100644
    </head>
    <body>
 diff --git a/package-lock.json b/package-lock.json
-index d91adb4..0cf78c7 100644
+index d91adb4..480effc 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
@@ -2521,7 +2558,7 @@ index d91adb4..0cf78c7 100644
 -  "name": "autochart",
 -  "version": "0.3.2",
 +  "name": "autochart-extended",
-+  "version": "0.4.7",
++  "version": "0.4.8",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2529,12 +2566,12 @@ index d91adb4..0cf78c7 100644
 -      "name": "autochart",
 -      "version": "0.3.2",
 +      "name": "autochart-extended",
-+      "version": "0.4.7",
++      "version": "0.4.8",
        "license": "AGPL-3.0-or-later",
        "dependencies": {
          "@fontsource/baloo-2": "^5.2.7",
 diff --git a/package.json b/package.json
-index 81301b9..943a6ad 100644
+index 81301b9..5f2c1dc 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,12 +1,12 @@
@@ -2543,7 +2580,7 @@ index 81301b9..943a6ad 100644
 +  "name": "autochart-extended",
    "private": true,
 -  "version": "0.3.2",
-+  "version": "0.4.7",
++  "version": "0.4.8",
    "description": "AI-assisted Clone Hero and YARG chart generation.",
    "license": "AGPL-3.0-or-later",
    "author": "Autochart",
@@ -4866,22 +4903,25 @@ index 0000000..35c227b
 +}
 diff --git a/shared/starPhrases.js b/shared/starPhrases.js
 new file mode 100644
-index 0000000..0ec8f05
+index 0000000..d0566a9
 --- /dev/null
 +++ b/shared/starPhrases.js
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,256 @@
 +// Star Power a player can use: a phrase has more than a note or two, and ends
 +// while there's enough song left to spend it. Phrases are placed on Expert
 +// before a style thins the notes or the easier levels are made, so they are
-+// looked at once more in the finished file. Only in parts Autochart charted.
++// looked at once more in the finished file. In a part charted by hand only what
++// is plainly no use is changed: a note or two, or too late to spend.
 +import { aiFromFile } from "./chartProvenance.js";
 +import { KEY, META, trackEvents, vlq } from "./chartMidi.js";
 +import { barTicksFromSyncLines, placeInstrumentStarPower } from "./starPowerRules.js";
 +
 +const LEVELS = ["expert", "hard", "medium", "easy"];
 +const FEWEST = { expert: 4, hard: 3, medium: 2, easy: 2 };
++const FEWEST_BY_HAND = { expert: 3, hard: 1, medium: 1, easy: 1 };
 +// Half a meter lasts sixteen beats, and it takes a moment to switch on.
 +const ROOM = 20;
++const ROOM_BY_HAND = 16;
 +const SHORTEST = 3;
 +const LONGEST = 12;
 +const APART = 4;
@@ -4896,7 +4936,9 @@ index 0000000..0ec8f05
 + * `phrases` ([tick, length], sorted) put right for a part, or the same array
 + * when they're fine. `levels`: difficulty -> sorted [tick, sustain].
 + */
-+export function usefulStarPower(phrases, levels, { resolution = 192, part = "guitar", bars = [], avoid = [] } = {}) {
++export function usefulStarPower(phrases, levels, { resolution = 192, part = "guitar", bars = [], avoid = [], byHand = false } = {}) {
++  const room = byHand ? ROOM_BY_HAND : ROOM;
++  const fewest = byHand ? FEWEST_BY_HAND : FEWEST;
 +  const made = LEVELS.filter((level) => levels[level]?.length);
 +  if (!made.length) return phrases;
 +  const main = levels[made[0]];
@@ -4904,14 +4946,16 @@ index 0000000..0ec8f05
 +  const beat = resolution;
 +  const last = main[main.length - 1][0];
 +  // A song this short has no room to be strict about.
-+  if (last - main[0][0] < ROOM * 4 * beat) return phrases;
-+  const lastEnd = last - ROOM * beat;
-+  const enough = (from, to) => made.every((level) => within(ticks[level], from, to) >= Math.min(FEWEST[level], ticks[level].length));
++  if (last - main[0][0] < room * 4 * beat) return phrases;
++  const lastEnd = last - room * beat;
++  const enough = (from, to) => made.every((level) => within(ticks[level], from, to) >= Math.min(fewest[level], ticks[level].length));
 +  const fine = ([from, length]) => from + length <= lastEnd && enough(from, from + length);
 +  // The games need a note between two phrases on every difficulty.
 +  const between = (one, two) => made.every((level) => within(ticks[level], one[0] + one[1], two[0]) > 0);
 +  const given = [...phrases].sort((a, b) => a[0] - b[0]);
-+  if (given.length && given.every(fine)) return phrases;
++  // One or two in a whole song is as good as none, where a part was charted here.
++  const few = given.length < (byHand ? 1 : 3);
++  if (!few && given.every(fine)) return phrases;
 +
 +  const index = (tick) => { const at = ticks[made[0]].findIndex((each) => each >= tick); return at < 0 ? main.length : at; };
 +  // The phrase reaching over more of the notes around it.
@@ -4925,10 +4969,12 @@ index 0000000..0ec8f05
 +        const next = main[b + 1]?.[0] ?? Infinity;
 +        const end = Math.min(main[b][0] + Math.max(1, main[b][1]), Math.max(main[b][0] + 1, next - 1));
 +        if (end > until || end - main[a][0] > LONGEST * beat) break;
-+        if (end - main[a][0] < SHORTEST * beat || !enough(main[a][0], end)) continue;
++        const whole = [main[a][0], end - main[a][0]];
++        if (whole[1] < SHORTEST * beat || !enough(main[a][0], end)) continue;
++        if ((before && !between(before, whole)) || (after && !between(whole, after))) continue;
 +        // The shortest one that does, started where it was if it can be.
 +        const cost = (end - main[a][0]) + (phrase[0] - main[a][0]);
-+        if (!best || cost < best.cost) best = { cost, phrase: [main[a][0], end - main[a][0]] };
++        if (!best || cost < best.cost) best = { cost, phrase: whole };
 +        break;
 +      }
 +    }
@@ -4938,16 +4984,18 @@ index 0000000..0ec8f05
 +  given.forEach((phrase, i) => {
 +    const before = out[out.length - 1];
 +    const kept = fine(phrase) ? phrase : phrase[0] < lastEnd ? grown(phrase, before, given[i + 1]) : null;
-+    if (kept && (!before || (kept[0] > before[0] + before[1] && between(before, kept)))) out.push(kept);
++    // One that was fine stays, whatever the charter put around it.
++    if (kept) out.push(kept);
 +  });
 +  // New ones where some had to go.
-+  if (out.length < Math.max(2, given.length)) {
++  if (few || out.length < Math.max(2, given.length)) {
 +    const notes = main.map(([tick, length]) => [tick, length]);
 +    const spare = placeInstrumentStarPower(notes, bars, resolution, {
 +      instrument: part, lowerDiffTicks: made.slice(1).map((level) => ticks[level]), avoidRanges: avoid,
 +    }).filter(fine);
++    const wanted = few ? spare.length : Math.max(2, given.length);
 +    for (const phrase of spare) {
-+      if (out.length >= Math.max(given.length, out.length ? 2 : spare.length)) break;
++      if (out.length >= wanted) break;
 +      const all = [...out, phrase].sort((a, b) => a[0] - b[0]);
 +      const at = all.indexOf(phrase);
 +      const clear = [all[at - 1], all[at + 1]].every((other) => !other
@@ -4955,14 +5003,14 @@ index 0000000..0ec8f05
 +      if (clear && (!at || between(all[at - 1], phrase)) && (!all[at + 1] || between(phrase, all[at + 1]))) out = all;
 +    }
 +  }
-+  return out;
++  return JSON.stringify(out) === JSON.stringify(phrases) ? phrases : out;
 +}
 +
 +const TRACKS = { "PART GUITAR": "guitar", "PART BASS": "bass", "PART DRUMS": "drums" };
 +const BASES = { expert: 96, hard: 84, medium: 72, easy: 60 };
 +
 +/** A notes.mid with the star power of `parts` put right, or null when it's fine. */
-+export function fixMidiStars(bytes, parts) {
++export function fixMidiStars(bytes, parts, byHand = []) {
 +  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 +  const text = (at, length) => String.fromCharCode(...bytes.subarray(at, at + length));
 +  if (bytes.length < 14 || text(0, 4) !== "MThd") return null;
@@ -5003,7 +5051,7 @@ index 0000000..0ec8f05
 +    }));
 +    const now = spans.get(KEY.starPower) || [];
 +    const end = Math.max(0, ...levels.expert.map((note) => note[0]));
-+    const next = usefulStarPower(now, levels, { resolution, part, bars: barTicksFromSyncLines(sync, resolution, end), avoid: spans.get(KEY.fill) || [] });
++    const next = usefulStarPower(now, levels, { resolution, part, bars: barTicksFromSyncLines(sync, resolution, end), avoid: spans.get(KEY.fill) || [], byHand: byHand.includes(part) });
 +    if (next === now || JSON.stringify(next) === JSON.stringify(now)) return;
 +    const channel = events.find(({ bytes: e }) => (e[0] & 0xf0) === 0x90)?.bytes[0] & 0x0f;
 +    const list = events.filter(({ bytes: e }) => !([0x80, 0x90].includes(e[0] & 0xf0) && e[1] === KEY.starPower)).map((event) => ({ ...event, order: 1 }));
@@ -5040,7 +5088,7 @@ index 0000000..0ec8f05
 +const SECTIONS = { guitar: "Single", bass: "DoubleBass", drums: "Drums" };
 +
 +/** The same for a notes.chart. Every level of a part gets the same phrases. */
-+export function fixChartStars(text, parts) {
++export function fixChartStars(text, parts, byHand = []) {
 +  const resolution = Number(text.match(/^\s*Resolution\s*=\s*"?(\d+)/m)?.[1]) || 192;
 +  const sync = text.split(/\r?\n/).filter((line) => /^\s*\d+\s*=\s*TS\s/.test(line));
 +  let next = text;
@@ -5062,7 +5110,7 @@ index 0000000..0ec8f05
 +    }
 +    if (!now) continue;
 +    const end = Math.max(0, ...Object.values(levels).map((list) => list[list.length - 1]?.[0] || 0));
-+    const fixed = usefulStarPower(now, levels, { resolution, part, bars: barTicksFromSyncLines(sync, resolution, end) });
++    const fixed = usefulStarPower(now, levels, { resolution, part, bars: barTicksFromSyncLines(sync, resolution, end), byHand: byHand.includes(part) });
 +    if (fixed === now || JSON.stringify(fixed) === JSON.stringify(now)) continue;
 +    for (const level of Object.keys(levels)) {
 +      next = next.replace(section(level), (_, open, body) => {
@@ -5081,15 +5129,39 @@ index 0000000..0ec8f05
 +const EVERY = "[ExpertSingle]\n[HardSingle]\n[MediumSingle]\n[EasySingle]";
 +
 +/**
-+ * A song's notes file with the star power of what Autochart charted put right,
++ * A song's notes file with its star power put right,
 + * or null when it's fine. `marks`: a chart's text or song.ini's fields, which
 + * say what was charted here and what was changed by hand.
 + */
 +export function fixStars(name, data, marks) {
 +  const ai = typeof marks === "string" ? aiFromFile({}, marks) : aiFromFile(marks, name.endsWith(".chart") ? String(data) : EVERY);
-+  const parts = ["guitar", "bass", "drums"].filter((part) => ai[part].includes("expert"));
-+  if (!parts.length) return null;
-+  return name.endsWith(".chart") ? fixChartStars(String(data), parts) : fixMidiStars(data, parts);
++  const parts = ["guitar", "bass", "drums"];
++  const byHand = parts.filter((part) => !ai[part].includes("expert"));
++  return name.endsWith(".chart") ? fixChartStars(String(data), parts, byHand) : fixMidiStars(data, parts, byHand);
++}
++
++/** Whether two notes files are the same but for their star power. */
++export function sameButStars(name, one, two) {
++  if (name.endsWith(".chart")) {
++    const rest = (text) => String(text).split(/\r?\n/).filter((line) => line.trim() && !/^\s*\d+\s*=\s*S\s+2\s/.test(line)).join("\n");
++    return rest(one) === rest(two);
++  }
++  const rest = (bytes) => {
++    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
++    const out = [bytes.subarray(0, 14).join()];
++    for (let at = 8 + view.getUint32(4); at + 8 <= bytes.length;) {
++      const size = Math.min(view.getUint32(at + 4), bytes.length - at - 8);
++      for (const { tick, bytes: e } of trackEvents(bytes.subarray(at + 8, at + 8 + size))) {
++        if ([0x80, 0x90].includes(e[0] & 0xf0) && e[1] === KEY.starPower) continue;
++        if (e[0] === 0xff && e[1] === META.end) continue;
++        out.push(`${tick}:${e.join()}`);
++      }
++      out.push("track");
++      at += 8 + size;
++    }
++    return out.join("|");
++  };
++  return rest(one) === rest(two);
 +}
 diff --git a/shared/startRoom.js b/shared/startRoom.js
 new file mode 100644
@@ -5913,7 +5985,7 @@ index 0000000..f4790a7
 +}
 diff --git a/src/pages/BatchChart.jsx b/src/pages/BatchChart.jsx
 new file mode 100644
-index 0000000..270216f
+index 0000000..17f543d
 --- /dev/null
 +++ b/src/pages/BatchChart.jsx
 @@ -0,0 +1,2412 @@
@@ -7093,8 +7165,8 @@ index 0000000..270216f
 +      wholeSounds.current = new Set();
 +    }
 +  }
-+  const canSeparate = (row) => imported.current.has(row.key) && aiCount(row.ai) > 0 && inOneFile(row) && !wholeSounds.current.has(short(soundStamp(row)));
-+  const canImprove = (row) => replacing && !row.mp3 && Boolean(row.path) && !/\.sng$/i.test(row.path) && !row.error && !row.remembered && (row.stars === true || canSeparate(row));
++  const canSeparate = (row) => !/\.sng$/i.test(row.path || "") && imported.current.has(row.key) && aiCount(row.ai) > 0 && inOneFile(row) && !wholeSounds.current.has(short(soundStamp(row)));
++  const canImprove = (row) => replacing && !row.mp3 && Boolean(row.path) && !row.error && !row.remembered && (row.weakStars === true || canSeparate(row));
 +  const [improving, setImproving] = useState(false);
 +  const improveSongs = async (songs) => {
 +    const bridge = getAutochartBridge()?.batch;
@@ -7142,7 +7214,7 @@ index 0000000..270216f
 +  const lookingAtStars = useRef(false);
 +  useEffect(() => {
 +    if (!active || busy || !replacing || lookingAtStars.current) return;
-+    const waiting = rows.filter((row) => !row.mp3 && row.path && !row.remembered && !row.error && row.stars === undefined && !/\.sng$/i.test(row.path));
++    const waiting = rows.filter((row) => !row.mp3 && row.path && !row.remembered && !row.error && row.weakStars === undefined);
 +    if (!waiting.length) return;
 +    lookingAtStars.current = true;
 +    void (async () => {
@@ -7154,10 +7226,10 @@ index 0000000..270216f
 +      };
 +      await Promise.all(Array.from({ length: 4 }, work));
 +      const next = rowsRef.current.map((row) => {
-+        const [signature, stars] = found.get(row.key) || [];
++        const [signature, weakStars] = found.get(row.key) || [];
 +        if (signature !== row.signature || !found.has(row.key)) return row;
-+        keepRead(row.signature, { ...row, filled: row.disk || row.filled, ai: row.fileAi || row.ai, stars });
-+        return { ...row, stars };
++        keepRead(row.signature, { ...row, filled: row.disk || row.filled, ai: row.fileAi || row.ai, weakStars });
++        return { ...row, weakStars };
 +      });
 +      lookingAtStars.current = false;
 +      setRows(next);
@@ -7771,7 +7843,7 @@ index 0000000..270216f
 +    }),
 +    badSound.length > 0 && { id: "sound", name: "Low quality sound", songs: badSound, why: "Left out when you press Chart, unless you keep them" },
 +    crowdedNow.length > 0 && { id: "crowded", name: "Overdone charts", songs: crowdedNow, why: "Extra notes, or shapes that are hard to play", action: crowdedNow.length === 1 ? "Fix it" : "Fix them", run: () => calmSongs(crowdedNow) },
-+    toImprove.length > 0 && { id: "improve", name: "Can play better", songs: toImprove, why: [toImprove.some(canSeparate) && "Instruments don't cut out on a miss", toImprove.some((row) => row.stars) && "Star Power too short or too late"].filter(Boolean).join(". "), action: toImprove.length === 1 ? "Improve it" : "Improve them", run: () => improveSongs(toImprove) },
++    toImprove.length > 0 && { id: "improve", name: "Can play better", songs: toImprove, why: [toImprove.some(canSeparate) && "Instruments don't cut out on a miss", toImprove.some((row) => row.weakStars) && "Star Power too short, too late or missing"].filter(Boolean).join(". "), action: toImprove.length === 1 ? "Improve it" : "Improve them", run: () => improveSongs(toImprove) },
 +    toFix > 0 && { id: "sort-list", name: "Not ready for the game's song list", songs: shown.filter((row) => oldPreviews().includes(row.path)), why: "Long title or no full-band preview", action: "Fix", run: fixPreviews },
 +    extras.length > 0 && { id: "sort-copies", name: "Listed twice", songs: extras, why: "The same song is in your folder more than once", action: "Choose", run: () => setRemoving(new Set(extras.map((row) => row.key))) },
 +  ].filter(Boolean);
@@ -11997,10 +12069,10 @@ index 0000000..bd29972
 +}
 diff --git a/src/services/batchScan.js b/src/services/batchScan.js
 new file mode 100644
-index 0000000..de93adf
+index 0000000..026d16e
 --- /dev/null
 +++ b/src/services/batchScan.js
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,185 @@
 +// Reads a folder of songs for Batch charting: what each one has charted,
 +// without saving anything. One song is read at a time, so a large folder's
 +// audio isn't all held in memory.
@@ -12024,7 +12096,7 @@ index 0000000..de93adf
 +  const ini = iniFile ? parseSongIni(await iniFile.text()) : {};
 +  if (!chartFile && !midFile) throw new Error("No notes.chart or notes.mid");
 +  let chartText = chartFile ? await chartFile.text() : "";
-+  const stars = midFile ? weakStars("notes.mid", new Uint8Array(await midFile.arrayBuffer()), ini) : weakStars("notes.chart", chartText, ini);
++  const weakStars = midFile ? starsOff("notes.mid", new Uint8Array(await midFile.arrayBuffer()), ini) : starsOff("notes.chart", chartText, ini);
 +  let vocals = false;
 +  // As on import (and in the games), a notes.mid wins over a notes.chart.
 +  if (midFile) {
@@ -12045,11 +12117,11 @@ index 0000000..de93adf
 +  filled.vocals = Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, vocals]));
 +  const videoBytes = folder.files.filter((file) => VIDEO_FILE.test(file.name)).reduce((sum, file) => sum + file.size, 0);
 +  const rating = Object.fromEntries(["guitar", "bass", "drums"].map((part) => [part, ratePart(chartText, part)]));
-+  return { title: ini.name || folder.name, artist: ini.artist || "", filled, ai: aiFromFile(ini, chartText), rating, stars, previewReady: ini.autochart_preview_ready === "1", numbered: isNumbered(ini.playlist_track), ...(videoBytes ? { videoBytes } : {}) };
++  return { title: ini.name || folder.name, artist: ini.artist || "", filled, ai: aiFromFile(ini, chartText), rating, weakStars, previewReady: ini.autochart_preview_ready === "1", numbered: isNumbered(ini.playlist_track), ...(videoBytes ? { videoBytes } : {}) };
 +}
 +
 +// Whether star power here comes too late, or on a note or two.
-+function weakStars(name, data, ini) {
++function starsOff(name, data, ini) {
 +  try {
 +    return fixStars(name, data, ini) !== null;
 +  } catch {
@@ -12059,15 +12131,18 @@ index 0000000..de93adf
 +const filesOf = (row) => String(row.signature || "").split("|").map((file) => file.replace(/:\d+:[\d.]+$/, ""));
 +/** The same for a song that was read before this was looked for. */
 +export async function readStars(bridge, row) {
++  if (/\.sng$/i.test(row.path)) {
++    const song = (await songFoldersFromArchive(new File([await bridge.read(row.path)], baseName(row.path))))[0];
++    return (await chartedParts(song)).weakStars;
++  }
 +  const files = filesOf(row);
 +  const notes = files.find((file) => /(^|\/)notes\.midi?$/i.test(file)) || files.find((file) => /(^|\/)notes\.chart$/i.test(file));
 +  const ini = files.find((file) => /(^|\/)song\.ini$/i.test(file));
-+  if (!notes || !ini) return false;
++  if (!notes) return false;
 +  const text = new TextDecoder();
-+  const fields = parseSongIni(text.decode(await bridge.read(ini)));
-+  if (!/^true$/i.test(fields.autochart_ai_generated || "")) return false;
++  const fields = ini ? parseSongIni(text.decode(await bridge.read(ini))) : {};
 +  const data = new Uint8Array(await bridge.read(notes));
-+  return /\.chart$/i.test(notes) ? weakStars("notes.chart", text.decode(data), fields) : weakStars("notes.mid", data, fields);
++  return /\.chart$/i.test(notes) ? starsOff("notes.chart", text.decode(data), fields) : starsOff("notes.mid", data, fields);
 +}
 +const SOUND_FILE = /(^|\/)(song|guitar|bass|rhythm|keys|drums|vocals)(_\d+)?\.(ogg|opus|mp3|wav|flac|m4a|aac|wma)$/i;
 +/** Its sound as it is now, whatever happens to its chart. */
@@ -13475,7 +13550,7 @@ index 0000000..07f00b5
 +}
 diff --git a/src/services/songCache.js b/src/services/songCache.js
 new file mode 100644
-index 0000000..2d6eb95
+index 0000000..22a7656
 --- /dev/null
 +++ b/src/services/songCache.js
 @@ -0,0 +1,96 @@
@@ -13511,7 +13586,7 @@ index 0000000..2d6eb95
 +  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
 +}
 +
-+const READ = ["title", "artist", "filled", "ai", "rating", "stars", "previewReady", "numbered", "videoBytes"];
++const READ = ["title", "artist", "filled", "ai", "rating", "weakStars", "previewReady", "numbered", "videoBytes"];
 +const pick = (from, keys) => Object.fromEntries(keys.filter((key) => from[key] !== undefined).map((key) => [key, from[key]]));
 +
 +/** A signature from before 0.4.4, without Google Drive's own file in the folder. */
