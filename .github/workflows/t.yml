@@ -1,0 +1,12 @@
+on: {push: {branches: [drum-rec-test]}}
+jobs:
+  t:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: cmd
+        env: {DRUM_TEST: "1"}
+        run: |
+          call "Record drum kit.bat" < nul
+          echo ---- FILE
+          type "Drum kit recording.txt"
