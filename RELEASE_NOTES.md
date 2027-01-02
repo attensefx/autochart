@@ -1,3 +1,24 @@
+## 0.4.10
+
+**Less of the same note over and over**
+- Fast songs often came out as one chord, hit again and again. Long runs like that on Expert and Hard guitar now switch between the chord and a low single note, the way the official Guitar Hero charts do it.
+- The app listens to the guitar in the song to decide which hits are the accents, and moves your hand when the guitar moves.
+- Every note keeps its timing. Charts you made or edited by hand keep their notes.
+
+**Room at the start and the end**
+- Songs that start too quickly get 5 seconds before the first note. Songs that end too quickly get about 4 seconds after the last one.
+- This works for hand-made and `.sng` songs too. Their notes only move along with the music.
+
+**Much faster**
+- Sending a song again when only its notes changed no longer makes its sound again, and only the changed files are copied. In a test on a one-file song this went from 4 seconds to under a quarter of a second. The first time you send a song after this update still takes the full time.
+- Silence is now added without saving the sound again, so there's no quality loss. Before, it was saved a second time.
+- New songs are split into instruments faster, and up to four songs are improved at once.
+
+**Smaller songs**
+- Exported songs no longer carry working files the game doesn't use, and the project file inside each song is zipped to about a sixth of its size. The music is untouched.
+
+To get all of this in songs you already have, press **Improve them** next to "Can play better" on the Songs page, then **Update** in the Guitar Hero launcher. The old files are kept in Documents, in "Autochart replaced songs".
+
 ## 0.4.9
 
 **No more walls of three-note chords**
