@@ -122,7 +122,7 @@ namespace GhUpdater
             if (sendMods && !mods) { if (feed.Mods == null) Row("mods", Words("Characters and mods"), "Not sent yet", Gold); else Mark("mods", "Changed", Gold); }
             string choose = "Choose what to send";
             if (n > 0) Say(n == 1 ? "1 update for you" : n + " updates for you", sendLauncher ? "Try it first. Your friends only get it when you press Send." : "Your settings, scores and your own mods stay as they are.", "Update and play", Update, sendLauncher || sendMods ? "Send to friends now" : "Play without updating", sendLauncher || sendMods ? (Action)Send : Play, choose, Choices);
-            else if (sendLauncher || sendMods) Say("Ready to send", "Your friends get everything marked in yellow. Their launcher tells them.", "Send to friends", Send, "Play", Play, choose, Choices);
+            else if (sendLauncher || sendMods) Say("Ready to send", "Your friends get everything marked in yellow. Their launcher tells them." + (state.Ticked.Count == 0 && sendMods ? " This sends " + string.Join("; ", chosen.Select(p => p.Name)) + ", and your GitHub page is public, so anyone could download it." : ""), "Send to friends", Send, "Play", Play, choose, Choices);
             else Say("Everyone's up to date", "Change a mod and it shows up here, ready to send.", "Play", Play, choose, Choices);
         }
         async void Update()
