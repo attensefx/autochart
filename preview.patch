@@ -28225,7 +28225,7 @@ index 85ba673..9582c47 100644
    // betas (Options::beta_updates); null without a check.
    const Release* NewerRelease() const;
 diff --git a/src/core/main.cpp b/src/core/main.cpp
-index 0521321..6e487f4 100644
+index 0521321..134631d 100644
 --- a/src/core/main.cpp
 +++ b/src/core/main.cpp
 @@ -48,11 +48,14 @@
@@ -28287,7 +28287,7 @@ index 0521321..6e487f4 100644
          if (hidden) {
            // Shown without activating it: activated while another window still had the foreground, SDL would not
            // see the activation as its focus (its keyboard events then name no window, and ImGui drops them).
-@@ -838,6 +848,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
+@@ -838,9 +848,12 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
      }
    }
  
@@ -28295,6 +28295,11 @@ index 0521321..6e487f4 100644
    launcher::Log(app.result() == App::Result::kRestart ? "closing to start again" : "closing");
    watchdog.Closing();
    launcher::Log(save() ? "options saved" : "the options could not be saved");
++  // Closing: out of sight at once, whatever its threads still finish.
++  if (app.result() == App::Result::kQuit) SDL_HideWindow(window);
+   // After an update: the new launcher, in place of this one. This process waits for it (and is gone only then), so
+   // that Steam still sees the program it started running.
+   GameProcess next;
 diff --git a/src/core/module.h b/src/core/module.h
 index 83dfed7..c8be567 100644
 --- a/src/core/module.h

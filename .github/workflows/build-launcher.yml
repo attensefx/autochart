@@ -140,13 +140,15 @@ jobs:
           Copy-Item fake.exe "$folder\GH Updater.exe"
           Feed ($n + 1) "false" 1; Open; Shot "1-told"
           $mid = ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / 2), 477; Click ($mid[0] - 60) $mid[1]; Shot "2-later"; Close
-          Open; Click ($mid[0] + 50) $mid[1]; Start-Sleep 6
+          Open; Click ($mid[0] + 50) $mid[1]; Shot "3-closing"
+          $t = Get-Date; while ((Ours) -and ((Get-Date) - $t).TotalSeconds -lt 60) { Start-Sleep 1 }; "closed after $([int]((Get-Date) - $t).TotalSeconds) s: $((Ours | ForEach-Object { $_.Name }) -join ',')"
+          Get-ChildItem $folder -Recurse -Filter *.log | Sort-Object LastWriteTime -Descending | Select-Object -First 2 | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Tail 30 }
           "taken: started with '$(Get-Content "$folder\started.txt" -ErrorAction Ignore)'; the launcher still open: $((Ours | Measure-Object).Count)"
           if ("$(Get-Content "$folder\started.txt" -ErrorAction Ignore)".Trim() -ne "--now" -or (Ours)) { Shot "x-taken"; throw "the update was not taken" }
           '{"Launcher":1,"Mods":1}' | Set-Content "$folder\userdata\gh_updater.json"
-          Feed ($n + 1) "true" 1; Open; Shot "3-held-for-friends"; Close
-          Set-Content "$folder\userdata\gh_updater_send.txt" ""; Open; Shot "4-held-for-sender"; Close
-          Feed $n "false" 1; Open; Shot "5-up-to-date"; Close
+          Feed ($n + 1) "true" 1; Open; Shot "4-held-for-friends"; Close
+          Set-Content "$folder\userdata\gh_updater_send.txt" ""; Open; Shot "5-held-for-sender"; Close
+          Feed $n "false" 1; Open; Shot "6-up-to-date"; Close
       - uses: actions/upload-artifact@v4
         if: always()
         with:
