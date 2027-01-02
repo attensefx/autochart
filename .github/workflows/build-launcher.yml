@@ -118,7 +118,7 @@ jobs:
           $asset = '[{"name":"x.zip","size":1,"browser_download_url":"x"}]'
           function Feed($launcher, $held, $mods) { "[{`"tag_name`":`"gh-launcher-$launcher`",`"prerelease`":$held,`"body`":`"**New**\n- **Pick more than one song each in Quickplay+ online.** The lobby\n- **The singer is picked for you.** By ear`",`"assets`":$asset},{`"tag_name`":`"gh-mods-$mods`",`"prerelease`":false,`"body`":`"For GH Updater.\n\n- Tom DeLonge, Mark Hoppus, Travis Barker and Deryck Whibley 4.9`",`"assets`":$asset}]" | Set-Content "$PWD\feed.json" -NoNewline }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          Add-Type 'using System; using System.Runtime.InteropServices; public static class W { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e); }'
+          Add-Type 'using System; using System.Runtime.InteropServices; public static class W { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e); }'
           function Shot($name) {
             $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
             $shot = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -134,13 +134,13 @@ jobs:
             Start-Sleep 20
           }
           function Ours() { Get-Process | Where-Object { $_.Path -like "$folder*" } }
-          function Key($k) { Ours | ForEach-Object { if ($_.MainWindowHandle -ne 0) { [W]::SetForegroundWindow($_.MainWindowHandle) | Out-Null } }; Start-Sleep 1; [W]::keybd_event($k, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150; [W]::keybd_event($k, 0, 2, [UIntPtr]::Zero); Start-Sleep 2 }
+          function Click($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep 1; [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 2 }
           function Close() { Ours | Stop-Process -Force; Start-Sleep 2 }
           New-Item -ItemType Directory -Force "$folder\userdata" | Out-Null
           Copy-Item fake.exe "$folder\GH Updater.exe"
           Feed ($n + 1) "false" 1; Open; Shot "1-told"
-          Key 0x1B; Shot "2-later"; Close
-          Open; Key 0x0D; Start-Sleep 6
+          $mid = ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / 2), 477; Click ($mid[0] - 60) $mid[1]; Shot "2-later"; Close
+          Open; Click ($mid[0] + 50) $mid[1]; Start-Sleep 6
           "taken: started with '$(Get-Content "$folder\started.txt" -ErrorAction Ignore)'; the launcher still open: $((Ours | Measure-Object).Count)"
           if ("$(Get-Content "$folder\started.txt" -ErrorAction Ignore)".Trim() -ne "--now" -or (Ours)) { Shot "x-taken"; throw "the update was not taken" }
           '{"Launcher":1,"Mods":1}' | Set-Content "$folder\userdata\gh_updater.json"

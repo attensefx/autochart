@@ -28086,7 +28086,7 @@ index 0000000..4eadc55
 +
 +}  // namespace launcher
 diff --git a/src/core/app.cpp b/src/core/app.cpp
-index 621d5a1..a09957d 100644
+index 621d5a1..028e48b 100644
 --- a/src/core/app.cpp
 +++ b/src/core/app.cpp
 @@ -119,6 +119,10 @@ App::App(Settings settings, uint32_t language)
@@ -28109,7 +28109,7 @@ index 621d5a1..a09957d 100644
           dlc_freeing_.valid() || dlc_free_confirm_ || dlc_search_.valid() ||
           dlc_install_.Get().state == DlcInstall::State::kRunning || mic_meter_.stream || midi_ || preparing_ ||
           mod_packs_scan_.valid() || mod_pack_adding_.valid() || background_saving_.valid() || background_pictures_ ||
-@@ -476,6 +480,54 @@ void App::PollUpdates() {
+@@ -476,6 +480,55 @@ void App::PollUpdates() {
    }
  }
  
@@ -28150,6 +28150,7 @@ index 621d5a1..a09957d 100644
 +    friend_told_ = {friend_update_->launcher, friend_update_->mods};
 +    std::string text;
 +    for (const std::string& line : friend_update_->what) text += line + "\n";
++    if (!text.empty()) text += "\n";
 +    text += "The launcher closes, updates and opens again by itself.";
 +    AskConfirm("Update from Daniel", text, t_.update_button, [this] { TakeFriendUpdate(); }, Icon::kDownload);
 +    confirm_.cancel_label = "Later";
@@ -28164,7 +28165,7 @@ index 621d5a1..a09957d 100644
  std::string App::UpdatedFromArgument() const {
    if (restart_plain_) return {};
    return std::string("--launcher_updated_from=") + kVersion;
-@@ -537,7 +589,7 @@ const char* PageName(Page page) {
+@@ -537,7 +590,7 @@ const char* PageName(Page page) {
        "Custom: Characters", "Custom: Songs",
        "Controls",
        "Settings: Display",
@@ -28173,7 +28174,7 @@ index 621d5a1..a09957d 100644
        "Settings: Updates", "Settings: Saves",
        "Profiles",       "Profile",       "Profile: a game",   "Profile: edit",
        "DLC: Import",    "DLC: a game",   "DLC: Custom",   "DLC: Custom characters", "DLC: Custom songs",
-@@ -713,6 +765,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -713,6 +766,7 @@ void App::FrameContents(ImVec2 size) {
    PollAchievements();
    PollProfileGames();
    PollUpdates();
@@ -28181,7 +28182,7 @@ index 621d5a1..a09957d 100644
    PollDlc();
    PollModPacks();
    PollBackgrounds();
-@@ -847,6 +900,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -847,6 +901,7 @@ void App::FrameContents(ImVec2 size) {
      case Page::kGraphics:
      case Page::kEffects:
      case Page::kAudio:
