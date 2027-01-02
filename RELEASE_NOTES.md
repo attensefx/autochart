@@ -1,7 +1,7 @@
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **New**
-- **Your songs come first in the song list.** It opens on songs added in the last 5 days ("Custom Songs / New"), then the rest of yours ("Custom Songs / Your Library"), then the game's own ("Official Songs (GHWoR)"). Playlists you made with folders stay, inside Your Library. No song or chart is changed. **Not yet seen in the real game's list.**
+- **Your songs come first in the song list.** It opens on songs added in the last 5 days ("Custom Songs / New"), then the rest of yours ("Custom Songs / Your Library"), then the game's own ("Official Songs (GHWoR)", then "Official Songs (Still Locked)"). The Jump menu uses the same names. Playlists you made with folders stay, inside Your Library. No song or chart is changed.
 - **Calibration for each sound output.** Settings > Calibration keeps an audio and video lag for your speakers, headphones and TV. Switch output while you play, and the next song (or a restart) uses the right one. Set the calibration inside the game to 0 and 0 first, as the two add up. The launcher tells you if you forget. **This hasn't been tried in the real game with this launcher yet.**
 
 **From version 26**

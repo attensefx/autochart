@@ -165,10 +165,10 @@ index 35119ba..4ae5f98 100644
    fs::remove(folder / L"charts", ec);  // only when empty
 diff --git a/modules/guitar_hero/game_extras.h b/modules/guitar_hero/game_extras.h
 new file mode 100644
-index 0000000..1eaafe8
+index 0000000..4666a8f
 --- /dev/null
 +++ b/modules/guitar_hero/game_extras.h
-@@ -0,0 +1,520 @@
+@@ -0,0 +1,525 @@
 +// What this edited launcher changes in the game's scripts (not part of the official one), in one pack of the Mods folder
 +// made from the player's own qb.pab and qs.pak; the game's files are not touched. On and off in Mods > Packs.
 +//
@@ -223,7 +223,7 @@ index 0000000..1eaafe8
 +namespace fs = std::filesystem;
 +constexpr const char* kPack = "fast-song-list";  // the pack's first name: whoever switched it off keeps it off
 +constexpr const char* kOldPack = "song-list-skip-ten";
-+constexpr const char* kVersion = "4";
++constexpr const char* kVersion = "5";
 +
 +// The packed bytes as the game's scripts are stored (Okumura's LZSS: 12 bits back from a window that starts at 0xFEE,
 +// 3 to 18 long, a flag bit 1 for a byte as it is), the fewest there can be; the first `loose` bytes as they are, for a
@@ -442,6 +442,7 @@ index 0000000..1eaafe8
 +}
 +
 +constexpr uint32_t kOfficialText = 0xC68DF46A;  // " GH: Warriors of Rock ", the game's own songs in the song list
++constexpr uint32_t kLockedText = 0x3D2956C8;  // " GH: Warriors of Rock Locked ", those still to be won
 +constexpr uint32_t kNewText = 0xCF0F00A2;  // "TEXTURE FOUND %s", of a line for the developers' console
 +
 +constexpr std::string_view kMenuMusic = R"qb(
@@ -584,9 +585,9 @@ index 0000000..1eaafe8
 +}
 +
 +// A text of the game's in the room it has: its place and its length, in letters.
-+inline std::pair<size_t, size_t> TextAt(const Bytes& texts, uint32_t name) {
++inline std::pair<size_t, size_t> TextAt(const Bytes& texts, uint32_t name, const char* begins = "\\L") {
 +  char key[16];
-+  std::snprintf(key, sizeof key, "%08x \"\\L", name);
++  std::snprintf(key, sizeof key, "%08x \"%s", name, begins);
 +  Bytes wide;
 +  for (const char* c = key; *c; ++c) wide.push_back(uint8_t(*c)), wide.push_back(0);
 +  const auto found = std::search(texts.begin(), texts.end(), wide.begin(), wide.end());
@@ -613,6 +614,10 @@ index 0000000..1eaafe8
 +  const std::string name = room >= 22 ? "Official Songs (GHWoR)" : "Official Songs";
 +  if (room < name.size()) throw std::runtime_error("the official songs' name has no room");
 +  put(official, name + std::string(room - name.size(), ' '));
++  const auto [locked, place] = TextAt(texts, kLockedText, "");
++  const std::string later = place >= 29 ? "Official Songs (Still Locked)" : "Official Songs (Locked)";
++  if (place < later.size()) throw std::runtime_error("the locked songs' name has no room");
++  put(locked, later + std::string(place - later.size(), ' '));
 +  return Repack(packed, texts);
 +}
 +
@@ -652,7 +657,7 @@ index 0000000..1eaafe8
 +  for (const auto& [name, data] : texts) goals::Save(to / name, data.data(), data.size());
 +  const bool first = !fs::exists(pack / "mod.toml");
 +  const std::string about =
-+      "format = 1\nid = \"fast-song-list\"\nname = \"Launcher extras\"\nversion = \"4\"\nauthor = \"Made by this launcher\"\n"
++      "format = 1\nid = \"fast-song-list\"\nname = \"Launcher extras\"\nversion = \"5\"\nauthor = \"Made by this launcher\"\n"
 +      "description = \"Your songs as menu music, NEW! on new songs, Quest progress for guests, and a faster song list.\"\n"
 +      "title_id = \"41560883\"\n";
 +  goals::Save(pack / "mod.toml", about.data(), about.size());
