@@ -327,7 +327,7 @@ index a7ed293..59f2aca 100644
      pCurList = SYS_Joystick;
      SYS_Joystick = NULL;
 diff --git a/src/joystick/windows/SDL_xinputjoystick.c b/src/joystick/windows/SDL_xinputjoystick.c
-index d7a132e..7c01be2 100644
+index d7a132e..0953d6f 100644
 --- a/src/joystick/windows/SDL_xinputjoystick.c
 +++ b/src/joystick/windows/SDL_xinputjoystick.c
 @@ -39,6 +39,93 @@ extern "C" {
@@ -424,18 +424,8 @@ index d7a132e..7c01be2 100644
  bool SDL_XINPUT_Enabled(void)
  {
      return s_bXInputEnabled;
-@@ -273,6 +360,9 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
-     SDL_zero(state);
-     joystick->hwdata->bXInputHaptic = (XINPUTSETSTATE(userId, &state) == ERROR_SUCCESS);
-     joystick->hwdata->userid = userId;
-+    StartXInputReader(userId);
-+    s_bDrumKit[userId] = capabilities.SubType == XINPUT_DEVSUBTYPE_DRUM_KIT;
-+    DrumReset(&s_DrumFilters[userId]);
- 
-     // The XInput API has a hard coded button/axis mapping, so we just match it
-     joystick->naxes = 6;
-@@ -284,6 +374,198 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
-     return true;
+@@ -252,6 +339,198 @@ bool SDL_XINPUT_JoystickPresent(Uint16 vendor, Uint16 product, Uint16 version)
+     return false;
  }
  
 +/*
@@ -630,9 +620,19 @@ index d7a132e..7c01be2 100644
 +    return f->down != was;
 +}
 +
- static void UpdateXInputJoystickBatteryInformation(SDL_Joystick *joystick, XINPUT_BATTERY_INFORMATION_EX *pBatteryInformation)
+ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joystickdevice)
  {
-     SDL_PowerState state;
+     const Uint8 userId = joystickdevice->XInputUserId;
+@@ -273,6 +552,9 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
+     SDL_zero(state);
+     joystick->hwdata->bXInputHaptic = (XINPUTSETSTATE(userId, &state) == ERROR_SUCCESS);
+     joystick->hwdata->userid = userId;
++    StartXInputReader(userId);
++    s_bDrumKit[userId] = capabilities.SubType == XINPUT_DEVSUBTYPE_DRUM_KIT;
++    DrumReset(&s_DrumFilters[userId]);
+ 
+     // The XInput API has a hard coded button/axis mapping, so we just match it
+     joystick->naxes = 6;
 @@ -390,15 +672,25 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
          return;
      }
