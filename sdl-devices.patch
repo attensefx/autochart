@@ -327,7 +327,7 @@ index a7ed293..59f2aca 100644
      pCurList = SYS_Joystick;
      SYS_Joystick = NULL;
 diff --git a/src/joystick/windows/SDL_xinputjoystick.c b/src/joystick/windows/SDL_xinputjoystick.c
-index d7a132e..1e0d957 100644
+index d7a132e..097f062 100644
 --- a/src/joystick/windows/SDL_xinputjoystick.c
 +++ b/src/joystick/windows/SDL_xinputjoystick.c
 @@ -39,6 +39,93 @@ extern "C" {
@@ -424,7 +424,7 @@ index d7a132e..1e0d957 100644
  bool SDL_XINPUT_Enabled(void)
  {
      return s_bXInputEnabled;
-@@ -252,6 +339,196 @@ bool SDL_XINPUT_JoystickPresent(Uint16 vendor, Uint16 product, Uint16 version)
+@@ -252,6 +339,221 @@ bool SDL_XINPUT_JoystickPresent(Uint16 vendor, Uint16 product, Uint16 version)
      return false;
  }
  
@@ -444,6 +444,7 @@ index d7a132e..1e0d957 100644
 +#define DRUM_TOGETHER 20.0 /* ms: hits this near are one stroke's, or two at once */
 +#define DRUM_WAIT     10.0
 +#define DRUM_PROOF    18.0 /* how long a green under a harder blue waits for the yellow it shakes */
++#define DRUM_BOUNCE   60.0
 +#define DRUM_HELD     30.0 /* a hit let through late stays this long */
 +
 +typedef struct
@@ -494,6 +495,9 @@ index d7a132e..1e0d957 100644
 +
 +    switch (pad) {
 +    case DRUM_GREEN:
++        if (hard * 100 < DrumNear(f, DRUM_ORANGE, now) * 33) { /* a hard orange shakes it at 0.2 */
++            return 0;
++        }
 +        if (yellow > hard) { /* the yellow was hit, which doesn't shake the blue */
 +            return blue > 0 || hard * 2 >= yellow;
 +        }
@@ -508,6 +512,9 @@ index d7a132e..1e0d957 100644
 +        }
 +        return age < DRUM_WAIT ? -1 : 1;
 +    case DRUM_BLUE:
++        if (hard * 100 < DrumNear(f, DRUM_ORANGE, now) * 33) {
++            return 0;
++        }
 +        if (green > 0) {
 +            return hard * 100 >= green * 85;
 +        }
@@ -532,6 +539,25 @@ index d7a132e..1e0d957 100644
 +    }
 +}
 +
++/* The pad still trembling from its last hit, or the stick bouncing on it: on a worn red pad that is a second hit 49 to
++ * 65 ms after the first, at 0.3 to 1.0 of it and once harder. Nobody plays one pad 16 times a second. The kick is a
++ * pedal and stays as it is. */
++static int DrumAgain(const DrumFilter *f, int pad, int hard, double now)
++{
++    const double since = now - f->passed[pad];
++    const int of = f->passed_hard[pad];
++    if (since < 75.0 && hard * 100 < of * 35) {
++        return 1;
++    }
++    if (pad == DRUM_KICK) {
++        return 0;
++    }
++    if (since < 85.0 && hard * 100 < of * 30) {
++        return 1;
++    }
++    return since < DRUM_BOUNCE || (since < 70.0 && hard * 100 < of * 65);
++}
++
 +/* A report (`raw`, `hard`) or the same one again as time passes. The pads down are in f->down. */
 +static void DrumUpdate(DrumFilter *f, int raw, const int hard[DRUM_PADS], double now)
 +{
@@ -543,8 +569,7 @@ index d7a132e..1e0d957 100644
 +        if (fresh & DRUM_BIT(p)) {
 +            f->hard[p] = hard[p];
 +            f->at[p] = now;
-+            /* The pad still trembling from its last hit. */
-+            if (now - f->passed[p] < 75.0 && hard[p] * 100 < f->passed_hard[p] * 35) {
++            if (DrumAgain(f, p, hard[p], now)) {
 +                f->waiting &= ~DRUM_BIT(p);
 +            } else {
 +                f->waiting |= DRUM_BIT(p);
@@ -621,7 +646,7 @@ index d7a132e..1e0d957 100644
  bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joystickdevice)
  {
      const Uint8 userId = joystickdevice->XInputUserId;
-@@ -273,6 +550,9 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
+@@ -273,6 +575,9 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
      SDL_zero(state);
      joystick->hwdata->bXInputHaptic = (XINPUTSETSTATE(userId, &state) == ERROR_SUCCESS);
      joystick->hwdata->userid = userId;
@@ -631,7 +656,7 @@ index d7a132e..1e0d957 100644
  
      // The XInput API has a hard coded button/axis mapping, so we just match it
      joystick->naxes = 6;
-@@ -390,15 +670,25 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+@@ -390,15 +695,25 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
          return;
      }
  
@@ -663,7 +688,7 @@ index d7a132e..1e0d957 100644
      }
  
  #if defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES)
-@@ -415,6 +705,7 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+@@ -415,6 +730,7 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
  
  void SDL_XINPUT_JoystickClose(SDL_Joystick *joystick)
  {

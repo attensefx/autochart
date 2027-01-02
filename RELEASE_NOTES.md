@@ -1,6 +1,7 @@
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **Fixed**
+- **A drum pad that hits twice.** On a worn Guitar Hero kit, one stroke on red could count as two hits about 0.06 seconds apart, and the second one ended your streak. The second one is now dropped, on every pad but the kick. It only affects hits closer together than anyone plays one pad by hand. A hard orange no longer sets off green or blue either. In a recorded song this removed 15 wrong hits and kept all 607 right ones.
 - **Red and orange hit together on a drum kit.** A softer orange under a hard red could be taken for a false hit and dropped. So could a soft second hit in a fast roll. Both count now.
 - **The launcher extras load again.** In versions 38 and 41, the songs-each and countdown lines in the lobby, your songs as menu music and NEW! on new songs could all be missing. One of the game's other language files had no room for the new lines, and that stopped the whole pack.
 
