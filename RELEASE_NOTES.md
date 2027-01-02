@@ -1,6 +1,7 @@
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **New**
+- **Custom songs use all five drum lanes of a Guitar Hero kit.** They're charted for Rock Band's four pads, so the orange cymbal never had a note. Now the hi-hat is yellow, ride and crash cymbals are orange, the snare is red, and the toms are blue and green. Charts that don't say which hits are cymbals get a best guess. Your songs are converted again once, by themselves. Everyone you play online with needs this launcher.
 - **The launcher tells you when Daniel sends an update.** A window says what's new. Press Update and the launcher closes, updates and opens again by itself. Press Later and a yellow card stays on the first page until you're ready.
 - **Pick more than one song each in Quickplay+ online.** The lobby has two new lines under Venue, which the host sets by pressing green:
   - **Songs each:** 1, 2, 3, 4, 5 or 10. It starts at 3.

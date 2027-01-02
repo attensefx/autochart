@@ -93,4 +93,32 @@ assert.ok(seen >= 8);
   assert.match(go("voices"), /heard 0 women 0 set 0/); assert.match(go(), /converted 0/); assert.deepEqual(singers(), first);
   fs.writeFileSync(path.join(songs2, "Low", "notes.chart"), chart + "[Anew]\n{\n}\n"); assert.match(go(), /converted 1/); assert.match(go("voices"), /heard 0 women 0 set 1/); assert.deepEqual(singers(), first);
 }
+// Drums charted for four pads go on five: cymbals yellow and orange, drums red, blue and green.
+{
+  const songs3 = path.join(root, "songs3"), library3 = path.join(root, "library3"); fs.mkdirSync(library3, { recursive: true });
+  const put = (name, more, list) => { fs.mkdirSync(path.join(songs3, name), { recursive: true }); for (const [file, bytes] of Object.entries(files(name, { "song.ini": Buffer.from(ini(name) + more), ...list }))) if (bytes) fs.writeFileSync(path.join(songs3, name, file), bytes); };
+  // Each beat: kick+hat, snare+hat, high tom, middle tom, floor tom, ride, crash+kick, high+middle tom, ride+crash, hat+crash.
+  const beats = [[0, "2c"], [1, "2c"], ["2"], ["3"], ["4"], ["3c"], [0, "4c"], ["2", "3"], ["3c", "4c"], ["2c", "4c"]];
+  const wanted = [["K", "Y"], ["R", "Y"], ["B"], ["B"], ["G"], ["O"], ["K", "O"], ["B", "G"], ["Y", "O"], ["Y", "O"]];
+  const lanes = (level) => `[${level}Drums]\n{\n${beats.flatMap((hits, i) => hits.flatMap((hit) => { const lane = parseInt(hit, 10), at = 768 + i * 192; return [`  ${at} = N ${lane} 0`, ...(String(hit).endsWith("c") ? [`  ${at} = N ${64 + lane} 0`] : [])]; })).join("\n")}\n}\n`;
+  const vlq = (n) => { const out = [n & 127]; while ((n >>= 7)) out.unshift((n & 127) | 128); return out; };
+  const midiTrack = (events) => { let last = 0; const body = []; for (const [tick, ...bytes] of events.sort((a, b) => a[0] - b[0] || (a[1] === 255 ? 0 : a[1]) - (b[1] === 255 ? 0 : b[1]))) { body.push(...vlq(tick - last), ...bytes); last = tick; } body.push(0, 255, 47, 0); const head = Buffer.alloc(8); head.write("MTrk"); head.writeUInt32BE(body.length, 4); return Buffer.concat([head, Buffer.from(body)]); };
+  const named = (name) => [0, 255, 3, name.length, ...Buffer.from(name)]; const note = (at, key, size = 20) => [[at, 144, key, 100], [at + size, 128, key, 0]];
+  const head = Buffer.from([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, 3, 0, 192]);
+  const drums = beats.flatMap((hits, i) => hits.flatMap((hit) => { const lane = parseInt(hit, 10), at = 768 + i * 192; return [96, 60].flatMap((base) => note(at, base + lane)).concat(lane >= 2 && !String(hit).endsWith("c") ? note(at, 108 + lane) : []); }));
+  const mid = Buffer.concat([head, midiTrack([named("t"), [0, 255, 81, 3, 7, 161, 32], [0, 255, 88, 4, 4, 2, 24, 8]]), midiTrack([named("PART GUITAR"), ...Array.from({ length: 60 }, (_, i) => note(768 + i * 192, 96 + (i % 5))).flat()]), midiTrack([named("PART DRUMS"), ...drums])]);
+  const five = `[ExpertDrums]\n{\n${Array.from({ length: 60 }, (_, i) => `  ${768 + i * 192} = N ${i % 6} 0`).join("\n")}\n}\n`;
+  put("Chart", "pro_drums = True\n", { "notes.chart": Buffer.from(chart + lanes("Expert") + lanes("Easy")) }); put("Midi", "pro_drums = True\n", { "notes.mid": mid, "notes.chart": null }); put("Five", "five_lane_drums = True\n", { "notes.chart": Buffer.from(chart + five) });
+  const out = execFileSync(exe, [songs3, library3], { encoding: "utf8" }).trim(); console.log(out); assert.match(out, /converted 3 left out 0/);
+  const key = (name) => { let c = 0xffffffff; for (const byte of Buffer.from(name)) { c ^= byte; for (let i = 0; i < 8; i += 1) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } const b = Buffer.alloc(4); b.writeUInt32BE(c >>> 0); return b; };
+  for (const block of fs.readFileSync(path.join(library3, "library.txt"), "utf8").split("[song]").slice(1)) {
+    const title = block.match(/^title=(.*?)\r?$/m)[1], id = block.match(/^id=(\S+)/m)[1]; assert.match(block, /^drum_lanes=5/m);
+    let pak = fs.readFileSync(path.join(library3, "charts", fs.readdirSync(path.join(library3, "charts")).find((name) => name.startsWith(id) && !/_full/.test(name)))); if (pak.subarray(0, 4).toString() === "GXZ1") pak = zlib.inflateRawSync(pak.subarray(8));
+    for (const [level, size] of [["expert", 9], ["easy", 8]]) {
+      const at = pak.indexOf(key(`drums${level}instrument`)); if (at < 0) throw new Error(`no drums ${level}`); const count = pak.readUInt32BE(at + 4); const got = Array.from({ length: count }, (_, i) => { const bits = pak[at + 16 + i * size + 6]; return ["G", "R", "Y", "B", "O", "K"].filter((_name, bit) => bits & (1 << bit)).sort(); });
+      console.log(title, level, count, got.slice(0, 12).map((pads) => pads.join("")).join(" "));
+      assert.deepEqual(got.slice(0, 10), title === "Five" ? Array.from({ length: 10 }, (_, i) => [["K", "R", "Y", "B", "O", "G"][i % 6]]) : wanted.map((pads) => [...pads].sort()), `${title} ${level}`);
+    }
+  }
+}
 console.log("scan test passed");

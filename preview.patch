@@ -34,7 +34,7 @@ index 71c5012..bb5c718 100644
    zlib license (`thirdparty/nanosvg/LICENSE.txt`). It draws the launcher's icons and art.
  - **stb_image_write** (`thirdparty/stb/stb_image_write.h`, v1.16): https://github.com/nothings/stb, Copyright (c) 2017
 diff --git a/modules/guitar_hero/clonehero_import.cpp b/modules/guitar_hero/clonehero_import.cpp
-index 35119ba..8c85004 100644
+index 35119ba..773333a 100644
 --- a/modules/guitar_hero/clonehero_import.cpp
 +++ b/modules/guitar_hero/clonehero_import.cpp
 @@ -33,6 +33,8 @@
@@ -59,7 +59,7 @@ index 35119ba..8c85004 100644
  // A change in the conversion of the notes: the next scan offers to convert every song's chart again (its audio is not
  // read again). The window says what the version brings (CloneHeroConverterNews).
 -constexpr int kConverterVersion = 13;  // 13: Rock Band's own show
-+constexpr int kConverterVersion = 17;  // 17: the game makes the previews (2.5.0), the list has none of ours; 15: a song's own band moments; 14: this edited launcher's ratings, band moments and records; 13: Rock Band's own show
++constexpr int kConverterVersion = 18;  // 18: drums charted for four pads on a Guitar Hero kit's five; 17: the game makes the previews (2.5.0), the list has none of ours; 15: a song's own band moments; 14: this edited launcher's ratings, band moments and records; 13: Rock Band's own show
  // The same for Rock Band's songs only.
  constexpr int kRockBandVersion = 2;  // 2: Rock Band's own face animation
  // World Tour: Definitive Edition's songs have their own converter (wtde_song.h) and measure of their loudness, and their
@@ -71,7 +71,138 @@ index 35119ba..8c85004 100644
    double guitar_rate = 0, bass_rate = 0, drums_rate = 0;  // the hardest difficulty's notes a second
    bool double_kick = false;                               // the drums have the second pedal's notes
    double vocals_rate = 0;                                 // the singer's notes a second of singing
-@@ -1313,6 +1317,7 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
+@@ -713,6 +717,43 @@ std::vector<std::pair<int64_t, DrumPiece>> KitPieces(std::vector<DrumLane> lanes
+   return out;
+ }
+ 
++// Drums charted for Rock Band's four pads on a Guitar Hero kit's three drums and two cymbals: each hit goes to a pad of
++// its own kind. The hi-hat is the yellow cymbal, the ride and the crash the orange one; the high and the middle tom are
++// the blue drum, the floor tom the green one. Two hits at once that would share a pad take the
++// other of its kind. The lanes are then a .chart's five: 1 to 3 as they were, 4 the orange, 5 the green.
++struct KitMarks {
++  std::set<std::pair<int64_t, int>> cymbals;  // the hits said to be a cymbal's, or taken for one
++};
++// The hardest difficulty's hits where a chart does not tell its cymbals: as the drummer is animated.
++void GuessCymbals(KitMarks& marks, const std::vector<std::pair<int64_t, int>>& lanes, int res) {
++  std::vector<DrumLane> hits;
++  for (const auto& [tick, lane] : lanes) hits.push_back({tick, lane, false});
++  for (const auto& [tick, piece] : KitPieces(std::move(hits), false, false, res)) {
++    if (piece == DrumPiece::kHat) marks.cymbals.emplace(tick, 2);
++    if (piece == DrumPiece::kRide) marks.cymbals.emplace(tick, 3);
++    if (piece == DrumPiece::kCrash) marks.cymbals.emplace(tick, 4);
++  }
++}
++std::vector<std::pair<int64_t, int>> OnFiveLanes(const std::vector<std::pair<int64_t, int>>& lanes, const KitMarks& marks) {
++  constexpr int kYellow = 2, kBlue = 3, kOrange = 4, kGreen = 5;
++  std::map<int64_t, std::set<int>> by;
++  for (const auto& [tick, lane] : lanes) by[tick].insert(lane);
++  std::vector<std::pair<int64_t, int>> out;
++  for (const auto& [tick, hit] : by) {
++    std::set<int> pads;
++    const auto take = [&](int pad, int other) { pads.insert(pads.count(pad) ? other : pad); };
++    for (const int lane : hit) {
++      const bool cymbal = marks.cymbals.count({tick, lane}) != 0;
++      if (lane == 2) take(cymbal ? kYellow : kBlue, cymbal ? kOrange : kGreen);
++      else if (lane == 3) take(cymbal ? kOrange : kBlue, cymbal ? kYellow : kGreen);
++      else if (lane == 4) take(cymbal ? kOrange : kGreen, cymbal ? kYellow : kBlue);
++      else out.emplace_back(tick, lane);
++    }
++    for (const int pad : pads) out.emplace_back(tick, pad);
++  }
++  return out;
++}
++
+ // A notes.chart's.
+ Source ChartSource(const Chart& chart, const Ini& ini) {
+   Source out;
+@@ -781,6 +822,7 @@ Source ChartSource(const Chart& chart, const Ini& ini) {
+     bool told = false;  // cymbals told from toms: four lanes
+     std::vector<std::pair<int64_t, int>> lanes[4];
+     std::vector<std::pair<int64_t, int64_t>> star[4];
++    KitMarks marks[4];
+     for (int d = 0; d < 4; ++d) {
+       for (const auto& [tick, value] : track(std::string(kChartDiffs[d]) + "Drums")) {
+         const std::vector<std::string> p = Words(value);
+@@ -789,13 +831,27 @@ Source ChartSource(const Chart& chart, const Ini& ini) {
+         if (p[0] == "N") {
+           if ((n >= 0 && n <= 5) || n == 32) lanes[d].emplace_back(tick, n);
+           if (n == 5) ++fifth;
+-          if (n >= 66 && n <= 68) told = true;
++          if (n >= 66 && n <= 68) {
++            told = true;
++            marks[d].cymbals.emplace(tick, n - 64);
++          }
+         } else if (p[0] == "S" && n == 2 && p.size() > 2) {
+           star[d].emplace_back(tick, std::max<int64_t>(0, std::strtoll(p[2].c_str(), nullptr, 10)));
+         }
+       }
+     }
+-    out.five_lanes = FiveLanes(ini, told ? 0 : fifth);
++    if (!FiveLanes(ini, told ? 0 : fifth)) {
++      if (!told) {
++        const int hardest = !lanes[3].empty() ? 3 : !lanes[2].empty() ? 2 : !lanes[1].empty() ? 1 : 0;
++        GuessCymbals(marks[0], lanes[hardest], out.resolution);
++        for (int d = 1; d < 4; ++d) marks[d] = marks[0];
++      } else {
++        // Marked on Expert only, in some charts.
++        for (int d = 0; d < 3; ++d) marks[d].cymbals.insert(marks[3].cymbals.begin(), marks[3].cymbals.end());
++      }
++      for (int d = 0; d < 4; ++d) lanes[d] = OnFiveLanes(lanes[d], marks[d]);
++    }
++    out.five_lanes = true;
+     for (int d = 0; d < 4; ++d) {
+       Track t = DrumTrack(lanes[d], out.five_lanes);
+       t.star = std::move(star[d]);
+@@ -1090,8 +1146,19 @@ Source MidiSource(const Bytes& file, const Ini& ini) {
+     int64_t star_begun = -1, solo_begun = -1;
+     int fifth = 0;
+     bool told = false;
++    std::vector<std::pair<int64_t, int64_t>> toms[3];
++    int64_t tom_begun[3] = {-1, -1, -1};
+     for (const MidiEvent& e : *it->second) {
+       if (e.kind != 0x90 && e.kind != 0x80) continue;
++      if (e.note >= 110 && e.note <= 112) {
++        int64_t& begun = tom_begun[e.note - 110];
++        if (e.kind == 0x90) {
++          begun = e.tick;
++        } else if (begun >= 0) {
++          toms[e.note - 110].emplace_back(begun, e.tick);
++          begun = -1;
++        }
++      }
+       if (e.note == 116 || e.note == 103) {
+         int64_t& begun = e.note == 116 ? star_begun : solo_begun;
+         if (e.kind == 0x90) {
+@@ -1113,7 +1180,27 @@ Source MidiSource(const Bytes& file, const Ini& ini) {
+     // As the guitar's (ReadMidiPart): in an older file the solos' note is star power's.
+     const int multiplier = Number(Get(ini, "multiplier_note"), 0);
+     if (multiplier == 103 || (multiplier != 116 && star.empty() && solos.size() > 1)) star = solos;
+-    out.five_lanes = FiveLanes(ini, told ? 0 : fifth);
++    if (!FiveLanes(ini, told ? 0 : fifth)) {
++      KitMarks marks;
++      const std::string pro = LowerAscii(Get(ini, "pro_drums"));
++      if (told || pro == "true" || pro == "1") {
++        // A cymbal is what no tom's mark is over, on every difficulty.
++        for (const auto& list : lanes) {
++          for (const auto& [tick, lane] : list) {
++            if (lane < 2 || lane > 4) continue;
++            const auto& over = toms[lane - 2];
++            if (std::none_of(over.begin(), over.end(), [&, t = tick](const auto& m) { return t >= m.first && t < std::max(m.second, m.first + 1); })) {
++              marks.cymbals.emplace(tick, lane);
++            }
++          }
++        }
++      } else {
++        const int hardest = !lanes[3].empty() ? 3 : !lanes[2].empty() ? 2 : !lanes[1].empty() ? 1 : 0;
++        GuessCymbals(marks, lanes[hardest], out.resolution);
++      }
++      for (auto& list : lanes) list = OnFiveLanes(list, marks);
++    }
++    out.five_lanes = true;
+     for (int d = 0; d < 4; ++d) {
+       Track t = DrumTrack(lanes[d], out.five_lanes);
+       t.star = star;
+@@ -1313,6 +1400,7 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
        if (t) last_tick = std::max(last_tick, t->notes.back().tick + t->notes.back().length);
      }
    }
@@ -79,7 +210,7 @@ index 35119ba..8c85004 100644
    for (const auto& [name, part, rate] : {std::tuple{"guitar", &guitar, &out.guitar_rate},
                                           std::tuple{"bass", &bass, &out.bass_rate},
                                           std::tuple{"drums", &source.drums, &out.drums_rate}}) {
-@@ -1337,6 +1342,16 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
+@@ -1337,6 +1425,16 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
        if (d == 3) {
          const double span = (map.Ms(t->notes.back().tick) - map.Ms(t->notes.front().tick)) / 1000.0;
          *rate = span > 1.0 ? double(t->notes.size()) / span : 1.0;
@@ -96,7 +227,7 @@ index 35119ba..8c85004 100644
        }
        out.notes_cut += CapNotes(out.song.sections, key, &out.whole);
      }
-@@ -1383,6 +1398,25 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
+@@ -1383,6 +1481,25 @@ Converted Convert(const Source& source, const Ini& ini, const std::string& id, i
    }
    out.song.sections["guitarmarkers"] = std::move(markers.s);
  
@@ -122,7 +253,7 @@ index 35119ba..8c85004 100644
    // The singer's part.
    VocalSource voice;
    for (const Source::SungNote& n : source.sing.notes) voice.notes.push_back({map.Ms(n.tick), map.Ms(n.end), n.pitch});
-@@ -1877,6 +1911,7 @@ struct Work {
+@@ -1877,6 +1994,7 @@ struct Work {
    std::optional<FileSpan> chart_file;
    Ini ini;
    std::vector<std::pair<std::string, FileSpan>> stems;
@@ -130,7 +261,7 @@ index 35119ba..8c85004 100644
    std::string audio_key;  // of a song without a drum chart
    std::string drum_note;
    std::optional<RockBandSong> rock_band;
-@@ -1976,6 +2011,9 @@ bool IsPakName(const std::string& lower) {
+@@ -1976,6 +2094,9 @@ bool IsPakName(const std::string& lower) {
    return lower.ends_with("_song.pak.xen") || lower.ends_with("_song.pak.z");
  }
  
@@ -140,7 +271,7 @@ index 35119ba..8c85004 100644
  // The pak as the game reads it from charts\ (src/clonehero_songs.cpp, PackedReader): "GXZ1", the pak's size (32 bits,
  // little-endian), then the pak in raw deflate. A song's pak is mostly its singer's mouth (.ska): 503 KB become 215
  // (zlib 6 on 455 paks). Empty when it does not get smaller.
-@@ -2715,10 +2753,10 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+@@ -2715,10 +2836,10 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
        Log("clone hero: %s: %d notes past the game's %d a part: a second chart has them",
            Utf8Of(w.folder).c_str(), int(c.notes_cut), int(kMaxTrackNotes));
      }
@@ -153,7 +284,7 @@ index 35119ba..8c85004 100644
      }
    } catch (const std::exception& e) {
      w.LeaveOut("chart", e.what());
-@@ -2737,11 +2775,11 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+@@ -2737,11 +2858,11 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
    int preview = Number(Get(w.ini, "preview_start_time"), -1);
    if (preview < 0 || preview >= seconds * 1000) preview = seconds * 300;  // none: at three tenths of the song
    const int level = Number(Get(w.ini, "diff_guitar"), -1);
@@ -168,7 +299,7 @@ index 35119ba..8c85004 100644
    const int vocals = c.parts & kChartVocals ? Rating(Number(Get(w.ini, "diff_vocals"), -1), c.vocals_rate) : 0;
    const int band_level = Number(Get(w.ini, "diff_band"), -1);
    char gain[32];
-@@ -2763,7 +2801,7 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
+@@ -2763,7 +2884,7 @@ void Make(Work& w, const fs::path& charts, const DrumScan& scan, WtdeTools& tool
    b.Add("bass", std::to_string(bass));
    b.Add("vocals", std::to_string(vocals));
    if (c.vocals_why == "alphabet") b.Add("vocals_note", c.vocals_why);
@@ -177,7 +308,7 @@ index 35119ba..8c85004 100644
    if (drums) {
      b.Add("drums", std::to_string(drums));
      b.Add("drum_lanes", source.five_lanes ? "5" : "4");
-@@ -3075,6 +3113,194 @@ std::map<std::string, std::string> ReadSingers(const fs::path& folder) {
+@@ -3075,6 +3196,194 @@ std::map<std::string, std::string> ReadSingers(const fs::path& folder) {
  
  }  // namespace
  
@@ -372,7 +503,7 @@ index 35119ba..8c85004 100644
  bool SetCloneHeroSinger(const fs::path& folder, const std::string& id, bool female) {
    try {
      std::map<std::string, std::string> singers = ReadSingers(folder);
-@@ -3887,6 +4113,7 @@ CloneHeroResult ScanSongs(const std::vector<fs::path>& roots, const fs::path& fo
+@@ -3887,6 +4196,7 @@ CloneHeroResult ScanSongs(const std::vector<fs::path>& roots, const fs::path& fo
      for (fs::directory_iterator it(charts, ec), end; !ec && it != end; it.increment(ec)) {
        const std::string name = LowerAscii(Utf8Of(it->path().filename()));
        if (IsPakName(name) && !files.count(name)) stale.push_back(it->path());
@@ -380,7 +511,7 @@ index 35119ba..8c85004 100644
      }
      for (const fs::path& p : stale) fs::remove(p, ec);
      result.ok = true;
-@@ -4437,7 +4664,7 @@ void RemoveCloneHero(const fs::path& folder) {
+@@ -4437,7 +4747,7 @@ void RemoveCloneHero(const fs::path& folder) {
    std::vector<fs::path> charts;
    for (fs::directory_iterator it(folder / L"charts", ec), end; !ec && it != end; it.increment(ec)) {
      const std::string name = LowerAscii(Utf8Of(it->path().filename()));
