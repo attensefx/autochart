@@ -2,10 +2,12 @@
 
 **Fixed**
 - **A drum pad that hits twice.** On a worn Guitar Hero kit, one stroke on red could count as two hits about 0.06 seconds apart, and the second one ended your streak. The second one is now dropped, on every pad but the kick. It only affects hits closer together than anyone plays one pad by hand. A hard orange no longer sets off green or blue either. In a recorded song this removed 15 wrong hits and kept all 607 right ones.
+- **A false blue just before a green.** Hitting green could set off a very soft blue a moment earlier, which still counted. It's dropped now. A very soft real blue counts 0.01 seconds later because of this.
 - **Red and orange hit together on a drum kit.** A softer orange under a hard red could be taken for a false hit and dropped. So could a soft second hit in a fast roll. Both count now.
 - **The launcher extras load again.** In versions 38 and 41, the songs-each and countdown lines in the lobby, your songs as menu music and NEW! on new songs could all be missing. One of the game's other language files had no room for the new lines, and that stopped the whole pack.
 
 **New**
+- **Drum hits are written down.** While you play on a Guitar Hero kit, every hit it sends and every hit the game gets goes in logs\drum_hits.txt, so a false hit can be found afterwards. It stays on your PC, and only the last two games are kept.
 - **Guitar Hero drum kits: no more false hits.** Hitting the blue pad shook the green one enough to count as a hit too, and green did the same to blue and yellow. The launcher's controller file now compares how hard each pad was hit and drops the one that only shook. Set up from a real Warriors of Rock kit on Xbox 360. Hitting two pads together still counts as both, though a soft green under a hard yellow can be missed.
 - **Custom songs use all five drum lanes of a Guitar Hero kit.** They're charted for Rock Band's four pads, so the orange cymbal never had a note. Now the hi-hat is yellow, ride and crash cymbals are orange, the snare is red, and the toms are blue and green. Charts that don't say which hits are cymbals get a best guess. Your songs are converted again once, by themselves. Everyone you play online with needs this launcher.
 - **The launcher tells you when Daniel sends an update.** A window says what's new. Press Update and the launcher closes, updates and opens again by itself. Press Later and a yellow card stays on the first page until you're ready.

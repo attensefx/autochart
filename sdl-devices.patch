@@ -327,10 +327,10 @@ index a7ed293..59f2aca 100644
      pCurList = SYS_Joystick;
      SYS_Joystick = NULL;
 diff --git a/src/joystick/windows/SDL_xinputjoystick.c b/src/joystick/windows/SDL_xinputjoystick.c
-index d7a132e..097f062 100644
+index d7a132e..7357ead 100644
 --- a/src/joystick/windows/SDL_xinputjoystick.c
 +++ b/src/joystick/windows/SDL_xinputjoystick.c
-@@ -39,6 +39,93 @@ extern "C" {
+@@ -39,6 +39,100 @@ extern "C" {
   */
  static bool s_bXInputEnabled = false;
  
@@ -353,10 +353,12 @@ index d7a132e..097f062 100644
 +
 +static XInputReader s_XInputReaders[XUSER_MAX_COUNT];
 +
++static void WriteDrumNotes(void);
++
 +static int SDLCALL XInputReaderThread(void *data)
 +{
 +    XInputReader *reader = (XInputReader *)data;
-+    Uint64 battery_at = 0;
++    Uint64 battery_at = 0, notes_at = 0;
 +
 +    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
 +    while (!SDL_GetAtomicInt(&reader->quit)) {
@@ -374,6 +376,7 @@ index d7a132e..097f062 100644
 +        SDL_UnlockSpinlock(&reader->lock);
 +
 +        if (result != ERROR_SUCCESS) {
++            WriteDrumNotes();
 +            SDL_Delay(50); // gone: SDL closes it, or it comes back
 +            continue;
 +        }
@@ -386,6 +389,10 @@ index d7a132e..097f062 100644
 +                SDL_UnlockSpinlock(&reader->lock);
 +            }
 +            battery_at = start + (Uint64)SDL_NS_PER_SECOND * 60;
++        }
++        if (start >= notes_at) {
++            WriteDrumNotes();
++            notes_at = start + SDL_NS_PER_SECOND;
 +        }
 +        {
 +            const Uint64 took = SDL_GetTicksNS() - start;
@@ -424,7 +431,7 @@ index d7a132e..097f062 100644
  bool SDL_XINPUT_Enabled(void)
  {
      return s_bXInputEnabled;
-@@ -252,6 +339,221 @@ bool SDL_XINPUT_JoystickPresent(Uint16 vendor, Uint16 product, Uint16 version)
+@@ -252,6 +346,317 @@ bool SDL_XINPUT_JoystickPresent(Uint16 vendor, Uint16 product, Uint16 version)
      return false;
  }
  
@@ -521,7 +528,7 @@ index d7a132e..097f062 100644
 +        if (yellow > 0 && yellow < hard) { /* the green that shakes both is on its way */
 +            return age < DRUM_WAIT ? -1 : 1;
 +        }
-+        return 1;
++        return hard < 0x28 && age < DRUM_WAIT ? -1 : 1; /* so soft, a green may be on its way */
 +    case DRUM_YELLOW:
 +        if (hard >= 0x50) {
 +            return 1;
@@ -603,12 +610,107 @@ index d7a132e..097f062 100644
 +static DrumFilter s_DrumFilters[XUSER_MAX_COUNT];
 +static bool s_bDrumKit[XUSER_MAX_COUNT];
 +
++/* Each hit the kit sends and each one passed on, for logs\drum_hits.txt beside the game. The hits are noted here, and
++ * written by the thread that reads the kit, so that the game never waits for the disk. The last game's stays as
++ * drum_hits_before.txt. */
++static SDL_SpinLock s_DrumNotesLock;
++static char s_DrumNotes[16384];
++static int s_DrumNotesUsed;
++static HANDLE s_DrumNotesFile; /* NULL: not tried yet */
++static DWORD s_DrumNotesSize;
++
++static void DrumNote(const char *line)
++{
++    const int size = (int)SDL_strlen(line);
++    SDL_LockSpinlock(&s_DrumNotesLock);
++    if (s_DrumNotesUsed + size <= (int)sizeof(s_DrumNotes)) {
++        SDL_memcpy(s_DrumNotes + s_DrumNotesUsed, line, size);
++        s_DrumNotesUsed += size;
++    }
++    SDL_UnlockSpinlock(&s_DrumNotesLock);
++}
++
++static HANDLE OpenDrumNotes(void)
++{
++    static const WCHAR s_Names[2][32] = { L"logs\\drum_hits.txt", L"logs\\drum_hits_before.txt" };
++    WCHAR path[2][MAX_PATH + 40];
++    DWORD size = GetModuleFileNameW(NULL, path[0], MAX_PATH);
++    WCHAR *name;
++    int i;
++    if (size == 0 || size >= MAX_PATH) {
++        return INVALID_HANDLE_VALUE;
++    }
++    for (name = path[0] + size; name > path[0] && *name != L'\\'; --name) {
++    }
++    if (name == path[0] || SDL_wcscasecmp(name + 1, L"GHWoRRecomp.exe") != 0) { /* the launcher has its own copy of this */
++        return INVALID_HANDLE_VALUE;
++    }
++    name[1] = 0;
++    SDL_wcslcpy(path[1], path[0], SDL_arraysize(path[1]));
++    for (i = 0; i < 2; ++i) {
++        SDL_wcslcat(path[i], s_Names[i], SDL_arraysize(path[i]));
++    }
++    MoveFileExW(path[0], path[1], MOVEFILE_REPLACE_EXISTING);
++    return CreateFileW(path[0], GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++}
++
++static void WriteDrumNotes(void)
++{
++    static char s_Taken[sizeof(s_DrumNotes)]; /* one kit's thread at a time, by s_DrumNotesWriting */
++    static SDL_SpinLock s_DrumNotesWriting;
++    int size;
++    DWORD done;
++
++    if (!SDL_TryLockSpinlock(&s_DrumNotesWriting)) {
++        return;
++    }
++    SDL_LockSpinlock(&s_DrumNotesLock);
++    size = s_DrumNotesUsed;
++    SDL_memcpy(s_Taken, s_DrumNotes, size);
++    s_DrumNotesUsed = 0;
++    SDL_UnlockSpinlock(&s_DrumNotesLock);
++    if (size > 0 && !s_DrumNotesFile) {
++        s_DrumNotesFile = OpenDrumNotes();
++        if (s_DrumNotesFile != INVALID_HANDLE_VALUE) {
++            char line[160];
++            SYSTEMTIME now;
++            GetLocalTime(&now);
++            (void)SDL_snprintf(line, sizeof(line), "Drum hits 1. %04d-%02d-%02d %02d:%02d:%02d.%03d is %.1f ms. kit: what it sent. >: passed on, how hard.\r\n",
++                               now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, (double)SDL_GetTicksNS() / 1000000.0);
++            WriteFile(s_DrumNotesFile, line, (DWORD)SDL_strlen(line), &done, NULL);
++        }
++    }
++    if (size > 0 && s_DrumNotesFile != INVALID_HANDLE_VALUE && s_DrumNotesSize < 20 * 1024 * 1024) {
++        WriteFile(s_DrumNotesFile, s_Taken, (DWORD)size, &done, NULL);
++        s_DrumNotesSize += (DWORD)size;
++    }
++    SDL_UnlockSpinlock(&s_DrumNotesWriting);
++}
++
++static void NoteDrumHits(const DrumFilter *f, int raw_before, int raw, int down_before, const int hard[DRUM_PADS], double now)
++{
++    static const char s_Names[DRUM_PADS][8] = { "red", "yellow", "blue", "orange", "green", "kick" };
++    int p;
++    for (p = 0; p < DRUM_PADS; ++p) {
++        char line[64];
++        if (raw & ~raw_before & DRUM_BIT(p)) {
++            (void)SDL_snprintf(line, sizeof(line), "%.1f kit %s %d\r\n", now, s_Names[p], hard[p]);
++            DrumNote(line);
++        }
++        if (f->down & ~down_before & DRUM_BIT(p)) {
++            (void)SDL_snprintf(line, sizeof(line), "%.1f > %s %d\r\n", now, s_Names[p], f->hard[p]);
++            DrumNote(line);
++        }
++    }
++}
++
 +/* The report without the false hits; true when what's passed on changed. */
 +static bool FilterDrumKit(Uint8 userid, XINPUT_STATE *state)
 +{
 +    static const WORD s_AllPads = 0x2000 | 0x8000 | 0x4000 | 0x0200 | 0x1000 | 0x0100;
 +    DrumFilter *f = &s_DrumFilters[userid];
-+    const int was = f->down;
++    const int was = f->down, raw_before = f->raw;
++    const double now = (double)SDL_GetTicksNS() / 1000000.0;
 +    int hard[DRUM_PADS], raw = 0, p;
 +    unsigned short ly = 0, rx = 0, ry = 0;
 +
@@ -622,7 +724,8 @@ index d7a132e..097f062 100644
 +        }
 +    }
 +    DrumVelocities((unsigned short)state->Gamepad.sThumbLY, (unsigned short)state->Gamepad.sThumbRX, (unsigned short)state->Gamepad.sThumbRY, hard);
-+    DrumUpdate(f, raw, hard, (double)SDL_GetTicksNS() / 1000000.0);
++    DrumUpdate(f, raw, hard, now);
++    NoteDrumHits(f, raw_before, raw, was, hard, now);
 +
 +    state->Gamepad.wButtons &= ~s_AllPads;
 +    for (p = 0; p < DRUM_PADS; ++p) {
@@ -646,7 +749,7 @@ index d7a132e..097f062 100644
  bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joystickdevice)
  {
      const Uint8 userId = joystickdevice->XInputUserId;
-@@ -273,6 +575,9 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
+@@ -273,6 +678,9 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
      SDL_zero(state);
      joystick->hwdata->bXInputHaptic = (XINPUTSETSTATE(userId, &state) == ERROR_SUCCESS);
      joystick->hwdata->userid = userId;
@@ -656,7 +759,7 @@ index d7a132e..097f062 100644
  
      // The XInput API has a hard coded button/axis mapping, so we just match it
      joystick->naxes = 6;
-@@ -390,15 +695,25 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+@@ -390,15 +798,25 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
          return;
      }
  
@@ -688,7 +791,7 @@ index d7a132e..097f062 100644
      }
  
  #if defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES)
-@@ -415,6 +730,7 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+@@ -415,6 +833,7 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
  
  void SDL_XINPUT_JoystickClose(SDL_Joystick *joystick)
  {
