@@ -1,6 +1,7 @@
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **New**
+- **The launcher tells you when Daniel sends an update.** A window says what's new. Press Update and the launcher closes, updates and opens again by itself. Press Later and a yellow card stays on the first page until you're ready.
 - **Pick more than one song each in Quickplay+ online.** The lobby has two new lines under Venue, which the host sets by pressing green:
   - **Songs each:** 1, 2, 3, 4, 5 or 10. It starts at 3.
   - **Countdown:** 15, 30, 60 or 120 seconds, or None. It starts at 60. With None, picking ends once everyone has used all their picks.

@@ -28,6 +28,9 @@ jobs:
           git submodule update --init --depth 1 recomp_launcher thirdparty/rexglue-sdk
           git -C thirdparty/rexglue-sdk submodule update --init --depth 1 thirdparty/sdl3 thirdparty/imgui thirdparty/inja thirdparty/tomlplusplus
           git -C recomp_launcher apply --verbose ../../preview.patch
+          # Its own number, which it tells a newer one by.
+          sed -i 's/kEditNumber = 0;/kEditNumber = ${{ github.run_number }};/' recomp_launcher/src/services/updater.h
+          grep -n "kEditNumber = ${{ github.run_number }};" recomp_launcher/src/services/updater.h
       - name: Build
         shell: bash
         run: |
@@ -96,31 +99,54 @@ jobs:
             Start-Sleep 3
           }
           Get-ChildItem real -Recurse -Filter *.log | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Tail 15 }
-      - name: A picture of the Calibration page
-        continue-on-error: true
+      - name: A friend's update, told of and taken
         if: github.ref == 'refs/heads/launcher-test'
         shell: pwsh
         run: |
           $src = "src\recomp_launcher\src\core"
-          (Get-Content "$src\app.h" -Raw).Replace("Page page_ = Page::kPlay;", "Page page_ = Page::kCalibration;") | Set-Content "$src\app.h" -NoNewline
           $a = (Get-Content "$src\app.cpp" -Raw).Replace("installing_ = !GameInstalled(exe_dir_) ||", "installing_ = false && ").Replace("      LoadProfiles();`n", "")
           $a | Set-Content "$src\app.cpp" -NoNewline
-          (Get-Content "$src\settings.cpp" -Raw).Replace('calibration::FromText(GetEscapedString(c, "launcher_calibration"))', 'calibration::FromText("Speakers (Realtek Audio)=0,20,1|Headphones (Wireless Headset)=180,20,1|TV (HDMI Audio)=60,45,0")') | Set-Content "$src\settings.cpp" -NoNewline
           Copy-Item out\gxnova.dll real-build.dll
           cmake --build out --target ghwor_launcher_dll | Select-Object -Last 3
           $folder = (Get-ChildItem real -Recurse -Filter gxnova.dll | Select-Object -First 1).DirectoryName
           Copy-Item out\gxnova.dll "$folder\gxnova.dll" -Force
           Copy-Item real-build.dll out\gxnova.dll -Force
-          Start-Process "$folder\GHWoRRecomp.exe" -WorkingDirectory $folder
-          Start-Sleep 20
+          '#include <windows.h>
+          int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR args, int) { HANDLE f = CreateFileA("started.txt", GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0); DWORD n; WriteFile(f, args, lstrlenA(args), &n, 0); return 0; }' | Set-Content fake.cpp
+          clang++ fake.cpp -o fake.exe "-Wl,/subsystem:windows"
+          $n = ${{ github.run_number }}
+          $asset = '[{"name":"x.zip","size":1,"browser_download_url":"x"}]'
+          function Feed($launcher, $held, $mods) { "[{`"tag_name`":`"gh-launcher-$launcher`",`"prerelease`":$held,`"body`":`"**New**\n- **Pick more than one song each in Quickplay+ online.** The lobby\n- **The singer is picked for you.** By ear`",`"assets`":$asset},{`"tag_name`":`"gh-mods-$mods`",`"prerelease`":false,`"body`":`"For GH Updater.\n\n- Tom DeLonge, Mark Hoppus, Travis Barker and Deryck Whibley 4.9`",`"assets`":$asset}]" | Set-Content "$PWD\feed.json" -NoNewline }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $shot = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
-          $shot.Save("$PWD\calibration.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
-          Get-Process | Where-Object { $_.Path -like "$folder*" } | Stop-Process -Force
-          $text = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\calibration.jpg"))
-          for ($i = 0; $i -lt $text.Length; $i += 4000) { "PIC:" + $text.Substring($i, [Math]::Min(4000, $text.Length - $i)) }
+          Add-Type 'using System; using System.Runtime.InteropServices; public static class W { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e); }'
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $shot = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
+            $shot.Save("$PWD\$name.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg); $shot.Save("$PWD\$name.png")
+            "PICBEGIN $name"
+            $text = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\$name.jpg"))
+            for ($i = 0; $i -lt $text.Length; $i += 4000) { "PIC:" + $text.Substring($i, [Math]::Min(4000, $text.Length - $i)) }
+          }
+          function Open() {
+            Remove-Item "$folder\started.txt" -ErrorAction Ignore
+            Start-Process "$folder\GHWoRRecomp.exe" -WorkingDirectory $folder -ArgumentList "--launcher_friend_url=$($PWD.Path)\feed.json"
+            Start-Sleep 20
+          }
+          function Ours() { Get-Process | Where-Object { $_.Path -like "$folder*" } }
+          function Key($k) { Ours | ForEach-Object { if ($_.MainWindowHandle -ne 0) { [W]::SetForegroundWindow($_.MainWindowHandle) | Out-Null } }; Start-Sleep 1; [W]::keybd_event($k, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150; [W]::keybd_event($k, 0, 2, [UIntPtr]::Zero); Start-Sleep 2 }
+          function Close() { Ours | Stop-Process -Force; Start-Sleep 2 }
+          New-Item -ItemType Directory -Force "$folder\userdata" | Out-Null
+          Copy-Item fake.exe "$folder\GH Updater.exe"
+          Feed ($n + 1) "false" 1; Open; Shot "1-told"
+          Key 0x1B; Shot "2-later"; Close
+          Open; Key 0x0D; Start-Sleep 6
+          "taken: started with '$(Get-Content "$folder\started.txt" -ErrorAction Ignore)'; the launcher still open: $((Ours | Measure-Object).Count)"
+          if ("$(Get-Content "$folder\started.txt" -ErrorAction Ignore)".Trim() -ne "--now" -or (Ours)) { Shot "x-taken"; throw "the update was not taken" }
+          '{"Launcher":1,"Mods":1}' | Set-Content "$folder\userdata\gh_updater.json"
+          Feed ($n + 1) "true" 1; Open; Shot "3-held-for-friends"; Close
+          Set-Content "$folder\userdata\gh_updater_send.txt" ""; Open; Shot "4-held-for-sender"; Close
+          Feed $n "false" 1; Open; Shot "5-up-to-date"; Close
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -137,5 +163,5 @@ jobs:
         run: |
           mkdir pack && cp out/gxnova.dll ours/SDL3.dll LICENSE ADDITIONAL-TERMS.md preview.patch sdl-devices.patch pack/ && cp src/thirdparty/rexglue-sdk/thirdparty/sdl3/LICENSE.txt pack/SDL3-LICENSE.txt && cp HOW-TO.txt "pack/READ ME FIRST.txt"
           7z a -tzip "GH-launcher-edit-${{ github.run_number }}.zip" ./pack/* >/dev/null
-          gh release create "gh-launcher-${{ github.run_number }}" "GH-launcher-edit-${{ github.run_number }}.zip" --target "$GITHUB_SHA" --latest=false \
+          gh release create "gh-launcher-${{ github.run_number }}" "GH-launcher-edit-${{ github.run_number }}.zip" --target "$GITHUB_SHA" --latest=false --prerelease \
             --title "Guitar Hero launcher edit ${{ github.run_number }} (for GHWoR v2.5.0)" --notes-file RELEASE_NOTES.md

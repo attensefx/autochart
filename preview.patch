@@ -28086,10 +28086,85 @@ index 0000000..4eadc55
 +
 +}  // namespace launcher
 diff --git a/src/core/app.cpp b/src/core/app.cpp
-index 621d5a1..2c77543 100644
+index 621d5a1..a09957d 100644
 --- a/src/core/app.cpp
 +++ b/src/core/app.cpp
-@@ -537,7 +537,7 @@ const char* PageName(Page page) {
+@@ -119,6 +119,10 @@ App::App(Settings settings, uint32_t language)
+     update_url_.clear();
+   }
+   updated_from_ = CommandLineValue(L"--launcher_updated_from=");
++  friend_url_ = CommandLineValue(L"--launcher_friend_url=");
++  if (friend_url_.empty() && settings_.o.check_updates) {
++    friend_url_ = "https://api.github.com/repos/attensefx/autochart/releases?per_page=100";
++  }
+   CleanUpAfterUpdate(exe_dir_);
+   if (!installing_ && settings_.o.check_updates && !update_url_.empty()) {
+     CheckForUpdatesNow();
+@@ -270,7 +274,7 @@ bool App::Busy() const {
+          std::chrono::steady_clock::now() < notice_until_ || achievements_loading_.valid() ||
+          std::chrono::steady_clock::now() < settings_moving_until_ ||
+          profile_games_loading_.valid() ||
+-         game_running_ || update_check_.valid() || updating || dlc_scan_.valid() || dlc_listing_.valid() ||
++         game_running_ || update_check_.valid() || friend_check_.valid() || friend_start_.valid() || updating || dlc_scan_.valid() || dlc_listing_.valid() ||
+          dlc_freeing_.valid() || dlc_free_confirm_ || dlc_search_.valid() ||
+          dlc_install_.Get().state == DlcInstall::State::kRunning || mic_meter_.stream || midi_ || preparing_ ||
+          mod_packs_scan_.valid() || mod_pack_adding_.valid() || background_saving_.valid() || background_pictures_ ||
+@@ -476,6 +480,54 @@ void App::PollUpdates() {
+   }
+ }
+ 
++void App::PollFriendUpdate() {
++  const auto ready = [](const auto& f) { return f.valid() && f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; };
++  const auto now = std::chrono::steady_clock::now();
++  if (!friend_url_.empty() && !installing_ && !game_running_ && !friend_check_.valid() && !friend_start_.valid() &&
++      (friend_checked_ == std::chrono::steady_clock::time_point{} || now - friend_checked_ > std::chrono::minutes(20))) {
++    friend_checked_ = now;
++    friend_check_ = std::async(std::launch::async, [url = friend_url_, folder = exe_dir_] { return CheckForFriendUpdate(url, folder); });
++  }
++  if (ready(friend_check_)) {
++    FriendUpdate found = friend_check_.get();
++    // No answer: what was known stays.
++    if (found.ok) {
++      friend_update_.reset();
++      if (found.Any()) {
++        Log("a friend's update: launcher %d, mods %d", found.launcher, found.mods);
++        friend_update_ = std::move(found);
++      }
++    }
++  }
++  if (ready(friend_start_)) {
++    const std::string error = friend_start_.get();
++    if (error.empty()) {
++      result_ = Result::kQuit;  // GH Updater waits for it, and opens it again
++    } else {
++      Log("GH Updater: %s", error.c_str());
++      profile_notice_ = "The update didn't start: " + error;
++      profile_notice_error_ = true;
++    }
++  }
++  // Told of once, when nothing else is in the way.
++  if (friend_update_ && !friend_start_.valid() && page_ == Page::kPlay && !game_running_ && !installing_ && !preparing_ &&
++      !confirm_.open && profile_dialog_ == ProfileDialog::kNone && data_import_stage_ == DataImportStage::kNone &&
++      result_ == Result::kNone && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
++      friend_told_ != std::pair(friend_update_->launcher, friend_update_->mods)) {
++    friend_told_ = {friend_update_->launcher, friend_update_->mods};
++    std::string text;
++    for (const std::string& line : friend_update_->what) text += line + "\n";
++    text += "The launcher closes, updates and opens again by itself.";
++    AskConfirm("Update from Daniel", text, t_.update_button, [this] { TakeFriendUpdate(); }, Icon::kDownload);
++    confirm_.cancel_label = "Later";
++  }
++}
++
++void App::TakeFriendUpdate() {
++  if (!friend_update_ || friend_start_.valid()) return;
++  friend_start_ = std::async(std::launch::async, [update = *friend_update_, folder = exe_dir_] { return StartFriendUpdate(update, folder); });
++}
++
+ std::string App::UpdatedFromArgument() const {
+   if (restart_plain_) return {};
+   return std::string("--launcher_updated_from=") + kVersion;
+@@ -537,7 +589,7 @@ const char* PageName(Page page) {
        "Custom: Characters", "Custom: Songs",
        "Controls",
        "Settings: Display",
@@ -28098,7 +28173,15 @@ index 621d5a1..2c77543 100644
        "Settings: Updates", "Settings: Saves",
        "Profiles",       "Profile",       "Profile: a game",   "Profile: edit",
        "DLC: Import",    "DLC: a game",   "DLC: Custom",   "DLC: Custom characters", "DLC: Custom songs",
-@@ -847,6 +847,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -713,6 +765,7 @@ void App::FrameContents(ImVec2 size) {
+   PollAchievements();
+   PollProfileGames();
+   PollUpdates();
++  PollFriendUpdate();
+   PollDlc();
+   PollModPacks();
+   PollBackgrounds();
+@@ -847,6 +900,7 @@ void App::FrameContents(ImVec2 size) {
      case Page::kGraphics:
      case Page::kEffects:
      case Page::kAudio:
@@ -28107,7 +28190,7 @@ index 621d5a1..2c77543 100644
      case Page::kOnline:
      case Page::kUpdates:
 diff --git a/src/core/app.h b/src/core/app.h
-index 85ba673..98f7476 100644
+index 85ba673..9582c47 100644
 --- a/src/core/app.h
 +++ b/src/core/app.h
 @@ -123,6 +123,12 @@ class App {
@@ -28123,6 +28206,23 @@ index 85ba673..98f7476 100644
    // The game exited (the launcher shows again): back on the Play page with PLAY focused, the achievements read
    // again, and a notice when the exit code is not 0.
    void GameExited(uint32_t exit_code);
+@@ -652,6 +658,16 @@ class App {
+   // Updates (updater.h): checked on a thread when the launcher opens (if allowed) and on request.
+   void CheckForUpdatesNow();
+   void PollUpdates();
++  // A friend's update (updater.h, FriendUpdate): looked for when the launcher opens and every twenty minutes after, told
++  // of once in a window over Home, and kept in a card there until it is put in.
++  void PollFriendUpdate();
++  void TakeFriendUpdate();
++  std::string friend_url_;  // empty: not looked for
++  std::future<FriendUpdate> friend_check_;
++  std::optional<FriendUpdate> friend_update_;  // only while there is one
++  std::future<std::string> friend_start_;
++  std::chrono::steady_clock::time_point friend_checked_{};
++  std::pair<int, int> friend_told_{};  // the one told of already
+   // The version an update would install: the newest newer than this one, a pre-release only when the player asks for
+   // betas (Options::beta_updates); null without a check.
+   const Release* NewerRelease() const;
 diff --git a/src/core/main.cpp b/src/core/main.cpp
 index 0521321..6e487f4 100644
 --- a/src/core/main.cpp
@@ -28249,7 +28349,7 @@ index 0be28e3..87cf70c 100644
    int audio_volume = 100;
    bool audio_mute_unfocused = false;
 diff --git a/src/core/shell.cpp b/src/core/shell.cpp
-index cfbdfca..9f21e29 100644
+index cfbdfca..f0674d7 100644
 --- a/src/core/shell.cpp
 +++ b/src/core/shell.cpp
 @@ -54,6 +54,7 @@ Page App::TabOf(Page page) {
@@ -28260,6 +28360,15 @@ index cfbdfca..9f21e29 100644
      case Page::kGame:
      case Page::kOnline:
      case Page::kUpdates:
+@@ -561,7 +562,7 @@ std::vector<App::Hint> App::PageHints() const {
+   switch (page_) {
+     case Page::kPlay:
+       // Launcher 3.30: Y to the new version's page while there is one.
+-      if (!update_url_.empty() && NewerRelease()) {
++      if (friend_update_ || (!update_url_.empty() && NewerRelease())) {
+         return {{HintKey::kA, t_.hint_select}, {HintKey::kBumpers, t_.hint_sections}, {HintKey::kY, t_.update_button},
+                 {HintKey::kB, t_.quit}};
+       }
 @@ -576,6 +577,7 @@ std::vector<App::Hint> App::PageHints() const {
      case Page::kGraphics:
      case Page::kEffects:
@@ -28630,6 +28739,50 @@ index 0000000..02bce50
 +};
 +
 +}  // namespace launcher::stutters
+diff --git a/src/pages/page_home.cpp b/src/pages/page_home.cpp
+index 021f02d..a5585a6 100644
+--- a/src/pages/page_home.cpp
++++ b/src/pages/page_home.cpp
+@@ -247,7 +247,8 @@ void App::HomePage(ImVec2 size) {
+   }
+   // A new version, while there is one: pressed (or Y), it is downloaded and installed, and the launcher opens again
+   // in it.
+-  const Release* newer = update_url_.empty() ? nullptr : NewerRelease();
++  // A friend's update is first: it is in the same place, by the same button.
++  const Release* newer = update_url_.empty() || friend_update_ ? nullptr : NewerRelease();
+   const Update::Progress progress = update_.Get();
+   const bool updating = progress.state == Update::State::kDownloading || progress.state == Update::State::kVerifying ||
+                         progress.state == Update::State::kInstalling || progress.state == Update::State::kDone;
+@@ -305,12 +306,29 @@ void App::HomePage(ImVec2 size) {
+     start_update = !updating && (state.pressed || (!popup && !covered && Pressed(PadButton::kY)));
+   }
+ 
++  bool take_friend = false;
++  if (friend_update_) {
++    const ImRect r = CardRect(window, cards++);
++    const bool going = friend_start_.valid();
++    ItemState state = Item("##friend_update", r, !going);
++    StrokeRect(r, ink::kYellow, 20.0f, 2.0f);
++    const ImRect area = DrawCard(r, Icon::kDownload, ink::kYellow, 0.16f, state);
++    const std::string value = friend_update_->what.empty() ? std::string("Something new is ready") : friend_update_->what.front();
++    const char* key = GlyphLabel(PadButton::kY);
++    CardWithLine(area, "UPDATE FROM DANIEL", value,
++                 going ? std::string("Opening the updater...") : std::string("Press ") + (*key ? key : "triangle") + " to update",
++                 ink::kQuiet, t_.home_new);
++    const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
++    take_friend = !going && (state.pressed || (!popup && !covered && Pressed(PadButton::kY)));
++  }
++
+   TopBar(window);
+   HomeNotice(window);
+ 
+   if (!covered) {
+     PageBar(window, kMargin, 36.0f, true);
+   }
++  if (take_friend) TakeFriendUpdate();
+   if (start_update) {
+     update_.Start(*newer, exe_dir_);
+   }
 diff --git a/src/pages/page_settings.cpp b/src/pages/page_settings.cpp
 index 0e8fb8c..2124796 100644
 --- a/src/pages/page_settings.cpp
@@ -29158,3 +29311,163 @@ index 0000000..758ecc9
 +bool Stop();
 +
 +}  // namespace launcher::calibration
+diff --git a/src/services/updater.cpp b/src/services/updater.cpp
+index 3b7969f..ad11e7b 100644
+--- a/src/services/updater.cpp
++++ b/src/services/updater.cpp
+@@ -7,6 +7,7 @@
+ #endif
+ #include <windows.h>
+ #include <bcrypt.h>
++#include <shellapi.h>
+ 
+ #include <algorithm>
+ #include <cctype>
+@@ -250,6 +251,119 @@ UpdateCheck CheckForUpdates(const std::string& url) {
+   return check;
+ }
+ 
++FriendUpdate CheckForFriendUpdate(const std::string& url, const std::filesystem::path& exe_dir) {
++  FriendUpdate found;
++  std::string body;
++  if (url.rfind("http", 0) == 0) {
++    net::Response response = net::Get(url, "application/vnd.github+json");
++    if (response.status != 200) return found;
++    body = std::move(response.body);
++  } else {
++    std::ifstream file(FromUtf8(url), std::ios::binary);
++    body.assign(std::istreambuf_iterator<char>(file), {});
++  }
++  const json answer = json::parse(body, nullptr, false);
++  if (!answer.is_array()) return found;
++  found.ok = true;
++  int have_launcher = kEditNumber, have_mods = 0;
++  {
++    std::ifstream file(exe_dir / L"userdata" / L"gh_updater.json", std::ios::binary);
++    const json state = json::parse(file, nullptr, false);
++    if (state.is_object()) {
++      if (auto it = state.find("Mods"); it != state.end() && it->is_number_integer()) have_mods = it->get<int>();
++      // A build without a number goes by what was put in last.
++      if (auto it = state.find("Launcher"); !kEditNumber && it != state.end() && it->is_number_integer()) have_launcher = it->get<int>();
++    }
++  }
++  std::error_code ec;
++  const bool sender = std::filesystem::exists(exe_dir / L"userdata" / L"gh_updater_send.txt", ec);
++  int updater = 0;
++  std::string launcher_notes, mods_notes;
++  const auto number = [](const std::string& tag, const std::string& before) {
++    if (tag.rfind(before, 0) != 0 || tag.size() == before.size() || tag.size() > before.size() + 6) return 0;
++    int n = 0;
++    for (size_t i = before.size(); i < tag.size(); ++i) {
++      if (tag[i] < '0' || tag[i] > '9') return 0;
++      n = n * 10 + (tag[i] - '0');
++    }
++    return n;
++  };
++  for (const json& item : answer) {
++    if (!item.is_object() || item.value("draft", false)) continue;
++    const std::string tag = String(item, "tag_name");
++    const int launcher = number(tag, "gh-launcher-"), mods = number(tag, "gh-mods-"), own = number(tag, "gh-updater-");
++    const auto assets = item.find("assets");
++    if (!(launcher || mods || own) || assets == item.end() || !assets->is_array() || assets->empty()) continue;
++    // A launcher not sent to everyone yet is its sender's only.
++    if (launcher > std::max(have_launcher, found.launcher) && (sender || !item.value("prerelease", false))) {
++      found.launcher = launcher;
++      launcher_notes = String(item, "body");
++    }
++    if (mods > std::max(have_mods, found.mods)) {
++      found.mods = mods;
++      mods_notes = String(item, "body");
++    }
++    if (own > updater) {
++      for (const json& asset : *assets) {
++        if (!EndsWith(String(asset, "name"), ".exe")) continue;
++        updater = own;
++        found.updater_url = String(asset, "browser_download_url");
++        found.updater_size = asset.value("size", uint64_t(0));
++        const std::string digest = String(asset, "digest");
++        found.updater_sha256 = digest.rfind("sha256:", 0) == 0 ? Lower(digest.substr(7)) : std::string();
++      }
++    }
++  }
++  // What they bring: the packs' names, and the launcher's first lines in bold.
++  const auto lines = [&](const std::string& notes, bool bold, size_t most) {
++    size_t start = 0, taken = 0;
++    while (start < notes.size() && taken < most) {
++      size_t end = notes.find('\n', start);
++      if (end == std::string::npos) end = notes.size();
++      std::string line = notes.substr(start, end - start);
++      start = end + 1;
++      while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
++      if (line.rfind(bold ? "- **" : "- ", 0) != 0) continue;
++      line = line.substr(bold ? 4 : 2);
++      if (bold) {
++        const size_t close = line.find("**");
++        if (close == std::string::npos) continue;
++        line.resize(close);
++        while (!line.empty() && (line.back() == '.' || line.back() == ':')) line.pop_back();
++      }
++      if (line.empty() || line.size() > 120) continue;
++      found.what.push_back(line);
++      ++taken;
++    }
++  };
++  if (found.launcher) lines(launcher_notes, true, 3);
++  if (found.mods) lines(mods_notes, false, 3);
++  return found;
++}
++
++std::string StartFriendUpdate(const FriendUpdate& update, const std::filesystem::path& exe_dir) {
++  const std::filesystem::path program = exe_dir / L"GH Updater.exe";
++  std::error_code ec;
++  if (!std::filesystem::exists(program, ec)) {
++    if (update.updater_url.empty() || update.updater_sha256.empty()) return "GH Updater isn't in the game's folder";
++    const std::filesystem::path part = exe_dir / L"GH Updater.exe.part";
++    std::string error;
++    const std::atomic<bool> cancel{false};
++    if (!net::Download(update.updater_url, part, [](uint64_t, uint64_t) {}, cancel, &error)) {
++      std::filesystem::remove(part, ec);
++      return error.empty() ? "GH Updater didn't download" : error;
++    }
++    if (Sha256(part) != update.updater_sha256) {
++      std::filesystem::remove(part, ec);
++      return "GH Updater's download is damaged";
++    }
++    std::filesystem::rename(part, program, ec);
++    if (ec) return ec.message();
++  }
++  const HINSTANCE started = ShellExecuteW(nullptr, L"open", program.c_str(), L"--now", exe_dir.c_str(), SW_SHOWNORMAL);
++  return reinterpret_cast<intptr_t>(started) > 32 ? std::string() : "GH Updater didn't open (" + std::to_string(reinterpret_cast<intptr_t>(started)) + ")";
++}
++
+ Update::~Update() {
+   Cancel();
+ }
+diff --git a/src/services/updater.h b/src/services/updater.h
+index 1c15450..7134740 100644
+--- a/src/services/updater.h
++++ b/src/services/updater.h
+@@ -106,6 +106,23 @@ class Update {
+   Progress progress_;
+ };
+ 
++// The updates a friend sends (GH Updater: this launcher's edits, characters and mods): what is on GitHub and not here yet.
++// GH Updater, in the game's folder, puts them in; it keeps what it did in userdata\gh_updater.json.
++inline constexpr int kEditNumber = 0;  // this build's own number, written in by its build
++struct FriendUpdate {
++  bool ok = false;                // GitHub answered
++  int launcher = 0, mods = 0;     // the new ones; 0: none
++  std::vector<std::string> what;  // what they bring, a line each
++  std::string updater_url, updater_sha256;  // GH Updater itself, for a game without it
++  uint64_t updater_size = 0;
++  bool Any() const { return launcher > 0 || mods > 0; }
++};
++// Blocking: for a thread. `url`: the releases, or a file's path for a test.
++FriendUpdate CheckForFriendUpdate(const std::string& url, const std::filesystem::path& exe_dir);
++// Blocking: starts GH Updater, which waits for the launcher to close, updates and opens it again. Downloads it first when
++// it is not there. What went wrong, or empty.
++std::string StartFriendUpdate(const FriendUpdate& update, const std::filesystem::path& exe_dir);
++
+ // At the launcher's start: deletes the update folder, and the replaced files an update could not delete because they
+ // were in use (the previous launcher's executable), which it listed in update-leftovers.txt; the previous launcher's
+ // only once it has exited.
