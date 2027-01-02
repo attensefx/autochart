@@ -327,7 +327,7 @@ index a7ed293..59f2aca 100644
      pCurList = SYS_Joystick;
      SYS_Joystick = NULL;
 diff --git a/src/joystick/windows/SDL_xinputjoystick.c b/src/joystick/windows/SDL_xinputjoystick.c
-index d7a132e..96a4abf 100644
+index d7a132e..7c01be2 100644
 --- a/src/joystick/windows/SDL_xinputjoystick.c
 +++ b/src/joystick/windows/SDL_xinputjoystick.c
 @@ -39,6 +39,93 @@ extern "C" {
@@ -424,15 +424,216 @@ index d7a132e..96a4abf 100644
  bool SDL_XINPUT_Enabled(void)
  {
      return s_bXInputEnabled;
-@@ -273,6 +360,7 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
+@@ -273,6 +360,9 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
      SDL_zero(state);
      joystick->hwdata->bXInputHaptic = (XINPUTSETSTATE(userId, &state) == ERROR_SUCCESS);
      joystick->hwdata->userid = userId;
 +    StartXInputReader(userId);
++    s_bDrumKit[userId] = capabilities.SubType == XINPUT_DEVSUBTYPE_DRUM_KIT;
++    DrumReset(&s_DrumFilters[userId]);
  
      // The XInput API has a hard coded button/axis mapping, so we just match it
      joystick->naxes = 6;
-@@ -390,17 +478,23 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+@@ -284,6 +374,198 @@ bool SDL_XINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
+     return true;
+ }
+ 
++/*
++ * ADDED TO THE ORIGINAL SDL (github.com/attensefx/autochart, branch launcher): a Guitar Hero drum kit's false hits.
++ * Its pads shake each other: a hit on the blue one sounds the green one too, and a hit on the green one the blue and the
++ * yellow. The kit says how hard each was hit (a byte a pad, in the sticks), and that tells them apart, as measured on a
++ * Warriors of Rock kit:
++ *  - blue hit: green at 0.69 to 0.89 of it, never the yellow;
++ *  - green hit: blue at 0.64 to 0.81 of it, and the yellow at about half;
++ *  - both hit: the yellow sounds as well, which only the green shakes;
++ *  - yellow hit: green at 0.45 of it at most. Red hit: orange at 0.3.
++ * The shaken pad comes up to 16 ms after the one hit, or up to 9 ms before it: a green alone waits for 10 ms.
++ */
++enum { DRUM_RED, DRUM_YELLOW, DRUM_BLUE, DRUM_ORANGE, DRUM_GREEN, DRUM_KICK, DRUM_PADS };
++#define DRUM_BIT(p) (1 << (p))
++#define DRUM_TOGETHER 20.0 /* ms: hits this near are one stroke's, or two at once */
++#define DRUM_WAIT     10.0
++#define DRUM_PROOF    18.0 /* how long a green under a harder blue waits for the yellow it shakes */
++#define DRUM_HELD     30.0 /* a hit let through late stays this long */
++
++typedef struct
++{
++    int raw;                     /* the pads down in the last report */
++    int down;                    /* those passed on */
++    int waiting;                 /* those not decided on */
++    int hard[DRUM_PADS];         /* each one's last hit, how hard */
++    double at[DRUM_PADS];        /* when it came */
++    double until[DRUM_PADS];     /* a hit passed on stays until then at least */
++    double passed[DRUM_PADS];    /* the last one passed on, and how hard */
++    int passed_hard[DRUM_PADS];
++} DrumFilter;
++
++static const unsigned short s_DrumButtons[DRUM_PADS] = { 0x2000, 0x8000, 0x4000, 0x0200, 0x1000, 0x0100 };
++
++static void DrumReset(DrumFilter *f)
++{
++    int p;
++    SDL_zerop(f);
++    for (p = 0; p < DRUM_PADS; ++p) {
++        f->at[p] = f->passed[p] = f->until[p] = -1000.0;
++    }
++}
++
++/* How hard each pad was hit: sThumbLY, RX and RY, a byte each. */
++static void DrumVelocities(unsigned short ly, unsigned short rx, unsigned short ry, int hard[DRUM_PADS])
++{
++    hard[DRUM_RED] = ly >> 8;
++    hard[DRUM_GREEN] = ly & 0xFF;
++    hard[DRUM_BLUE] = rx >> 8;
++    hard[DRUM_YELLOW] = rx & 0xFF;
++    hard[DRUM_KICK] = ry >> 8;
++    hard[DRUM_ORANGE] = ry & 0xFF;
++}
++
++static int DrumNear(const DrumFilter *f, int pad, double now)
++{
++    return now - f->at[pad] <= DRUM_TOGETHER ? f->hard[pad] : 0;
++}
++
++/* What a waiting pad is: 1 hit, 0 shaken, -1 not known yet. */
++static int DrumDecide(const DrumFilter *f, int pad, double now)
++{
++    const double age = now - f->at[pad];
++    const int hard = f->hard[pad];
++    const int green = DrumNear(f, DRUM_GREEN, now), blue = DrumNear(f, DRUM_BLUE, now), yellow = DrumNear(f, DRUM_YELLOW, now);
++
++    switch (pad) {
++    case DRUM_GREEN:
++        if (yellow > hard) { /* the yellow was hit, which doesn't shake the blue */
++            return blue > 0 || hard * 2 >= yellow;
++        }
++        if (yellow > 0) {
++            return 1;
++        }
++        if (blue > hard) {
++            return age < DRUM_PROOF ? -1 : 0;
++        }
++        if (blue > 0) {
++            return 1;
++        }
++        return age < DRUM_WAIT ? -1 : 1;
++    case DRUM_BLUE:
++        if (green > 0) {
++            return hard * 100 >= green * 85;
++        }
++        if (yellow > 0 && yellow < hard) { /* the green that shakes both is on its way */
++            return age < DRUM_WAIT ? -1 : 1;
++        }
++        return 1;
++    case DRUM_YELLOW:
++        if (hard >= 0x50) {
++            return 1;
++        }
++        if (green > 0 || blue > 0) {
++            if (hard * 10 <= SDL_max(green, blue) * 9) {
++                return blue > 0 && green == 0 && age < DRUM_WAIT ? -1 : 0;
++            }
++        }
++        return 1;
++    case DRUM_RED:
++        return hard * 100 >= DrumNear(f, DRUM_ORANGE, now) * 45;
++    case DRUM_ORANGE:
++        return hard * 100 >= DrumNear(f, DRUM_RED, now) * 45;
++    default:
++        return 1;
++    }
++}
++
++/* A report (`raw`, `hard`) or the same one again as time passes. The pads down are in f->down. */
++static void DrumUpdate(DrumFilter *f, int raw, const int hard[DRUM_PADS], double now)
++{
++    const int fresh = raw & ~f->raw;
++    int p;
++
++    f->raw = raw;
++    for (p = 0; p < DRUM_PADS; ++p) {
++        if (fresh & DRUM_BIT(p)) {
++            f->hard[p] = hard[p];
++            f->at[p] = now;
++            /* The pad still trembling from its last hit. */
++            if (now - f->passed[p] < 90.0 && hard[p] * 100 < f->passed_hard[p] * 40) {
++                f->waiting &= ~DRUM_BIT(p);
++            } else {
++                f->waiting |= DRUM_BIT(p);
++            }
++        }
++    }
++    for (p = 0; p < DRUM_PADS; ++p) {
++        int said;
++        if (!(f->waiting & DRUM_BIT(p))) {
++            continue;
++        }
++        said = DrumDecide(f, p, now);
++        if (said < 0) {
++            continue;
++        }
++        f->waiting &= ~DRUM_BIT(p);
++        if (said) {
++            f->down |= DRUM_BIT(p);
++            f->until[p] = now + DRUM_HELD;
++            f->passed[p] = now;
++            f->passed_hard[p] = f->hard[p];
++        }
++    }
++    for (p = 0; p < DRUM_PADS; ++p) {
++        if ((f->down & DRUM_BIT(p)) && !(raw & DRUM_BIT(p)) && now >= f->until[p]) {
++            f->down &= ~DRUM_BIT(p);
++        }
++    }
++}
++
++static DrumFilter s_DrumFilters[XUSER_MAX_COUNT];
++static bool s_bDrumKit[XUSER_MAX_COUNT];
++
++/* The report without the false hits; true when what's passed on changed. */
++static bool FilterDrumKit(Uint8 userid, XINPUT_STATE *state)
++{
++    static const WORD s_AllPads = 0x2000 | 0x8000 | 0x4000 | 0x0200 | 0x1000 | 0x0100;
++    DrumFilter *f = &s_DrumFilters[userid];
++    const int was = f->down;
++    int hard[DRUM_PADS], raw = 0, p;
++    unsigned short ly = 0, rx = 0, ry = 0;
++
++    /* A Guitar Hero kit says so with this button held, a Rock Band one (no such bytes) hasn't it. */
++    if (!(state->Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_THUMB) || (state->Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_THUMB)) {
++        return false;
++    }
++    for (p = 0; p < DRUM_PADS; ++p) {
++        if (state->Gamepad.wButtons & s_DrumButtons[p]) {
++            raw |= DRUM_BIT(p);
++        }
++    }
++    DrumVelocities((unsigned short)state->Gamepad.sThumbLY, (unsigned short)state->Gamepad.sThumbRX, (unsigned short)state->Gamepad.sThumbRY, hard);
++    DrumUpdate(f, raw, hard, (double)SDL_GetTicksNS() / 1000000.0);
++
++    state->Gamepad.wButtons &= ~s_AllPads;
++    for (p = 0; p < DRUM_PADS; ++p) {
++        if (f->down & DRUM_BIT(p)) {
++            state->Gamepad.wButtons |= s_DrumButtons[p];
++        } else {
++            hard[p] = 0;
++            continue;
++        }
++        hard[p] = f->hard[p];
++    }
++    ly = (unsigned short)((hard[DRUM_RED] << 8) | hard[DRUM_GREEN]);
++    rx = (unsigned short)((hard[DRUM_BLUE] << 8) | hard[DRUM_YELLOW]);
++    ry = (unsigned short)((hard[DRUM_KICK] << 8) | hard[DRUM_ORANGE]);
++    state->Gamepad.sThumbLY = (SHORT)ly;
++    state->Gamepad.sThumbRX = (SHORT)rx;
++    state->Gamepad.sThumbRY = (SHORT)ry;
++    return f->down != was;
++}
++
+ static void UpdateXInputJoystickBatteryInformation(SDL_Joystick *joystick, XINPUT_BATTERY_INFORMATION_EX *pBatteryInformation)
+ {
+     SDL_PowerState state;
+@@ -390,15 +672,25 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
          return;
      }
  
@@ -453,17 +654,18 @@ index d7a132e..96a4abf 100644
      if (result == ERROR_DEVICE_NOT_CONNECTED) {
          return;
      }
- 
+-
 -    // FIXME: This does end up making a device ioctl() to query data, we shouldn't do this every update.
 -    SDL_zero(XBatteryInformation);
 -    if (XINPUTGETBATTERYINFORMATION) {
 -        result = XINPUTGETBATTERYINFORMATION(joystick->hwdata->userid, BATTERY_DEVTYPE_GAMEPAD, &XBatteryInformation);
--    }
--
++    // A drum kit's hits are also decided on between its reports.
++    if (s_bDrumKit[joystick->hwdata->userid] && FilterDrumKit(joystick->hwdata->userid, &XInputState)) {
++        joystick->hwdata->dwPacketNumber = XInputState.dwPacketNumber - 1;
+     }
+ 
  #if defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES)
-     // XInputOnGameInput doesn't ever change dwPacketNumber, so have to just update every frame
-     UpdateXInputJoystickState(joystick, &XInputState, &XBatteryInformation);
-@@ -415,6 +509,7 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
+@@ -415,6 +707,7 @@ void SDL_XINPUT_JoystickUpdate(SDL_Joystick *joystick)
  
  void SDL_XINPUT_JoystickClose(SDL_Joystick *joystick)
  {

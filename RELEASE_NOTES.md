@@ -1,6 +1,7 @@
 **If you have gh-launcher-20, replace it with this: 20 crashes the game when it starts.**
 
 **New**
+- **Guitar Hero drum kits: no more false hits.** Hitting the blue pad shook the green one enough to count as a hit too, and green did the same to blue and yellow. The launcher's controller file now compares how hard each pad was hit and drops the one that only shook. Set up from a real Warriors of Rock kit on Xbox 360. Hitting two pads together still counts as both, though a soft green under a hard yellow can be missed.
 - **Custom songs use all five drum lanes of a Guitar Hero kit.** They're charted for Rock Band's four pads, so the orange cymbal never had a note. Now the hi-hat is yellow, ride and crash cymbals are orange, the snare is red, and the toms are blue and green. Charts that don't say which hits are cymbals get a best guess. Your songs are converted again once, by themselves. Everyone you play online with needs this launcher.
 - **The launcher tells you when Daniel sends an update.** A window says what's new. Press Update and the launcher closes, updates and opens again by itself. Press Later and a yellow card stays on the first page until you're ready.
 - **Pick more than one song each in Quickplay+ online.** The lobby has two new lines under Venue, which the host sets by pressing green:

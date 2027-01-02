@@ -42,6 +42,8 @@ jobs:
         shell: bash
         run: |
           git -C src/thirdparty/rexglue-sdk/thirdparty/sdl3 apply --verbose ../../../../../sdl-devices.patch
+          sed -n '/ADDED TO THE ORIGINAL SDL/,/^static DrumFilter s_DrumFilters/p' src/thirdparty/rexglue-sdk/thirdparty/sdl3/src/joystick/windows/SDL_xinputjoystick.c | sed '1s#^#/*#;$d' > test/drumf.c
+          clang test/drum_test.c -o drum_test.exe && ./drum_test.exe test/drum_kit.txt
           cmake -S sdl -B sdlout -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           cmake --build sdlout --target SDL3-shared
           mkdir -p ours && cp "$(find sdlout -name SDL3.dll | head -1)" ours/SDL3.dll && ls -la ours
