@@ -543,10 +543,10 @@ index 83c7332..637f51c 100644
    bool ok = false;
 diff --git a/modules/guitar_hero/game_extras.h b/modules/guitar_hero/game_extras.h
 new file mode 100644
-index 0000000..f588c87
+index 0000000..b4216d8
 --- /dev/null
 +++ b/modules/guitar_hero/game_extras.h
-@@ -0,0 +1,704 @@
+@@ -0,0 +1,716 @@
 +// What this edited launcher changes in the game's scripts (not part of the official one), in one pack of the Mods folder
 +// made from the player's own qb.pab and qs.pak; the game's files are not touched. On and off in Mods > Packs.
 +//
@@ -1149,7 +1149,8 @@ index 0000000..f588c87
 +
 +// The text "%s    NEW!" in place of the developers' one; \cg is the brighter yellow of the game's text colours. And the
 +// game's own songs as "Official Songs (GHWoR)", without the space that put them before the player's.
-+inline Bytes ChangeTexts(const Bytes& packed) {
++// `less`: 1, the lobby's lines filled up with spaces, which pack smaller; 2, without them.
++inline Bytes ChangeTexts(const Bytes& packed, int less = 0) {
 +  Bytes texts = gh::Inflate(packed);
 +  auto put = [&texts](size_t at, const std::string& now) {
 +    for (size_t i = 0; i < now.size(); ++i) texts[at + i * 2] = uint8_t(now[i]), texts[at + i * 2 + 1] = 0;
@@ -1161,10 +1162,11 @@ index 0000000..f588c87
 +  put(at, now);
 +  // The lobby's lines. \\c0, the text's own colour, takes no room on the screen.
 +  for (const auto& [key, said] : {std::pair<uint32_t, std::string>{kSongsEachText, "Songs each: %a"}, {kCountdownText, "Countdown: %a"}, {kSecondsText, "%d seconds"}}) {
++    if (less >= 2) break;
 +    const auto [place_, letters] = TextAt(texts, key);
 +    if (letters < said.size()) throw std::runtime_error("the lobby's text has no room");
 +    std::string all = said;
-+    while (all.size() + 3 <= letters) all += "\\c0";
++    while (!less && all.size() + 3 <= letters) all += "\\c0";
 +    put(place_, all + std::string(letters - all.size(), ' '));
 +  }
 +  const auto [official, room] = TextAt(texts, kOfficialText);
@@ -1208,7 +1210,17 @@ index 0000000..f588c87
 +  }
 +  std::vector<std::pair<fs::path, Bytes>> texts;
 +  for (const char* name : {"qs.pak.xen", "qs_f.pak.xen", "qs_g.pak.xen", "qs_i.pak.xen", "qs_s.pak.xen"}) {
-+    if (fs::exists(from / name)) texts.emplace_back(name, ChangeTexts(goals::ReadWhole(from / name)));
++    if (!fs::exists(from / name)) continue;
++    const Bytes own = goals::ReadWhole(from / name);
++    // Another language's file may be too full: it gets what it has room for, and never keeps the others from being made.
++    for (int less = 0; less <= 2; ++less) {
++      try {
++        texts.emplace_back(name, ChangeTexts(own, less));
++        break;
++      } catch (const NoRoom&) {
++        if (less == 2 && std::string_view(name) == "qs.pak.xen") throw;
++      }
++    }
 +  }
 +  goals::Save(to / "qb.pab.xen", made.data(), made.size());
 +  for (const auto& [name, data] : texts) goals::Save(to / name, data.data(), data.size());
